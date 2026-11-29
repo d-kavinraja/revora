@@ -1,9 +1,8 @@
 import os
+import posixpath
 from typing import Any
 
 import aiofiles
-
-from app.utils.security import safe_join
 
 MAX_FILE_READ_BYTES = 1024 * 1024  # 1MB limit
 
@@ -12,23 +11,29 @@ class EvidenceEngine:
     """Generates evidence for verified findings."""
 
     def _find_actual_file(self, repo_path: str, file_path: str) -> str | None:
-        try:
-            full_path = safe_join(repo_path, file_path)
-        except ValueError:
+        if not isinstance(file_path, str) or not file_path:
             return None
-        if os.path.exists(full_path):
-            return os.path.relpath(full_path, os.path.realpath(repo_path))
 
-        basename = os.path.basename(file_path)
-        if not basename:
+        base_dir = os.path.realpath(repo_path)
+        target = file_path.replace("\\", "/").strip("/")
+        target = posixpath.normpath(target)
+        if target in ("", ".", "..") or target.startswith("../"):
             return None
-        for root, dirs, files in os.walk(repo_path):
-            if basename in files:
+
+        target_basename = posixpath.basename(target)
+        for root, dirs, files in os.walk(base_dir):
+            dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(root, name))]
+            for name in files:
+                candidate = os.path.realpath(os.path.join(root, name))
                 try:
-                    candidate = safe_join(root, basename)
+                    if os.path.commonpath((base_dir, candidate)) != base_dir:
+                        continue
                 except ValueError:
                     continue
-                return os.path.relpath(candidate, os.path.realpath(repo_path))
+
+                relative = os.path.relpath(candidate, base_dir).replace(os.sep, "/")
+                if target == relative or target_basename == name:
+                    return candidate
         return None
 
     async def generate(
@@ -40,12 +45,8 @@ class EvidenceEngine:
         if not file_path:
             return None
 
-        file_path = self._find_actual_file(repo_path, file_path)
-        if file_path is None:
-            return None
-        try:
-            full_path = safe_join(repo_path, file_path)
-        except ValueError:
+        full_path = self._find_actual_file(repo_path, file_path)
+        if full_path is None:
             return None
         if not os.path.exists(full_path):
             return None
