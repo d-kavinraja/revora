@@ -24,6 +24,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -32,6 +33,8 @@ import httpx
 from app.ai.kllm_client import ContentDelta, StreamMeta
 from app.ai.kllm_sse import SseDecoder, SseFrame
 from app.core.config import settings
+from app.core.stream_diagnostics import EVENT_CHAT_UPSTREAM_END
+from app.core.stream_diagnostics import emit as emit_stream_diagnostic
 from app.services.kllm_cloud_errors import (
     KllmCloudAuthError,
     KllmCloudBusyError,
@@ -53,6 +56,13 @@ _LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home")
 
 #: The catalogue probe never needs to wait as long as an inference read.
 CATALOG_TIMEOUT_CAP_S = 30.0
+
+# Categorical label for a streamed item. Diagnostic only: it names the kind of
+# frame, never its content.
+def _frame_kind(item: ContentDelta | StreamMeta) -> str:
+    if isinstance(item, StreamMeta):
+        return item.kind if isinstance(item.kind, str) else "unknown"
+    return "delta"
 
 _semaphores: dict[int, asyncio.Semaphore] = {}
 
@@ -444,6 +454,7 @@ class KllmCloudClient:
         *,
         max_tokens: int | None = 1024,
         temperature: float | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[ContentDelta | StreamMeta]:
         payload = self._payload(
             model,
@@ -456,6 +467,15 @@ class KllmCloudClient:
             succeeded = False
             terminal_seen = False
             model_specific_unavailable = False
+            # Diagnostic counters only. They describe the upstream exchange and
+            # never change it: no frame content, no status text, no error
+            # message - only counts, a duration and categorical labels.
+            upstream_started = monotonic()
+            upstream_status: int | None = None
+            upstream_frames = 0
+            upstream_last_frame = "none"
+            upstream_clean_eof = False
+            upstream_error_class: str | None = None
             try:
                 async with self._client(
                     read_timeout=settings.KLLM_CLOUD_TIMEOUT
@@ -466,6 +486,7 @@ class KllmCloudClient:
                         json=payload,
                         headers=self._headers(stream=True),
                     ) as response:
+                        upstream_status = response.status_code
                         if response.status_code >= 300:
                             await response.aread()
                             err = self._status_error(response.status_code)
@@ -478,11 +499,15 @@ class KllmCloudClient:
                         async for chunk in response.aiter_text():
                             for frame in decoder.feed(chunk):
                                 for item in self._frame_items(frame):
+                                    upstream_frames += 1
+                                    upstream_last_frame = _frame_kind(item)
                                     if isinstance(item, StreamMeta) and item.kind in ("end", "done"):
                                         terminal_seen = True
                                     yield item
                         for frame in decoder.close():
                             for item in self._frame_items(frame):
+                                upstream_frames += 1
+                                upstream_last_frame = _frame_kind(item)
                                 if isinstance(item, StreamMeta) and item.kind in ("end", "done"):
                                     terminal_seen = True
                                 yield item
@@ -490,10 +515,13 @@ class KllmCloudClient:
                 # Only a stream that signalled a terminal marker counts as a
                 # successful response; a bare EOF is "incomplete", not success.
                 succeeded = terminal_seen
+                upstream_clean_eof = not terminal_seen
             except httpx.HTTPError as exc:
+                upstream_error_class = type(exc).__name__
                 mapped = self._transport_error(exc)
                 raise mapped from None
             except KllmCloudError as exc:
+                upstream_error_class = type(exc).__name__
                 if getattr(exc, "reason_code", None) in (
                     "model_not_found",
                     "model_removed",
@@ -501,6 +529,22 @@ class KllmCloudClient:
                     model_specific_unavailable = True
                 raise
             finally:
+                if settings.KLLM_CLOUD_DIAGNOSTICS:
+                    emit_stream_diagnostic(
+                        EVENT_CHAT_UPSTREAM_END,
+                        {
+                            "request_id": request_id,
+                            "provider": "kllm-cloud",
+                            "model": model,
+                            "upstream_status": upstream_status,
+                            "upstream_frames": upstream_frames,
+                            "upstream_terminal": terminal_seen,
+                            "upstream_last_frame": upstream_last_frame,
+                            "upstream_ms": int((monotonic() - upstream_started) * 1000),
+                            "upstream_error_class": upstream_error_class,
+                            "upstream_clean_eof": upstream_clean_eof,
+                        },
+                    )
                 try:
                     from app.services import kllm_cloud_service
 

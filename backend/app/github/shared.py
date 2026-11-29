@@ -5,7 +5,7 @@ Extracted from duplicated logic in webhooks.py and orchestrator.py.
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -19,7 +19,15 @@ from app.orchestrator.models import (
     CONFIG_SOURCE_REPO,
     CONFIG_SOURCE_ROUTING,
 )
+from app.services.analytics_shared import SURFACE_REVIEW
 from app.services.api_key_service import api_key_service
+from app.services.usage_recorder import (
+    EVIDENCE_ESTIMATED,
+    EVIDENCE_PROVIDER,
+    STATUS_SUCCESS,
+    UsageRecord,
+    record_if_enabled,
+)
 from app.services.provider_registry import (
     ProviderUnavailableError,
     provider_registry_service,
@@ -515,6 +523,7 @@ async def record_usage_stats(
     latency_ms: float,
     is_fallback: bool = False,
     api_key_id: str | None = None,
+    usage_reported: bool = False,
 ):
     """Record token usage for analytics and usage dashboards."""
     if not await platform_settings_service.is_usage_analytics_enabled():
@@ -525,7 +534,6 @@ async def record_usage_stats(
     try:
         from app.services.cost_estimator import cost_estimator
         from app.services.token_manager import token_manager
-        from app.services.usage_tracker import usage_tracker
 
         input_cost = round(cost_estimator.estimate(provider, input_tokens, 0), 8)
         output_cost = round(cost_estimator.estimate(provider, 0, output_tokens), 8)
@@ -557,24 +565,28 @@ async def record_usage_stats(
                     review_id=review_id,
                 )
 
-            async with AsyncSessionLocal() as log_db:
-                await usage_tracker.log_request(
-                    db=log_db,
+            await record_if_enabled(
+                UsageRecord(
                     request_id=str(uuid.uuid4()),
                     user_id=parsed_user_id,
                     provider=provider,
                     model=model,
-                    api_key_id=api_key_id,
                     feature="code_review",
-                    messages=[],
-                    status="success",
+                    surface=SURFACE_REVIEW,
+                    evidence=(
+                        EVIDENCE_PROVIDER if usage_reported else EVIDENCE_ESTIMATED
+                    ),
+                    # The request's own start, not the moment it was logged.
+                    started_at=datetime.now(UTC)
+                    - timedelta(milliseconds=latency_ms or 0.0),
                     latency_ms=latency_ms,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
-                    cost_usd=input_cost + output_cost,
-                    started_at=datetime.now(UTC),
+                    status=STATUS_SUCCESS,
                     was_fallback=is_fallback,
+                    api_key_id=api_key_id,
                     review_id=review_id,
                 )
+            )
     except Exception as ue:
         logger.error(f"Failed to record usage stats: {ue}", exc_info=True)

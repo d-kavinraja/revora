@@ -25,6 +25,7 @@ from app.api.v1.endpoints.chat import (
     _unpack_completion,
 )
 from app.api.v1.endpoints.chat_stream_response import LeaseStreamingResponse
+from app.core.config import settings
 from app.core.deps import get_current_user, get_current_user_for_stream
 from app.db.session import get_db
 from app.models.persistent_chat import ChatConversation, ChatMessage
@@ -49,6 +50,17 @@ from app.services.chat_service import (
     safe_chat_error,
     stream_chat_sse,
     trim_chat_context,
+)
+from app.services.analytics_shared import SURFACE_PERSISTENT_CHAT
+from app.services.usage_recorder import (
+    EVIDENCE_ABSENT,
+    EVIDENCE_PROVIDER,
+    EVIDENCE_UNKNOWN,
+    STATUS_SUCCESS,
+    StreamUsageSnapshot,
+    UsageRecord,
+    record_if_enabled,
+    record_stream_snapshot,
 )
 from app.services.persistent_chat_service import (
     MAX_MESSAGES_PER_CONVERSATION,
@@ -166,8 +178,35 @@ async def _generate(
     request: Request,
     local_lease=None,
 ) -> Response:
+    if hosted_ollama_service.is_hosted_key(model):
+        provider = hosted_ollama_service.HOSTED_PROVIDER_SLUG
+    elif kllm_cloud_service.is_cloud_key(model):
+        provider = kllm_cloud_service.PROVIDER_SLUG
+    else:
+        provider = "kllm"
     if stream:
         conversation_id = conversation.id
+        # One snapshot per response; recorded once from the shielded close
+        # hook, never from the generator body.
+        usage_snapshot = StreamUsageSnapshot(
+            request_id=uuid.uuid4().hex,
+            user_id=user_id,
+            provider=provider,
+            model=model,
+            feature="persistent_chat",
+            surface=SURFACE_PERSISTENT_CHAT,
+        )
+        # Cloud turns get the same prefill budget the temporary surface gives
+        # them: the relay runs its own queue and prefill, so a long-context turn
+        # must not be abandoned here 30 s earlier than an identical turn on
+        # /chat/completions. The absolute ceiling deliberately stays the
+        # persistent surface's long-form value - persistent answers are the long
+        # ones, and a cloud-sized ceiling would cut legitimate generations.
+        first_token_timeout = (
+            settings.KLLM_CLOUD_FIRST_TOKEN_TIMEOUT_S
+            if kllm_cloud_service.is_cloud_key(model)
+            else FIRST_TOKEN_TIMEOUT_SECONDS
+        )
 
         async def checked_stream() -> AsyncIterator[str]:
             content_parts: list[str] = []
@@ -189,6 +228,7 @@ async def _generate(
                 stream_factory = lambda: llm_service.stream_cloud_completion(
                     cloud_model, messages, max_tokens=max_tokens,
                     temperature=temperature,
+                    request_id=usage_snapshot.request_id,
                 )
             try:
                 async for frame in stream_chat_sse(
@@ -196,6 +236,9 @@ async def _generate(
                     max_tokens=max_tokens, temperature=temperature,
                     reasoning_effort=reasoning_effort, stream_factory=stream_factory,
                     provider_label=("kLLM Cloud" if is_cloud else "kLLM"),
+                    first_token_timeout=first_token_timeout,
+                    usage=usage_snapshot,
+                    request_id=usage_snapshot.request_id,
                 ):
                     still_current = await claim_is_current(
                         db, user_id, conversation_id, claim_id
@@ -284,13 +327,20 @@ async def _generate(
             if local_lease is not None:
                 await release_chat_lease(local_lease)
 
+        async def close_generation_then_record() -> None:
+            try:
+                await close_generation()
+            finally:
+                await record_stream_snapshot(usage_snapshot)
+
         return LeaseStreamingResponse(
             checked_stream(),
-            on_close=close_generation,
+            on_close=close_generation_then_record,
             media_type="text/event-stream; charset=utf-8",
             headers=STREAM_HEADERS,
         )
 
+    started_at = datetime.now(UTC)
     try:
         if hosted_ollama_service.is_hosted_key(model):
             result = await llm_service.complete_hosted(
@@ -314,7 +364,7 @@ async def _generate(
         if not await lock_current_claim(db, user_id, conversation.id, claim_id):
             await db.rollback()
             raise HTTPException(status_code=404, detail="Conversation not found.")
-        content, _input_tokens, _output_tokens, finish = _unpack_completion(result)
+        content, input_tokens, output_tokens, finish = _unpack_completion(result)
         await check_user_text_quota(db, user_id, content)
         stored_count = await db.scalar(
             select(func.count()).select_from(ChatMessage).where(
@@ -329,6 +379,26 @@ async def _generate(
             status="complete" if finish != "length" else "truncated", finish_reason=finish,
         )
         await db.commit()
+        await record_if_enabled(
+            UsageRecord(
+                request_id=uuid.uuid4().hex,
+                user_id=user_id,
+                provider=provider,
+                model=model,
+                feature="persistent_chat",
+                surface=SURFACE_PERSISTENT_CHAT,
+                evidence=(
+                    EVIDENCE_PROVIDER
+                    if (input_tokens or output_tokens)
+                    else (EVIDENCE_ABSENT if not content else EVIDENCE_UNKNOWN)
+                ),
+                started_at=started_at,
+                latency_ms=(datetime.now(UTC) - started_at).total_seconds() * 1000,
+                input_tokens=int(input_tokens),
+                output_tokens=int(output_tokens),
+                status=STATUS_SUCCESS,
+            )
+        )
         return JSONResponse({"content": content, "model": model, "finish_reason": finish})
     except Exception:
         await db.rollback()

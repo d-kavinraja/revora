@@ -77,3 +77,7 @@ class LLMResponse:
     latency_ms: float
     estimated_cost_usd: float = 0.0
     is_fallback: bool = False
+    # True when input_tokens/output_tokens are the provider's own report.
+    # False means they were derived locally or are unavailable; the usage
+    # recorder needs this to label provenance honestly.
+    usage_reported: bool = False

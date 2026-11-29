@@ -1,10 +1,14 @@
+import logging
 import uuid
 from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models.token_usage import LlmTokenUsage
+
+logger = logging.getLogger(__name__)
 
 
 class TokenManager:
@@ -25,7 +29,23 @@ class TokenManager:
         request_id: str | None = None,
         is_fallback: bool = False,
         cached: bool = False,
-    ) -> LlmTokenUsage:
+    ) -> LlmTokenUsage | None:
+        """Write one legacy llm_token_usage row, unless that is switched off.
+
+        This is the single write choke point for the legacy table, so the
+        Phase 5 switch covers every caller without touching their control
+        flow. Returning None means "not written", not an error: callers keep
+        recording through llm_request_log and keep their budget/review work.
+        Historical rows and every reader are untouched by this switch.
+        """
+        if not settings.LEGACY_USAGE_WRITES_ENABLED:
+            logger.debug(
+                "legacy_usage_write_skipped provider=%s feature=%s",
+                provider,
+                feature,
+            )
+            return None
+
         record = LlmTokenUsage(
             user_id=user_id,
             provider=provider,

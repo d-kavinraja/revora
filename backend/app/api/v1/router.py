@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     admin,
     analytics,
+    analytics_read,
     api_keys,
     auth,
     botaniq,
@@ -60,6 +61,10 @@ api_router.include_router(health.router, prefix="/health", tags=["health"])
 api_router.include_router(routing.router, prefix="/routing", tags=["routing"])
 api_router.include_router(
     analytics.router, prefix="/platform-analytics", tags=["analytics"]
+)
+# Phase 3 read-side analytics: the Usage and Analytics dashboards.
+api_router.include_router(
+    analytics_read.router, prefix="/analytics", tags=["analytics-read"]
 )
 api_router.include_router(llm.router, prefix="/llm", tags=["llm"])
 api_router.include_router(chat.router, prefix="/chat", tags=["chat"])

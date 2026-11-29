@@ -1,7 +1,7 @@
 import uuid
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import JSON_TYPE, Base
@@ -9,22 +9,40 @@ from app.db.base import JSON_TYPE, Base
 
 class VerificationResultModel(Base):
     __tablename__ = "verification_results"
+    __table_args__ = (
+        Index(
+            "ix_verification_results_review_fingerprint",
+            "review_id",
+            "fingerprint",
+        ),
+        Index(
+            "ix_verification_results_review_path",
+            "review_id",
+            "normalized_path",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     review_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("reviews.id", ondelete="CASCADE"), index=True, nullable=False
     )
     # The ReviewExecution that produced this finding (nullable for legacy rows
-    # persisted before execution attribution existed). Findings are de-duplicated
-    # with a stable fingerprint (review + location + category) so reruns of the
-    # same review never double-count the same issue.
+    # persisted before execution attribution existed).
     execution_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("review_executions.id", ondelete="SET NULL"),
         index=True,
         nullable=True,
     )
     finding_id: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    # Content identity shared by every detection of the same problem across
+    # reviews. NULL on rows written before fingerprints existed; those are
+    # filled by scripts/backfill_analytics_schema.py, never by the migration.
+    # See app.services.analytics_shared.finding_fingerprint.
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    # file_path with Windows separators and leading './' stripped, so that
+    # analytics can group by file across hosts. Case is preserved.
+    normalized_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     line_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     category: Mapped[str] = mapped_column(
         String(50), nullable=False

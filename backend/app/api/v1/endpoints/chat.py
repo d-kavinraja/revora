@@ -1,11 +1,14 @@
 """Temporary in-memory Chat API (kLLM + Revora-managed hosted Ollama).
 
-No prompts, responses, conversation metadata, or usage records are persisted.
+No prompts, responses, conversation metadata, or message content are
+persisted. Aggregate usage metadata (provider, model, token counts, timing)
+is recorded for the Usage dashboard; it never contains the turn itself.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -44,6 +47,17 @@ from app.services.kllm_cloud_service import KllmCloudError
 from app.services.kllm_service import KllmError
 from app.services.platform_settings import platform_settings_service
 from app.services.persistent_chat_service import require_mode
+from app.services.analytics_shared import SURFACE_CHAT
+from app.services.usage_recorder import (
+    EVIDENCE_ABSENT,
+    EVIDENCE_PROVIDER,
+    EVIDENCE_UNKNOWN,
+    STATUS_SUCCESS,
+    StreamUsageSnapshot,
+    UsageRecord,
+    record_if_enabled,
+    record_stream_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -477,6 +491,7 @@ async def create_chat_completion(
     # mismatch and hosted-key failures release in the finally below, so one
     # failed attempt cannot lock the chat for the lease TTL.
     lease = await enforce_chat_limits(user_id, request.chat_id)
+    started_at = datetime.now(UTC)
     release_on_exit = True
     # Bound before the try so the error handlers can always reference it.
     context_window: int | None = None
@@ -500,6 +515,10 @@ async def create_chat_completion(
 
         if request.stream:
             stream_factory = None
+            # One correlation id for this turn: it ties the backend stream
+            # diagnostic, the upstream kLLM Cloud diagnostic and the usage
+            # record to the same request.
+            request_id = uuid.uuid4().hex
             if is_hosted:
                 def stream_factory():
                     return llm_service.stream_hosted_completion(
@@ -516,6 +535,7 @@ async def create_chat_completion(
                         messages,
                         max_tokens=max_tokens,
                         temperature=request.temperature,
+                        request_id=request_id,
                     )
             # The response owns the lease from here on: it is released after the
             # body iterator is closed, never inside the generator. Build the
@@ -530,6 +550,24 @@ async def create_chat_completion(
             cloud_status_interval = (
                 settings.KLLM_CLOUD_STATUS_INTERVAL_S if is_cloud else None
             )
+            # One snapshot per streaming response, recorded exactly once from
+            # the response's shielded close hook - never from the generator's
+            # finally block, which a disconnect can skip.
+            usage_snapshot = StreamUsageSnapshot(
+                request_id=request_id,
+                user_id=current_user.id,
+                provider=provider,
+                model=model,
+                feature="chat",
+                surface=SURFACE_CHAT,
+            )
+
+            async def _close_stream() -> None:
+                try:
+                    await release_chat_lease(lease)
+                finally:
+                    await record_stream_snapshot(usage_snapshot)
+
             response = LeaseStreamingResponse(
                 stream_chat_sse(
                     http_request,
@@ -551,8 +589,10 @@ async def create_chat_completion(
                     status_interval=(
                         cloud_status_interval if cloud_status_interval is not None else 15.0
                     ),
+                    usage=usage_snapshot,
+                    request_id=request_id,
                 ),
-                on_close=lambda: release_chat_lease(lease),
+                on_close=_close_stream,
                 media_type="text/event-stream; charset=utf-8",
                 headers=STREAM_HEADERS,
             )
@@ -598,6 +638,28 @@ async def create_chat_completion(
             sum(len(m.get("content", "")) for m in messages),
             input_tokens,
             output_tokens,
+        )
+        # Temporary chat keeps no prompt or output text; the usage row carries
+        # aggregate metadata only, with no message or response hash.
+        await record_if_enabled(
+            UsageRecord(
+                request_id=uuid.uuid4().hex,
+                user_id=current_user.id,
+                provider=provider,
+                model=model,
+                feature="chat",
+                surface=SURFACE_CHAT,
+                evidence=(
+                    EVIDENCE_PROVIDER
+                    if (input_tokens or output_tokens)
+                    else (EVIDENCE_ABSENT if not content else EVIDENCE_UNKNOWN)
+                ),
+                started_at=started_at,
+                latency_ms=(datetime.now(UTC) - started_at).total_seconds() * 1000,
+                input_tokens=int(input_tokens),
+                output_tokens=int(output_tokens),
+                status=STATUS_SUCCESS,
+            )
         )
         return JSONResponse(
             {

@@ -1,7 +1,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -11,6 +21,9 @@ class LLMRequestLog(Base):
     """Complete LLM request trace for debugging and analytics."""
 
     __tablename__ = "llm_request_log"
+    __table_args__ = (
+        Index("ix_llm_request_log_user_started", "user_id", "started_at"),
+    )
 
     request_id: Mapped[str] = mapped_column(
         String(64), unique=True, nullable=False, index=True
@@ -23,6 +36,16 @@ class LLMRequestLog(Base):
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     feature: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    # Analytics attribution. ``surface`` is the server-assigned origin of
+    # the request; NULL means unclassified (the row predates surface
+    # tagging), which is deliberately distinct from a guessed value.
+    # ``usage_source`` records how trustworthy the token/cost figures are
+    # and is never NULL: unknown is an answer, NULL is an absence.
+    surface: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    usage_source: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'unknown'")
+    )
     messages_hash: Mapped[str] = mapped_column(
         String(64), nullable=False
     )  # SHA-256 fingerprint

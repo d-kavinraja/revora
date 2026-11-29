@@ -469,6 +469,7 @@ class LLMService:
         *,
         max_tokens: int = 1024,
         temperature: float | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[Any]:
         """Stream normalized kLLM Cloud events, same contract as kLLM/hosted."""
         from app.ai import kllm_cloud_client
@@ -478,6 +479,7 @@ class LLMService:
             messages,
             max_tokens=max_tokens,
             temperature=temperature,
+            request_id=request_id,
         ):
             yield item
 

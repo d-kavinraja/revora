@@ -32,6 +32,8 @@ const navLinks: NavLink[] = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutGridIcon },
   { href: '/repositories', label: 'Repositories', icon: FolderIcon },
   { href: '/reviews', label: 'Reviews', icon: ClipboardIcon },
+  { href: '/usage', label: 'Usage', icon: ChartBarIcon, feature: 'usage' },
+  { href: '/analytics', label: 'Analytics', icon: TrendingUpIcon, feature: 'analytics' },
   { href: '/chat', label: 'Chat', icon: MessageCircleIcon, feature: 'chat' },
   { href: '/model-lab', label: 'Model lab', icon: BrainIcon, feature: 'model_lab' },
   { href: '/guide', label: 'Setup guide', icon: BookOpenIcon, feature: 'guide' },
@@ -44,8 +46,6 @@ const bottomLinks: NavLink[] = [
   { href: '/settings/kllm-cloud', label: 'kLLM Cloud', icon: CloudNavIcon as unknown as typeof LayoutGridIcon, feature: 'kllm_cloud_page' },
   { href: '/settings/routing', label: 'Routing', icon: GitBranchIcon },
   { href: '/settings/health', label: 'Health', icon: ActivityIcon },
-  { href: '/settings/usage', label: 'Usage', icon: ChartBarIcon, feature: 'usage' },
-  { href: '/settings/analytics', label: 'Analytics', icon: TrendingUpIcon, feature: 'analytics' },
 ];
 
 type IconHandle = { startAnimation: () => void; stopAnimation: () => void };

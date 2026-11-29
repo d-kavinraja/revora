@@ -226,6 +226,9 @@ class LLMOrchestrator:
                         latency_ms=latency_ms,
                         estimated_cost_usd=usage.estimated_cost_usd,
                         is_fallback=is_fallback,
+                        usage_reported=(
+                            real_input_tokens > 0 or real_output_tokens > 0
+                        ),
                     )
 
                 except ValueError as e:

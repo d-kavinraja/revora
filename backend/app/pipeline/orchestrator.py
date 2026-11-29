@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import select, update
@@ -37,7 +37,15 @@ from app.retrieval.init import initialize_retrieval_engine
 from app.retrieval.models import RetrievalConfig
 from app.security.content_guard import neutralize_untrusted, sanitize_input
 from app.security.error_sanitizer import sanitize_error_message
+from app.services.analytics_shared import SURFACE_REVIEW
 from app.services.review_selection import KLLM_READINESS_KEY
+from app.services.usage_recorder import (
+    EVIDENCE_ESTIMATED,
+    EVIDENCE_PROVIDER,
+    STATUS_SUCCESS,
+    UsageRecord,
+    record_if_enabled,
+)
 from app.sse.emitter import SSEEmitter
 from app.sse.events import EventType
 from app.verification.engine import verification_engine
@@ -1286,7 +1294,6 @@ class ReviewPipeline:
 
                 from app.services.cost_estimator import cost_estimator
                 from app.services.token_manager import token_manager
-                from app.services.usage_tracker import usage_tracker
 
                 input_tok = llm_response.input_tokens or 0
                 output_tok = llm_response.output_tokens or 0
@@ -1314,7 +1321,7 @@ class ReviewPipeline:
 
                 if parsed_user_id:
                     async with AsyncSessionLocal() as usage_db:
-                        await token_manager.record_usage(
+                        legacy_record = await token_manager.record_usage(
                             db=usage_db,
                             user_id=parsed_user_id,
                             provider=llm_response.provider,
@@ -1330,31 +1337,41 @@ class ReviewPipeline:
                             api_key_id=api_key_id,
                         )
                         logger.info(
-                            f"[usage] token_manager.record_usage committed for review {review_id}"
+                            "[usage] token_manager.record_usage %s for review %s",
+                            "committed" if legacy_record is not None else "skipped",
+                            review_id,
                         )
 
-                    async with AsyncSessionLocal() as log_db:
-                        await usage_tracker.log_request(
-                            db=log_db,
+                    latency_ms = llm_response.latency_ms or 0.0
+                    await record_if_enabled(
+                        UsageRecord(
                             request_id=str(_uuid.uuid4()),
                             user_id=parsed_user_id,
                             provider=llm_response.provider,
                             model=llm_response.model,
+                            # Server-assigned: this is the reviews pipeline,
+                            # not a value supplied by the caller.
                             feature="code_review",
-                            messages=[],
-                            status="success",
-                            latency_ms=llm_response.latency_ms or 0.0,
+                            surface=SURFACE_REVIEW,
+                            evidence=(
+                                EVIDENCE_PROVIDER
+                                if getattr(llm_response, "usage_reported", False)
+                                else EVIDENCE_ESTIMATED
+                            ),
+                            started_at=datetime.now(UTC)
+                            - timedelta(milliseconds=latency_ms),
+                            latency_ms=latency_ms,
                             input_tokens=input_tok,
                             output_tokens=output_tok,
-                            cost_usd=input_cost + output_cost,
-                            started_at=datetime.now(UTC),
+                            status=STATUS_SUCCESS,
                             was_fallback=llm_response.is_fallback,
                             api_key_id=api_key_id,
                             review_id=review_id,
                         )
-                        logger.info(
-                            f"[usage] usage_tracker.log_request committed for review {review_id}"
-                        )
+                    )
+                    logger.info(
+                        f"[usage] usage_recorder.record committed for review {review_id}"
+                    )
                 else:
                     logger.warning(
                         f"[usage] No valid user_id for review {review_id}, skipping usage log"

@@ -1,7 +1,8 @@
-﻿import hashlib
+import hashlib
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -24,7 +25,15 @@ from app.services.provider_registry import (
 )
 from app.services.retry_failover import retry_failover
 from app.services.token_manager import token_manager
-from app.services.usage_tracker import usage_tracker
+from app.services.usage_recorder import (
+    EVIDENCE_ABSENT,
+    EVIDENCE_ESTIMATED,
+    EVIDENCE_PROVIDER,
+    STATUS_ERROR,
+    STATUS_SUCCESS,
+    UsageRecord,
+    record_if_enabled,
+)
 
 router = APIRouter()
 
@@ -172,23 +181,31 @@ async def execute_llm(
                 data.feature,
             )
 
-            # Log request for observability
-            await usage_tracker.log_request(
-                db=db,
-                request_id=request_id,
-                user_id=current_user.id,
-                provider=result.provider,
-                model=result.model,
-                feature=data.feature,
-                messages=sanitized_messages,
-                status="success",
-                latency_ms=result.latency_ms,
-                input_tokens=result.input_tokens,
-                output_tokens=result.output_tokens,
-                cost_usd=result.estimated_cost_usd,
-                started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_time)),
-                response_text=result.content,
-                was_fallback=result.is_fallback,
+            # Log request for observability. This endpoint is generic, so
+            # the surface stays unclassified: the server cannot prove which
+            # UI called it and must not invent an attribution.
+            await record_if_enabled(
+                UsageRecord(
+                    request_id=request_id,
+                    user_id=current_user.id,
+                    provider=result.provider,
+                    model=result.model,
+                    feature=data.feature,
+                    surface=None,
+                    evidence=(
+                        EVIDENCE_PROVIDER
+                        if result.usage_reported
+                        else EVIDENCE_ESTIMATED
+                    ),
+                    started_at=datetime.fromtimestamp(start_time, UTC),
+                    latency_ms=result.latency_ms,
+                    input_tokens=result.input_tokens,
+                    output_tokens=result.output_tokens,
+                    status=STATUS_SUCCESS,
+                    messages=sanitized_messages,
+                    response_text=result.content,
+                    was_fallback=result.is_fallback,
+                )
             )
 
         return result
@@ -202,22 +219,25 @@ async def execute_llm(
             "LLM execute failed type=%s exc=%s", error_type, type(e).__name__
         )
         if await platform_settings_service.is_usage_analytics_enabled(db):
-            # Log failed request
-            await usage_tracker.log_request(
-                db=db,
-                request_id=request_id,
-                user_id=current_user.id,
-                provider=data.preferred_provider or "unknown",
-                model=data.preferred_model or "unknown",
-                feature=data.feature,
-                messages=sanitized_messages,
-                status="error",
-                latency_ms=(time.time() - start_time) * 1000,
-                input_tokens=0,
-                output_tokens=0,
-                cost_usd=0,
-                started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_time)),
-                error_type=error_type,
-                error_message=safe_message,
+            # Log failed request: nothing was consumed, which is an absence
+            # the recorder can state rather than a measurement it invents.
+            await record_if_enabled(
+                UsageRecord(
+                    request_id=request_id,
+                    user_id=current_user.id,
+                    provider=data.preferred_provider or "unknown",
+                    model=data.preferred_model or "unknown",
+                    feature=data.feature,
+                    surface=None,
+                    evidence=EVIDENCE_ABSENT,
+                    started_at=datetime.fromtimestamp(start_time, UTC),
+                    latency_ms=(time.time() - start_time) * 1000,
+                    input_tokens=0,
+                    output_tokens=0,
+                    status=STATUS_ERROR,
+                    messages=sanitized_messages,
+                    error_type=error_type,
+                    error_message=safe_message,
+                )
             )
         raise HTTPException(status_code=500, detail=safe_message)

@@ -446,6 +446,23 @@ class Settings(BaseSettings):
         description="Default master flag for usage tracking and analytics subsystem",
     )
 
+    # Legacy usage-write switch (Phase 5). The new llm_request_log recorder is
+    # the intended source for the Usage/Analytics dashboards, but the legacy
+    # llm_token_usage table still feeds old readers and admin totals. This
+    # switch only stops *new* legacy writes; it never gates llm_request_log
+    # recording and never changes historical rows or readers. Default True
+    # keeps every existing deployment on the current dual-write path. Set
+    # LEGACY_USAGE_WRITES_ENABLED=false and restart the backend to stop new
+    # legacy rows, and set it back to True (or remove the override) and restart
+    # to resume them; no database restore or migration is needed either way.
+    LEGACY_USAGE_WRITES_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Write new rows to the legacy llm_token_usage table. Does not "
+            "affect llm_request_log recording, historical rows, or readers."
+        ),
+    )
+
     # Rate Limiting
     RATE_LIMIT_LOGIN: int = Field(default=5, description="Login attempts per minute")
     RATE_LIMIT_REGISTER: int = Field(

@@ -21,6 +21,16 @@ export interface FeaturePageRoute {
 
 export const FEATURE_PAGE_ROUTES: readonly FeaturePageRoute[] = [
   {
+    prefix: '/analytics',
+    features: ['analytics'],
+    gateFeature: 'analytics',
+  },
+  {
+    prefix: '/usage',
+    features: ['usage'],
+    gateFeature: 'usage',
+  },
+  {
     prefix: '/settings/analytics',
     features: ['analytics'],
     gateFeature: 'analytics',

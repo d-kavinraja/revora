@@ -108,6 +108,9 @@ class RetryFailoverService:
                         provider, input_tokens, output_tokens
                     ),
                     is_fallback=False,
+                    # Provenance, not a guess: only a positive provider figure
+                    # proves the numbers came from the provider's own report.
+                    usage_reported=real_input_tokens > 0 or real_output_tokens > 0,
                 )
 
             except Exception as e:

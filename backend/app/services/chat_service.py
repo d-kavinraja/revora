@@ -21,9 +21,22 @@ from fastapi import HTTPException, Request
 from app.ai.kllm_client import StreamMeta
 from app.ai.llm import llm_service
 from app.core.config import settings
+from app.core.stream_diagnostics import (
+    EVENT_CHAT_STREAM_END,
+    OUTCOME_CANCELLED,
+    OUTCOME_CLIENT_DISCONNECT,
+    OUTCOME_COMPLETED,
+    OUTCOME_ERROR,
+    OUTCOME_TIMEOUT_IDLE,
+    OUTCOME_TIMEOUT_PREFILL,
+    OUTCOME_TIMEOUT_TOTAL,
+    OUTCOME_UPSTREAM_EOF_NO_TERMINAL,
+)
+from app.core.stream_diagnostics import emit as emit_stream_diagnostic
 from app.security.content_guard import sanitize_input
 from app.services.hosted_ollama_service import HostedError
 from app.services.kllm_service import KllmError
+from app.services.usage_recorder import StreamUsageSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -526,14 +539,20 @@ async def stream_chat_sse(
     idle_timeout: float | None = None,
     total_timeout: float | None = None,
     status_interval: float | None = None,
+    usage: StreamUsageSnapshot | None = None,
+    request_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream a chat turn as SSE.
 
     ``first_token_timeout`` is an *absolute* prefill deadline measured from
     ``start``: relay keepalives and locally generated status events can never
-    restart it. ``idle_timeout`` resets on real content or a relay keepalive,
-    but never on a status event. ``total_timeout`` is an absolute ceiling that
-    nothing can extend.
+    restart it. It ends as soon as the upstream produces anything other than a
+    bare keepalive: a reasoning model proves the turn is being served by
+    streaming its reasoning phase, which can outlast the whole budget and must
+    not be reported as a prefill that never started. ``idle_timeout`` resets on
+    every upstream item (content, a reasoning/status event, usage, a relay
+    keepalive), so it only fires after genuine silence. ``total_timeout`` is an
+    absolute ceiling that nothing can extend.
     """
     if first_token_timeout is None:
         first_token_timeout = FIRST_TOKEN_TIMEOUT_SECONDS
@@ -551,9 +570,31 @@ async def stream_chat_sse(
     last_content_at = start
     last_idle_reset_at = start
     emitted = False
+    # True once the upstream sent anything that is not a bare relay keepalive
+    # (content, a reasoning/status event, usage, a terminal marker). The prefill
+    # deadline exists to catch an upstream that never starts; a reasoning model
+    # starts by streaming its reasoning phase, which can run longer than the
+    # entire prefill budget. Keying the phase on content instead turned that
+    # healthy turn into a `timeout_prefill` at the 90 s persistent default.
+    upstream_serving = False
     finish_reason = "stop"
     terminal_seen = False
     ait = None
+    # The read that is currently in flight against the upstream iterator. It is
+    # kept across a wait-window expiry instead of being cancelled: cancelling
+    # ``__anext__`` throws into the upstream generator and closes it, so a
+    # slow-but-alive upstream would be reported as a clean end of stream.
+    pending: asyncio.Future[Any] | None = None
+    # Diagnostic-only counters. They never influence the stream: they record
+    # what the stream already did, so a failure can be classified afterwards.
+    outcome: str | None = None
+    error_class: str | None = None
+    error_code: str | None = None
+    frames_seen = 0
+    chars_emitted = 0
+    first_item_ms: int | None = None
+    first_token_ms: int | None = None
+    last_content_ms: int | None = None
     try:
         if stream_factory is not None:
             stream = stream_factory()
@@ -568,6 +609,7 @@ async def stream_chat_sse(
         ait = stream.__aiter__()
         while True:
             if await http_request.is_disconnected():
+                outcome = OUTCOME_CLIENT_DISCONNECT
                 logger.info(
                     "chat_stream_disconnected model=%s messages=%s chars=%s",
                     model,
@@ -579,9 +621,10 @@ async def stream_chat_sse(
             now = monotonic()
             remaining_total = total_timeout - (now - start)
             if remaining_total <= 0:
+                outcome = OUTCOME_TIMEOUT_TOTAL
                 raise TimeoutError()
 
-            if not emitted:
+            if not upstream_serving:
                 remaining_prefill = first_token_timeout - (now - start)
                 wait_budget = min(remaining_prefill, remaining_total, status_interval)
             else:
@@ -589,20 +632,41 @@ async def stream_chat_sse(
                 wait_budget = min(remaining_idle, remaining_total, status_interval)
 
             if wait_budget <= 0:
+                outcome = (
+                    OUTCOME_TIMEOUT_PREFILL
+                    if not upstream_serving
+                    else OUTCOME_TIMEOUT_IDLE
+                )
                 raise TimeoutError()
 
-            try:
-                item = await asyncio.wait_for(ait.__anext__(), timeout=wait_budget)
-            except asyncio.TimeoutError:
+            if pending is None:
+                pending = asyncio.ensure_future(ait.__anext__())
+            # Wait on a kept future instead of timing the read out. A timed-out
+            # ``asyncio.wait_for`` cancels the read, and cancelling
+            # ``__anext__`` throws into the upstream generator and closes it: an
+            # upstream that is merely slow - a relay prefill longer than one
+            # status interval - would then end the client stream as if it had
+            # finished. The deadlines below still end the turn; they no longer
+            # destroy the upstream read.
+            done, _ = await asyncio.wait({pending}, timeout=wait_budget)
+            if not done:
                 now = monotonic()
                 expired = False
-                if not emitted:
+                if not upstream_serving:
                     if (now - start) >= first_token_timeout or (now - start) >= total_timeout:
                         expired = True
                 else:
                     if (now - last_idle_reset_at) >= idle_timeout or (now - start) >= total_timeout:
                         expired = True
                 if expired:
+                    # The total ceiling wins over the phase deadline: it is the
+                    # only one that ends the whole stream.
+                    if (now - start) >= total_timeout:
+                        outcome = OUTCOME_TIMEOUT_TOTAL
+                    elif not upstream_serving:
+                        outcome = OUTCOME_TIMEOUT_PREFILL
+                    else:
+                        outcome = OUTCOME_TIMEOUT_IDLE
                     raise TimeoutError()
                 # Status interval elapsed without an upstream item: emit a local,
                 # rate-limited waiting status. It is NOT content, does NOT flip
@@ -621,18 +685,34 @@ async def stream_chat_sse(
                     )
                     last_status_at = now
                 continue
+            try:
+                item = pending.result()
             except StopAsyncIteration:
+                pending = None
                 break
+            pending = None
 
             now = monotonic()
+            frames_seen += 1
+            if first_item_ms is None:
+                first_item_ms = int((now - start) * 1000)
+            if not (isinstance(item, StreamMeta) and item.kind == "keepalive"):
+                # The upstream is serving this turn. A keepalive alone only
+                # proves the relay holds the connection open, so it is excluded
+                # here just as it is excluded from the prefill deadline itself.
+                upstream_serving = True
+            # The idle window measures total silence: any item at all - content,
+            # a reasoning/status event, usage, or a relay keepalive - proves the
+            # turn is still alive. Counting only content reported a reasoning
+            # model that is thinking as a dead stream.
+            last_idle_reset_at = now
             if isinstance(item, StreamMeta):
                 if item.kind == "keepalive":
                     # Relay prefill comment: internal liveness only. Never sent
-                    # to the client, never content, never a finish reason. It
-                    # never extends the prefill deadline, but it does prove the
-                    # upstream is alive, so it resets the content-idle window
-                    # (original behaviour). It must not reset the absolute total.
-                    last_idle_reset_at = now
+                    # to the client, never content, never a finish reason, and
+                    # never a reason to leave the prefill phase. It does prove
+                    # the upstream is alive, which the idle reset above already
+                    # recorded; it must not reset the absolute total.
                     continue
                 if item.kind == "end":
                     terminal_seen = True
@@ -640,7 +720,8 @@ async def stream_chat_sse(
                 if item.kind == "status" and item.data:
                     # Upstream status is forwarded only if it carries a neutral
                     # status value; arbitrary payloads are dropped. It is not
-                    # content and does not reset any deadline.
+                    # content, but it is upstream output, so it already reset the
+                    # idle window above.
                     if isinstance(item.data, dict) and item.data.get("status") in (
                         "thinking",
                         "waking",
@@ -649,6 +730,10 @@ async def stream_chat_sse(
                         yield sse_event({"type": "status", **item.data})
                     continue
                 if item.kind == "usage" and item.data:
+                    # Observe the provider usage report for analytics; the
+                    # frame itself is forwarded unchanged.
+                    if usage is not None:
+                        usage.note_usage(item.data)
                     yield sse_event({"type": "usage", **item.data})
                     continue
                 if item.kind == "timings" and item.data:
@@ -674,6 +759,12 @@ async def stream_chat_sse(
             if not delta:
                 continue
             emitted = True
+            if usage is not None:
+                usage.note_delta(delta)
+            chars_emitted += len(delta)
+            if first_token_ms is None:
+                first_token_ms = int((now - start) * 1000)
+            last_content_ms = int((now - start) * 1000)
             last_content_at = now
             last_idle_reset_at = now
             last_status_at = now
@@ -687,6 +778,7 @@ async def stream_chat_sse(
             yield sse_event({"type": "delta", "content": delta})
 
         if not terminal_seen:
+            outcome = OUTCOME_UPSTREAM_EOF_NO_TERMINAL
             finish_reason = INCOMPLETE_FINISH_REASON
             logger.warning(
                 "chat_stream_missing_terminal model=%s messages=%s emitted=%s duration_ms=%s",
@@ -695,6 +787,10 @@ async def stream_chat_sse(
                 emitted,
                 int((monotonic() - start) * 1000),
             )
+        if usage is not None:
+            usage.mark_completed(finish_reason)
+        if outcome is None:
+            outcome = OUTCOME_COMPLETED
         yield sse_event({"type": "done", "finish_reason": finish_reason})
         logger.info(
             "chat_stream_complete model=%s messages=%s chars=%s duration_ms=%s emitted=%s",
@@ -705,6 +801,9 @@ async def stream_chat_sse(
             emitted,
         )
     except asyncio.CancelledError:
+        outcome = OUTCOME_CANCELLED
+        if usage is not None:
+            usage.mark_cancelled()
         logger.info(
             "chat_stream_cancelled model=%s messages=%s duration_ms=%s",
             model,
@@ -713,9 +812,19 @@ async def stream_chat_sse(
         )
         raise
     except Exception as exc:
+        # A deadline that fired has already classified the outcome (prefill,
+        # idle or total). Only an unexpected failure is an error.
+        if outcome is None:
+            outcome = OUTCOME_ERROR
+        # Only the exception class and the categorical code are recorded; the
+        # message can contain provider detail and is never persisted.
+        error_class = type(exc).__name__
+        if usage is not None:
+            usage.mark_failed(type(exc).__name__)
         code, message = safe_chat_error(
             exc, display_model=model, provider_label=provider_label
         )
+        error_code = code
         logger.warning(
             "chat_stream_error model=%s code=%s error_type=%s duration_ms=%s idle_ms=%s",
             model,
@@ -726,6 +835,35 @@ async def stream_chat_sse(
         )
         yield sse_event({"type": "error", "code": code, "message": message})
     finally:
+        # Emitted first and synchronously: it must survive a cancellation, and
+        # it must be written before the body iterator is torn down.
+        emit_stream_diagnostic(
+            EVENT_CHAT_STREAM_END,
+            {
+                "request_id": request_id,
+                "provider": provider_label,
+                "model": model,
+                "outcome": outcome or OUTCOME_ERROR,
+                "error_class": error_class,
+                "error_code": error_code,
+                "total_ms": int((monotonic() - start) * 1000),
+                "first_item_ms": first_item_ms,
+                "first_token_ms": first_token_ms,
+                "last_content_ms": last_content_ms,
+                "chars_emitted": chars_emitted,
+                "frames_seen": frames_seen,
+                "terminal_seen": terminal_seen,
+            },
+        )
+        # Stop a read that is still in flight before closing the generator: a
+        # generator cannot be closed while another task is reading it, and an
+        # abandoned read would keep the upstream connection alive.
+        if pending is not None:
+            pending.cancel()
+            try:
+                await pending
+            except (asyncio.CancelledError, Exception):
+                pass
         aclose = getattr(ait, "aclose", None)
         if callable(aclose):
             try:
