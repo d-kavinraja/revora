@@ -12,24 +12,20 @@ class EvidenceEngine:
     """Generates evidence for verified findings."""
 
     def _find_actual_file(self, repo_path: str, file_path: str) -> str | None:
-        base_dir = os.path.realpath(repo_path)
         try:
-            full_path = os.path.realpath(os.path.join(base_dir, file_path))
-            if os.path.commonpath((base_dir, full_path)) != base_dir:
-                return None
+            full_path = safe_join(repo_path, file_path)
         except ValueError:
             return None
         if os.path.exists(full_path):
-            return os.path.relpath(full_path, base_dir)
+            return os.path.relpath(full_path, os.path.realpath(repo_path))
 
         basename = os.path.basename(file_path)
         if not basename:
             return None
         for root, dirs, files in os.walk(repo_path):
             if basename in files:
-                candidate = os.path.join(root, basename)
                 try:
-                    candidate = safe_join(repo_path, os.path.relpath(candidate, repo_path))
+                    candidate = safe_join(root, basename)
                 except ValueError:
                     continue
                 return os.path.relpath(candidate, os.path.realpath(repo_path))
@@ -47,11 +43,8 @@ class EvidenceEngine:
         file_path = self._find_actual_file(repo_path, file_path)
         if file_path is None:
             return None
-        base_dir = os.path.realpath(repo_path)
         try:
-            full_path = os.path.realpath(os.path.join(base_dir, file_path))
-            if os.path.commonpath((base_dir, full_path)) != base_dir:
-                return None
+            full_path = safe_join(repo_path, file_path)
         except ValueError:
             return None
         if not os.path.exists(full_path):
