@@ -3,8 +3,10 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { checkHealth } from '@/lib/api';
+import { checkHealth, restoreSession } from '@/lib/api';
 import { isSafeInternalPath } from '@/lib/safe-redirect';
+import { resetWakeRedirect } from '@/lib/wake-guard';
+import { useAuthStore } from '@/store/useAuthStore';
 import MeadowRiseFooter from '@/components/ui/meadow-rise-footer';
 
 const POLL_INTERVAL_MS = 3000;
@@ -21,38 +23,85 @@ function WakingUpContent() {
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<Status>('waking');
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recoveryInFlightRef = useRef(false);
 
-  // Poll the health endpoint
+  // Poll health until both the backend and cookie-backed session are ready.
   useEffect(() => {
-    // Immediately check once on mount
-    checkHealth().then((alive) => {
-      if (alive) {
-        setStatus('alive');
-        if (intervalRef.current) clearInterval(intervalRef.current);
-      }
-    });
+    let cancelled = false;
 
-    intervalRef.current = setInterval(async () => {
-      setAttempt((a) => {
-        const next = a + 1;
+    const stopPolling = () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
+
+    const confirmRecovery = async () => {
+      if (cancelled || recoveryInFlightRef.current) return;
+
+      recoveryInFlightRef.current = true;
+      // Discard the outage result that brought us here before asking the BFF
+      // for a post-recovery session confirmation.
+      useAuthStore.setState({ restoreReason: null });
+
+      try {
+        const outcome = await restoreSession({ force: true });
+        if (cancelled) return;
+
+        if (outcome.ok) {
+          resetWakeRedirect();
+          stopPolling();
+          setStatus('alive');
+          return;
+        }
+
+        if (outcome.reason === 'unreachable') {
+          // Health may recover before the auth BFF/upstream is ready. Keep
+          // polling instead of navigating into another redirect cycle.
+          setStatus('waking');
+          return;
+        }
+
+        resetWakeRedirect();
+        stopPolling();
+        router.replace(`/login?reason=${encodeURIComponent(outcome.reason)}`);
+      } finally {
+        recoveryInFlightRef.current = false;
+      }
+    };
+
+    const pollHealth = async (countAttempt: boolean) => {
+      const alive = await checkHealth();
+      if (cancelled) return;
+
+      if (alive) {
+        await confirmRecovery();
+        return;
+      }
+
+      if (!countAttempt) return;
+      setAttempt((current) => {
+        const next = current + 1;
         if (next >= MAX_ATTEMPTS) {
           setStatus('timeout');
-          if (intervalRef.current) clearInterval(intervalRef.current);
+          stopPolling();
         }
         return next;
       });
+    };
 
-      const alive = await checkHealth();
-      if (alive) {
-        setStatus('alive');
-        if (intervalRef.current) clearInterval(intervalRef.current);
-      }
+    // Immediately check once on mount.
+    void pollHealth(false);
+
+    intervalRef.current = setInterval(() => {
+      void pollHealth(true);
     }, POLL_INTERVAL_MS);
 
     return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
+      cancelled = true;
+      stopPolling();
     };
-  }, []);
+  }, [router]);
 
   // Redirect once server is alive
   useEffect(() => {

@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { checkHealth } from '@/lib/api';
-import { claimWakeRedirect } from '@/lib/wake-guard';
+import { claimWakeRedirect, resetWakeRedirect } from '@/lib/wake-guard';
 
 const POLL_INTERVAL_MS = 15000;     // Check every 15s during normal usage
 const RECOVERY_INTERVAL_MS = 3000;  // Check every 3s when server is down
@@ -24,6 +24,7 @@ export function ServerStatusOverlay() {
   const [recovering, setRecovering] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const dotsRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isInitialMount = useRef(true);
   const wasDown = useRef(false);
   const failureCount = useRef(0);
@@ -42,16 +43,21 @@ export function ServerStatusOverlay() {
 
   useEffect(() => {
     if (isExcluded) return;
+    let cancelled = false;
 
     const runCheck = async () => {
       const alive = await checkHealth();
+      if (cancelled) return;
       if (alive) {
         failureCount.current = 0; // Reset on success
         if (serverState === 'down' || wasDown.current) {
           // Server just recovered — show "recovered" state briefly, then auto-refresh all data
           wasDown.current = false;
           setRecovering(true);
-          setTimeout(() => {
+          if (recoverTimerRef.current) clearTimeout(recoverTimerRef.current);
+          recoverTimerRef.current = setTimeout(() => {
+            recoverTimerRef.current = null;
+            resetWakeRedirect();
             setServerState('alive');
             setRecovering(false);
             // Invalidate ALL cached queries so pages re-fetch fresh data automatically
@@ -92,7 +98,14 @@ export function ServerStatusOverlay() {
     const interval = serverState === 'down' ? RECOVERY_INTERVAL_MS : POLL_INTERVAL_MS;
     intervalRef.current = setInterval(safeRunCheck, interval);
 
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+    return () => {
+      cancelled = true;
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      if (recoverTimerRef.current) {
+        clearTimeout(recoverTimerRef.current);
+        recoverTimerRef.current = null;
+      }
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname, serverState, isExcluded]);
 

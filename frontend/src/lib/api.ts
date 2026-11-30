@@ -3,7 +3,6 @@ import { useAuthStore, normalizeUserProfile } from '@/store/useAuthStore';
 import { API_BASE } from '@/lib/api-transport';
 import {
   classifyUserSessionFailure,
-  createSingleFlight,
 } from '@/lib/auth-session';
 
 // Re-exported for existing consumers (events.ts, SSE/media URLs). The value
@@ -129,7 +128,16 @@ export type RestoreOutcome =
 // waking-up page, not to a polling loop here.
 const RESTORE_TIMEOUT_MS = 60_000;
 
-async function performSessionRestore(): Promise<RestoreOutcome> {
+// Each new restore generation owns the right to update the auth store. A
+// recovery restore deliberately supersedes the request that was started while
+// the backend was waking, so its eventual timeout/502 cannot re-latch
+// `restoreReason` after the recovered session has been confirmed.
+let restoreSessionGeneration = 0;
+let restoreSessionSingleFlight: Promise<RestoreOutcome> | null = null;
+
+async function performSessionRestore(requestId: number): Promise<RestoreOutcome> {
+  const isCurrentRequest = () => requestId === restoreSessionGeneration;
+
   // Session confirmation goes through the same-origin BFF (/api/auth/me) so
   // the first-party session cookie set by the exchange BFF is actually
   // attached. A direct cross-origin call to the backend would drop it and
@@ -149,7 +157,9 @@ async function performSessionRestore(): Promise<RestoreOutcome> {
         data = {};
       }
       const reason = classifyUserSessionFailure(res.status, data);
-      useAuthStore.setState({ restoreReason: reason });
+      if (isCurrentRequest()) {
+        useAuthStore.setState({ restoreReason: reason });
+      }
       return { ok: false, reason };
     }
     const data = (await res.json()) as {
@@ -162,30 +172,57 @@ async function performSessionRestore(): Promise<RestoreOutcome> {
       github_username?: string;
       onboarding_completed?: boolean | null;
     };
-    useAuthStore.setState({
-      token: null, // never reintroduce a JS-readable token
-      user: normalizeUserProfile(data),
-      isAuthenticated: true,
-      restoreReason: null,
-    });
+    if (isCurrentRequest()) {
+      useAuthStore.setState({
+        token: null, // never reintroduce a JS-readable token
+        user: normalizeUserProfile(data),
+        isAuthenticated: true,
+        restoreReason: null,
+      });
+    }
     return { ok: true };
   } catch {
     // Network failure / timeout: backend unreachable. Never treat this as a
     // permanent auth failure — the dashboard guard routes to the waking-up
     // flow instead of signing the user out.
-    useAuthStore.setState({ restoreReason: 'unreachable' });
+    if (isCurrentRequest()) {
+      useAuthStore.setState({ restoreReason: 'unreachable' });
+    }
     return { ok: false, reason: 'unreachable' };
   } finally {
     // Unblock auth guards: the restore attempt has settled either way.
-    useAuthStore.getState().markSessionChecked();
+    if (isCurrentRequest()) {
+      useAuthStore.getState().markSessionChecked();
+    }
   }
 }
 
-const restoreSessionSingleFlight = createSingleFlight(performSessionRestore);
+/**
+ * Share normal concurrent app-shell/callback confirmation attempts. A forced
+ * recovery starts a new generation instead, superseding an older request that
+ * may have begun while the backend was unavailable.
+ */
+export function restoreSession(options: { force?: boolean } = {}): Promise<RestoreOutcome> {
+  if (!options.force && restoreSessionSingleFlight) {
+    return restoreSessionSingleFlight;
+  }
 
-/** Share concurrent app-shell/callback confirmation attempts. */
-export function restoreSession(): Promise<RestoreOutcome> {
-  return restoreSessionSingleFlight();
+  const requestId = ++restoreSessionGeneration;
+  const request = performSessionRestore(requestId);
+  restoreSessionSingleFlight = request;
+
+  void request
+    .finally(() => {
+      if (restoreSessionSingleFlight === request) {
+        restoreSessionSingleFlight = null;
+      }
+    })
+    .catch(() => {
+      // The caller observes the original promise. This catch handles only the
+      // promise returned by finally(), avoiding an unhandled rejection.
+    });
+
+  return request;
 }
 
 /** Routes that require a session; mirrors proxy.ts AUTHENTICATED_ROUTE_PREFIXES. */

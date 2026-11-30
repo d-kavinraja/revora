@@ -67,6 +67,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     if (!sessionChecked || isAuthenticated) return;
     if (restoreReason === 'unreachable') {
       if (claimWakeRedirect(pathname)) {
+        // This result has been consumed by the recovery route. Do not let the
+        // transient outage latch survive a client-side round trip.
+        useAuthStore.setState({ restoreReason: null });
         router.replace(`/waking-up?redirect=${encodeURIComponent(pathname)}`);
       }
       return;
