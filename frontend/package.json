@@ -54,6 +54,9 @@
     "typescript": "^5"
   },
   "overrides": {
-    "dompurify": "^3.4.17"
+    "dompurify": "^3.4.17",
+    "katex": "^0.18.2",
+    "minimatch": "^11.0.1",
+    "postcss-selector-parser": "^6.1.5"
   }
 }
