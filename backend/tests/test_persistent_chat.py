@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import uuid
 from types import SimpleNamespace
 
@@ -12,11 +11,11 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.api.v1.endpoints import persistent_chat as persistent_endpoint
-from app.services.chat_service import sse_event
-
+from app.core.config import settings
 from app.models.persistent_chat import ChatConversation, ChatMessage, ChatTurnRevision
 from app.models.user import User
 from app.services import persistent_chat_service as persistent_service
+from app.services.chat_service import sse_event
 from app.services.platform_settings import platform_settings_service
 
 MODEL = "qwen3.8-27b"
@@ -279,6 +278,58 @@ async def test_stream_failure_restores_replaced_history(test_db, mock_user, monk
         select(ChatMessage).where(ChatMessage.conversation_id == conversation_id).order_by(ChatMessage.position)
     )).scalars().all()
     assert [message.content for message in restored] == ["old prompt", "old answer"]
+
+
+async def test_persistent_stream_uses_the_cloud_prefill_budget(
+    test_db, mock_user, monkeypatch
+):
+    """A cloud turn must not get the shorter local prefill budget here.
+
+    A long-context turn prefills at the relay. The persistent path used to pass
+    no deadlines at all, so it silently fell back to the local 90 s default
+    while the same turn on /chat/completions gets the configured cloud budget.
+    """
+    await enable_persistent(test_db)
+    owner_id = uuid.UUID(str(mock_user.id))
+    captured: dict = {}
+
+    async def capturing_stream(*args, **kwargs):
+        captured.update(kwargs)
+        yield sse_event({"type": "done", "finish_reason": "stop"})
+
+    monkeypatch.setattr(persistent_endpoint, "stream_chat_sse", capturing_stream)
+
+    async def generate_for(model: str) -> None:
+        row = ChatConversation(user_id=owner_id, title=model)
+        test_db.add(row)
+        await test_db.flush()
+        await persistent_service.append_message(
+            test_db, row, role="user", content="prompt"
+        )
+        await test_db.commit()
+        conversation_id = uuid.UUID(str(row.id))
+        claim = await persistent_service.acquire_claim(
+            test_db, owner_id, conversation_id
+        )
+        current = await test_db.get(ChatConversation, conversation_id)
+        response = await persistent_endpoint._generate(
+            test_db, current, owner_id, claim, model=model,
+            messages=[{"role": "user", "content": "prompt"}], max_tokens=32,
+            temperature=None, reasoning_effort=None, stream=True,
+            request=SimpleNamespace(is_disconnected=lambda: asyncio.sleep(0, result=False)),
+        )
+        [frame async for frame in response.body_iterator]
+        await response.aclose_and_release()
+
+    await generate_for("kllm-cloud:qwen3.8-27b")
+    assert captured["provider_label"] == "kLLM Cloud"
+    assert captured["first_token_timeout"] == settings.KLLM_CLOUD_FIRST_TOKEN_TIMEOUT_S
+    assert captured["first_token_timeout"] > persistent_endpoint.FIRST_TOKEN_TIMEOUT_SECONDS
+
+    captured.clear()
+    await generate_for(MODEL)
+    assert captured["provider_label"] == "kLLM"
+    assert captured["first_token_timeout"] == persistent_endpoint.FIRST_TOKEN_TIMEOUT_SECONDS
 
 
 async def test_delete_fences_active_generation_from_late_writes(test_db, mock_user, monkeypatch):

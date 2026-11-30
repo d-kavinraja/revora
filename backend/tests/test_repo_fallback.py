@@ -9,12 +9,13 @@ import asyncio
 import uuid
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import select
-
 from app.models.github import Repository
 from app.services.model_router import ModelRoute, model_router
 from app.services.provider_registry import ProviderUnavailableError
-from app.services.review_selection import resolve_selection, selection_api_fields_from_values
+from app.services.review_selection import (
+    resolve_selection,
+    selection_api_fields_from_values,
+)
 
 
 async def _seed_repo(db, user, *, settings=None):
@@ -174,7 +175,6 @@ async def test_route_excluding_returns_none_when_no_alternative():
 async def test_repo_config_persists_fallback_enabled(
     test_db, anon_client, user_auth_token, mock_user
 ):
-    import uuid as _uuid
 
     from tests.test_provider_controls import _seed_repo
 
@@ -276,9 +276,8 @@ async def test_orchestrator_cancellation_before_fallback():
 
 
 async def test_pipeline_cancellation_skips_publish():
-    from unittest.mock import AsyncMock
-
     import uuid
+    from unittest.mock import AsyncMock
 
     from app.pipeline.orchestrator import review_pipeline
 
@@ -330,7 +329,6 @@ async def test_pipeline_cancellation_skips_publish():
 async def test_orchestrator_fallback_tries_alternative():
     from app.orchestrator.models import FallbackRoute
     from app.orchestrator.orchestrator import llm_orchestrator
-    from app.prompt_engine.models import CompiledPrompt
 
     # Minimal prompt stub.
     class _Prompt:
@@ -506,6 +504,113 @@ async def test_resolve_provider_config_fallback_disabled_still_fail_closed(
 
     monkeypatch.setattr(
         "app.services.kllm_service.ensure_model_selectable", _raise_definitive
+    )
+
+    selection = await resolve_selection(test_db, str(mock_user.id), repo)
+    assert selection.is_resolved is False
+    assert selection.provider is None
+    assert selection.fallback_used is False
+    assert selection.error is not None
+
+
+async def test_resolve_cloud_mapping_uses_cloud_gate_not_local_kllm(
+    test_db, mock_user, monkeypatch
+):
+    """A kllm-cloud repo mapping resolves via the Cloud gate, not local kLLM.
+
+    Core independence guarantee: with local kLLM stopped, a Cloud review
+    mapping must still resolve. The local ``ensure_model_selectable`` gate must
+    never be consulted for a ``kllm-cloud`` provider.
+    """
+    repo = await _seed_repo(
+        test_db,
+        mock_user,
+        settings={
+            "assigned_provider": "kllm-cloud",
+            "assigned_model": "qwen3.8-27b",
+            "fallback_enabled": False,
+        },
+    )
+
+    class _ProviderRow:
+        slug = "kllm-cloud"
+        display_name = "kLLM Cloud"
+        is_managed = True
+
+    monkeypatch.setattr(
+        "app.services.provider_registry.provider_registry_service.get_by_identifier",
+        AsyncMock(return_value=_ProviderRow()),
+    )
+
+    async def _local_gate_must_not_run(*a, **kw):
+        raise AssertionError(
+            "local kLLM gate must not be consulted for a kllm-cloud mapping"
+        )
+
+    monkeypatch.setattr(
+        "app.services.kllm_service.ensure_model_selectable", _local_gate_must_not_run
+    )
+
+    cloud_calls = []
+
+    async def _cloud_ready(db, model, *, surface="chat"):
+        cloud_calls.append((model, surface))
+        return object()
+
+    monkeypatch.setattr(
+        "app.services.kllm_cloud_service.ensure_model_ready", _cloud_ready
+    )
+
+    selection = await resolve_selection(test_db, str(mock_user.id), repo)
+    assert selection.is_resolved is True
+    assert selection.provider == "kllm-cloud"
+    assert selection.model == "qwen3.8-27b"
+    assert selection.fallback_used is False
+    assert cloud_calls == [("qwen3.8-27b", "review")]
+
+
+async def test_resolve_cloud_mapping_fails_closed_when_cloud_unavailable(
+    test_db, mock_user, monkeypatch
+):
+    """A definitive Cloud failure fails closed; local kLLM is never substituted."""
+    repo = await _seed_repo(
+        test_db,
+        mock_user,
+        settings={
+            "assigned_provider": "kllm-cloud",
+            "assigned_model": "qwen3.8-27b",
+            "fallback_enabled": False,
+        },
+    )
+
+    class _ProviderRow:
+        slug = "kllm-cloud"
+        display_name = "kLLM Cloud"
+        is_managed = True
+
+    monkeypatch.setattr(
+        "app.services.provider_registry.provider_registry_service.get_by_identifier",
+        AsyncMock(return_value=_ProviderRow()),
+    )
+
+    async def _local_gate_must_not_run(*a, **kw):
+        raise AssertionError("local kLLM gate must not be consulted for kllm-cloud")
+
+    monkeypatch.setattr(
+        "app.services.kllm_service.ensure_model_selectable", _local_gate_must_not_run
+    )
+
+    from app.services.kllm_cloud_errors import KllmCloudUnavailableError
+
+    async def _cloud_unavailable(db, model, *, surface="chat"):
+        raise KllmCloudUnavailableError(
+            "This model is no longer offered by kLLM Cloud.",
+            reason_code="model_removed",
+            definitive=True,
+        )
+
+    monkeypatch.setattr(
+        "app.services.kllm_cloud_service.ensure_model_ready", _cloud_unavailable
     )
 
     selection = await resolve_selection(test_db, str(mock_user.id), repo)

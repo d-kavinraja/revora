@@ -482,8 +482,15 @@ class TestClaimShapeAndTopology:
         # No standalone worker process.
         assert "python -m app.queue.worker" not in text
         assert "app.queue.worker" not in text
-        # Backend still starts (embedded worker via lifespan).
-        assert "uvicorn app.main:app" in text
+        # run.bat delegates to the Windows launcher, which starts uvicorn with
+        # the embedded worker via the app lifespan and runs migrations first.
+        launcher = ROOT / "scripts" / "dev-backend.ps1"
+        assert launcher.exists()
+        assert "dev-backend.ps1" in text
+        launcher_text = launcher.read_text(encoding="utf-8")
+        assert "app.queue.worker" not in launcher_text
+        assert "app.main:app" in launcher_text
+        assert "alembic upgrade head" in launcher_text
 
     def test_run_command_starts_single_embedded_worker(self):
         """macOS run.command must match run.bat: embedded worker only."""

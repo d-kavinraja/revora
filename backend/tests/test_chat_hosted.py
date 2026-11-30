@@ -6,10 +6,11 @@ No test contacts a real Ollama endpoint or performs real inference.
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 from types import SimpleNamespace
 
-import pytest
 import httpx
+import pytest
 
 from app.ai.llm import llm_service
 from app.core import config as config_module
@@ -152,7 +153,18 @@ async def test_hosted_admin_selection_disabled_returns_503(client, test_db, monk
     assert "disabled" in response.json()["detail"].lower()
 
 
+def _patch_cloud_off(monkeypatch):
+    """Keep these catalog tests hermetic: kLLM Cloud is an independent provider."""
+    from app.services import kllm_cloud_service as cloud
+
+    async def fake_cloud_snapshot(_db, **_k):
+        return cloud.CloudSnapshot(enabled=False, configured=False, reachable=False)
+
+    monkeypatch.setattr(cloud, "get_snapshot", fake_cloud_snapshot)
+
+
 async def test_catalog_merges_kllm_and_hosted(client, monkeypatch):
+    _patch_cloud_off(monkeypatch)
     kllm_model = KllmModel(
         key="qwen3.8-27b", status="loaded", loaded=True, ready=True,
         context_window=131072, vision=False, readiness="ready", reason_code="ready",
@@ -342,6 +354,7 @@ async def test_catalog_exposes_installed_but_unloaded_as_disabled(client, monkey
     async def fake_hosted_snapshot(_db, **_k):
         return hosted_snapshot
 
+    _patch_cloud_off(monkeypatch)
     monkeypatch.setattr(kllm_service, "get_snapshot", fake_kllm_snapshot)
     monkeypatch.setattr(hosted, "get_snapshot", fake_hosted_snapshot)
 
@@ -435,7 +448,7 @@ async def test_hosted_prompt_is_fitted_to_runtime_window(client, monkeypatch):
     # Strict alternation for the hosted provider.
     roles = [m["role"] for m in sent]
     assert roles[0] == "user"
-    assert all(a != b for a, b in zip(roles, roles[1:]))
+    assert all(a != b for a, b in pairwise(roles))
 
 
 async def test_hosted_large_window_keeps_the_whole_conversation(client, monkeypatch):

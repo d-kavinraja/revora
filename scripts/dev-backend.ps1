@@ -35,6 +35,12 @@
 .PARAMETER CheckOnly
     Run the preflight checks and exit without starting the backend.
 
+.PARAMETER CloudDiagnostics
+    Enable the kLLM Cloud streaming diagnostics (metadata only: timings,
+    outcome classification, counters - never message content). Off by default;
+    the development launcher only. The same switch is available in production
+    through the KLLM_CLOUD_DIAGNOSTICS environment variable.
+
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-backend.ps1
 
@@ -46,7 +52,8 @@ param(
     [string]$ListenAddress = '127.0.0.1',
     [int]$Port = 8000,
     [switch]$NoReload,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$CloudDiagnostics
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +61,15 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Backend  = Join-Path $RepoRoot 'backend'
 $Python   = Join-Path $Backend 'venv\Scripts\python.exe'
 $Alembic  = Join-Path $Backend 'venv\Scripts\alembic.exe'
+
+# Local development state directory (same convention as the whisper tunnel
+# supervisor): persistent backend logs live here, never inside the repository.
+$StateRoot = if ($env:LOCALAPPDATA) {
+    Join-Path $env:LOCALAPPDATA 'Revora\dev'
+} else {
+    Join-Path $env:TEMP 'Revora-dev'
+}
+$BackendLog = Join-Path $StateRoot 'backend-dev.log'
 
 function Write-Step([string]$Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Warn([string]$Message) { Write-Host "WARNING: $Message" -ForegroundColor Yellow }
@@ -100,19 +116,34 @@ function Stop-ProcessTree([int]$ProcessId) {
     }
 }
 
-function Invoke-Native([string]$FilePath, [string[]]$Arguments) {
+function Invoke-Native([string]$FilePath, [string[]]$Arguments, [string]$LogPath = '') {
     # uvicorn logs to stderr; with $ErrorActionPreference = 'Stop' and redirected
     # output PowerShell would turn that into a terminating NativeCommandError.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $FilePath @Arguments
+        if ($LogPath) {
+            # Same lines to the console and to a persistent local file, so a
+            # streaming failure can still be read after the terminal is gone.
+            # Write-Host keeps the console output; nothing is returned through
+            # the pipeline, so uvicorn's stdout is never captured by the caller.
+            & $FilePath @Arguments 2>&1 | ForEach-Object {
+                $line = [string]$_
+                Write-Host $line
+                Add-Content -LiteralPath $LogPath -Value $line -Encoding utf8
+            }
+            $code = $LASTEXITCODE
+        }
+        else {
+            & $FilePath @Arguments
+            $code = $LASTEXITCODE
+        }
     }
     finally {
         $ErrorActionPreference = $previous
     }
     # Do not return through the pipeline: uvicorn's stdout would be captured too.
-    $script:LastExitCode = $LASTEXITCODE
+    $script:LastExitCode = $code
 }
 
 function Invoke-NativeCaptured([string]$FilePath, [string[]]$Arguments) {
@@ -290,11 +321,38 @@ try {
     $uvicornArgs = @('-m', 'uvicorn', 'app.main:app', '--host', $ListenAddress, '--port', "$Port")
     if (-not $NoReload) { $uvicornArgs += '--reload' }
 
+    # Developer diagnostics are opt-in and metadata only. The variable is set
+    # for this launcher process only, so the application's own .env file is
+    # never modified.
+    if ($CloudDiagnostics) {
+        $env:KLLM_CLOUD_DIAGNOSTICS = 'true'
+    }
+
+    # Persistent backend log. The console output is unchanged; the same lines
+    # are appended to a local file so a streaming failure stays readable after
+    # the terminal is closed. Only uvicorn's own output is written - no
+    # environment values, no credentials.
+    New-Item -ItemType Directory -Force -Path $StateRoot | Out-Null
+
+    # The log is appended to across sessions, and a development server can
+    # produce a lot of lines. Keep one previous generation and cap the current
+    # one, so the file cannot grow without bound. This is a plain file swap -
+    # no external dependency and no rotation service.
+    if ((Test-Path -LiteralPath $BackendLog) -and
+        ((Get-Item -LiteralPath $BackendLog).Length -gt (32 * 1MB))) {
+        Remove-Item -LiteralPath "$BackendLog.prev" -ErrorAction SilentlyContinue
+        Move-Item -LiteralPath $BackendLog -Destination "$BackendLog.prev" -Force
+    }
+
+    $sessionHeader = "==== Revora backend dev session started $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz') ===="
+    Write-Host $sessionHeader
+    Add-Content -LiteralPath $BackendLog -Value $sessionHeader -Encoding utf8
+
     $attempts = 3
     for ($attempt = 1; $attempt -le $attempts; $attempt++) {
         Write-Step "Starting uvicorn (attempt $attempt/$attempts)"
         $startedAt = Get-Date
-        Invoke-Native $Python $uvicornArgs
+        Invoke-Native $Python $uvicornArgs $BackendLog
         $code = $script:LastExitCode
         $elapsed = ((Get-Date) - $startedAt).TotalSeconds
         if ($code -eq 0) { break }
