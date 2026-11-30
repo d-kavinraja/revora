@@ -50,15 +50,24 @@ celerybeat-schedule
 .vscode/
 *.swp
 
-# MiMoCode
+# Local coding-agent state (Kilo, MiMoCode, Impeccable, …)
+# Kept local by design — never tracked. NOTE: the blanket `.github` rule was
+# removed so GitHub community files (.github/workflows, ISSUE_TEMPLATE, …)
+# can be tracked; only the local agent scaffolding below stays ignored.
 .mimocode/
 .claude/
-.github
 .commandcode/
+.github/agents/
+.github/hooks/
+.github/skills/
 
 # Local databases and agents
 *.db
 .agents/
+.crush/
+.freebuff/
+.migration/
+.ruff_cache/
 ORIGINAL_REQUEST.md
 PROJECT.md
 TEST_INFRA.md
@@ -73,9 +82,10 @@ backend/test.py
 PRODUCT.md
 .impeccable/
 DESIGN.md
+DESIGN_REVIEW.md
 
-# Local-only: reference docs, HF Space service, agent state, build logs
-docs/
+# Local-only: security-audit artifacts, HF Space service, agent state, build logs
+docs/security-audit/
 hf-space/
 .kilo/
 frontend/build_out.txt
@@ -89,4 +99,3 @@ REVORA_*PLAN.md
 
 # Stray media (dataset samples use .mp4)
 *.mpg
-./kilo

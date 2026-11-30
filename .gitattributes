@@ -1,0 +1,28 @@
+# Normalize line endings for text files; keep platform-specific and binary files intact.
+* text=auto
+
+# Windows scripts require CRLF (cmd.exe batch parsing is LF-unsafe)
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# PowerShell runs fine with LF, but the repo's .ps1 files are Windows-native;
+# .editorconfig agrees on CRLF for *.ps1 — keep the two configs in sync.
+*.ps1 text eol=crlf
+
+# POSIX shell scripts MUST stay LF — CRLF breaks bash/WSL execution
+# (covers backend/start.sh, docker/whisper-tunnel/entrypoint.sh, run.command)
+*.sh text eol=lf
+*.command text eol=lf
+
+# Binary assets — never diff or normalize
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.mp4 binary
+*.mpg binary
+*.db binary
+*.woff binary
+*.woff2 binary
+*.ttf binary

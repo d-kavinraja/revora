@@ -1,0 +1,22 @@
+name: Documentation
+description: Report an issue or suggest an improvement in the documentation.
+labels: ["documentation"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Location
+      description: Page or file path, e.g. `README.md` or `docs/architecture/ranking.md`.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is unclear or wrong?
+      description: Quote the part that is confusing, outdated, or incorrect.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested fix

@@ -1,0 +1,25 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# Python (ruff/black config: line-length 88)
+[*.py]
+indent_size = 4
+max_line_length = 88
+
+# Markdown: keep trailing spaces (hard line breaks)
+[*.{md,mdx}]
+trim_trailing_whitespace = false
+
+# Windows batch and PowerShell scripts use CRLF (matches .gitattributes)
+[*.{bat,cmd,ps1}]
+end_of_line = crlf
+
+[Makefile]
+indent_style = tab

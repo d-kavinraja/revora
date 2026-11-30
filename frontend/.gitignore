@@ -32,6 +32,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# The public, placeholder-only example is intentionally tracked for CI and docs.
+!.env.example
 
 # vercel
 .vercel

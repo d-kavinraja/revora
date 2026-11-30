@@ -10,8 +10,8 @@ Thanks for considering a contribution. This is a small, fast-moving codebase —
 
 ## Before pushing
 
-- Backend: `pytest` green (runs on SQLite via `asyncio-mode=auto`; see `backend/pyproject.toml`).
-- Frontend (from `frontend/`): `tsc --noEmit` clean, `eslint` clean on touched files, `next build` succeeds.
+- Backend: `pytest` green (runs on SQLite via `asyncio-mode=auto`; see `backend/pyproject.toml`), and `python scripts/check_ruff_baseline.py` passes. The baseline only tolerates pre-existing findings; see `backend/requirements-dev.txt` for the pinned Ruff version.
+- Frontend (from `frontend/`, Node 22.18+; CI uses Node 24): `tsc --noEmit` clean, `eslint` clean, `npm test` green, `next build` succeeds.
 - Never commit secrets: `backend/.env`, `*.local` env files, keys, and tokens stay local. If you touch auth/session code, re-verify login → refresh → logout in the running app.
 
 ## What makes a good PR

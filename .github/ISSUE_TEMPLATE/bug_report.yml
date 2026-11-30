@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a problem with Revora's backend, frontend, or deployment.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug. Please fill in the details below —
+        reports with clear repro steps get fixed faster.
+        **Do not paste secrets, API keys, tokens, or `.env` contents.**
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, including what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps, commands, or API calls that trigger the issue.
+      placeholder: |
+        1. Start with `docker compose up` (or `run.bat` / `run.command`)
+        2. Go to '...'
+        3. See error
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Backend (FastAPI / review pipeline)
+        - Frontend (Next.js UI)
+        - Chat
+        - Providers / BYOK
+        - Deployment (Docker / Compose)
+        - Documentation
+        - Other / unsure
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How are you running Revora?
+      options:
+        - docker compose (dev)
+        - docker compose -f docker-compose.prod.yml (prod)
+        - Local dev (run.bat / run.command / manual)
+        - Hosted / other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, browser, backend/frontend versions or commit SHA.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Redact any secrets before pasting.
+      render: shell
