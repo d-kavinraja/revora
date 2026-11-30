@@ -1,0 +1,14 @@
+# Retired CI-only test credential from the old .github/workflows/ci.yml.
+# It is not present in the current tree. If it was ever used outside CI,
+# rotate it and remove it from history; this entry only keeps the scan usable
+# until that history cleanup is approved.
+cc56e2c841390fccd76745fdfc7d750703ad414a:.github/workflows/ci.yml:generic-api-key:77
+cc56e2c841390fccd76745fdfc7d750703ad414a:.github/workflows/ci.yml:generic-api-key:86
+
+# Local dev live-reload token embedded in historical layout.tsx builds.
+# It is a localhost-only helper token, not an application credential.
+fcd37febb015119f75d9f7cfed00660e9b0217aa:frontend/src/app/layout.tsx:generic-api-key:127
+a4ea2319ff16c14acaf6f029aa60d8dcd89c7160:frontend/src/app/layout.tsx:generic-api-key:54
+
+# Documented placeholder in a historical README (YOUR_KEY_HERE).
+875fad58ee389b91d3415e046d1270cdaa43f7d7:README.md:private-key:593

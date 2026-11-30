@@ -1,0 +1,23 @@
+title = "Revora secret-scan configuration"
+
+[extend]
+useDefault = true
+
+# Fake credentials used to exercise validation/redaction tests and security-audit
+# examples. These paths are test fixtures, not application credentials. Keep this
+# list narrow: new files that contain fake keys should be added explicitly.
+[allowlist]
+description = "Fake credentials in regression tests and security-audit examples"
+paths = [
+  '''backend/tests/test_api_keys\.py''',
+  '''backend/tests/test_provider_controls\.py''',
+  '''backend/tests/test_kllm_managed_provider\.py''',
+  '''backend/tests/test_intelligence_engine\.py''',
+  '''backend/tests/test_groq_provider\.py''',
+  '''backend/tests/test_validate_all\.py''',
+  '''backend/tests/test_mistral_validation\.py''',
+  '''backend/tests/test_security/test_content_guard\.py''',
+  '''tests/e2e/test_r2_apikeys_backend\.py''',
+  '''frontend/src/lib/chat-state\.test\.mjs''',
+  '''docs/security-audit-20261013/HUNTING\.md''',
+]
