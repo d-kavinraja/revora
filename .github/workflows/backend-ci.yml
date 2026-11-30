@@ -19,6 +19,17 @@ jobs:
   test:
     name: Lint + tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    env:
+      # Consumed only by the test process; none of these are used by a
+      # deployment. Secret values are generated per run in the
+      # "Prepare test environment" step below.
+      APP_ENV: testing
+      # File-backed so the app's own session (used by background work during
+      # tests) sees the same schema; the suite itself uses in-memory SQLite.
+      DATABASE_URL: "sqlite+aiosqlite:///./ci-test.db"
+      # Tests patch the hosted-Ollama HTTP layer; this only satisfies the
+      # "provider configured" check so no real endpoint is contacted.
+      REVORA_HOSTED_OLLAMA_BASE_URL: "http://127.0.0.1:11434"
     defaults:
       run:
         working-directory: backend
@@ -41,6 +52,47 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+
+      # Settings requires SECRET_KEY, JWT_SECRET_KEY and ENCRYPTION_KEY at
+      # import time. Generate throwaway values per run instead of committing
+      # credentials to the repository.
+      - name: Prepare test environment
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import secrets
+          from cryptography.fernet import Fernet
+
+          print(f"SECRET_KEY={secrets.token_urlsafe(32)}")
+          print(f"JWT_SECRET_KEY={secrets.token_urlsafe(32)}")
+          print(f"ENCRYPTION_KEY={Fernet.generate_key().decode()}")
+          print(f"GITHUB_CLIENT_ID=ci-{secrets.token_hex(8)}")
+          print(f"GITHUB_CLIENT_SECRET=ci-{secrets.token_hex(16)}")
+          print(f"GITHUB_WEBHOOK_SECRET=ci-{secrets.token_hex(16)}")
+          PY
+
+      # Background work inside the app opens its own session on DATABASE_URL,
+      # so that database needs the schema before pytest runs.
+      - name: Prepare test database
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+
+          from sqlalchemy.ext.asyncio import create_async_engine
+
+          import app.main  # noqa: F401  (registers every model)
+          from app.db.base import Base
+
+
+          async def main() -> None:
+              engine = create_async_engine(os.environ["DATABASE_URL"])
+              async with engine.begin() as conn:
+                  await conn.run_sync(Base.metadata.create_all)
+              await engine.dispose()
+
+
+          asyncio.run(main())
+          PY
 
       # The backend predates this gate. The baseline records pre-existing
       # findings and fails only when a new one appears; see the script.
