@@ -461,6 +461,10 @@ async def get_engine_and_sessionmaker():
             engine = create_async_engine(
                 db_url,
                 echo=getattr(config_module.settings, "APP_ENV", "development") == "development",
+                # The SQL echo renders the statement but never the bound values:
+                # a bound value can be a credential, a personal detail or message
+                # content, and the development log is persisted on disk.
+                hide_parameters=True,
                 future=True,
                 connect_args={"check_same_thread": False, "timeout": 30.0},
             )
@@ -486,6 +490,10 @@ async def get_engine_and_sessionmaker():
         else:
             engine_kwargs = {
                 "echo": getattr(config_module.settings, "APP_ENV", "development") == "development",
+                # The SQL echo renders the statement but never the bound values:
+                # a bound value can be a credential, a personal detail or message
+                # content, and the development log is persisted on disk.
+                "hide_parameters": True,
                 "future": True,
                 "pool_pre_ping": True,
             }
