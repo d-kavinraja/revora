@@ -12,7 +12,7 @@
   <p>
     <a href="https://github.com/d-kavinraja/revora/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-6366f1?style=flat-square" /></a>
     <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white" />
-    <img alt="Node 20+" src="https://img.shields.io/badge/Node-20+-339933?style=flat-square&logo=node.js&logoColor=white" />
+    <img alt="Node 22.18+" src="https://img.shields.io/badge/Node-22.18%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
     <a href="https://github.com/d-kavinraja/revora/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/d-kavinraja/revora?style=flat-square&label=release" /></a>
     <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ed?style=flat-square&logo=docker&logoColor=white" />
     <img alt="Stack: FastAPI + Next.js + PostgreSQL" src="https://img.shields.io/badge/stack-FastAPI%20%C2%B7%20Next.js%20%C2%B7%20PostgreSQL-8b5cf6?style=flat-square" />
@@ -163,7 +163,7 @@ atomic job claiming, so multiple backend processes are safe.
 
 ## Quick start
 
-**Prerequisites:** Python 3.11+ · Node.js 20+ · Docker & Docker Compose · a [GitHub App](#github-app-setup) (~10 min) · at least one LLM API key.
+**Prerequisites:** Python 3.11+ · Node.js 22.18+ (24 recommended) · Docker & Docker Compose · a [GitHub App](#github-app-setup) (~10 min) · at least one LLM API key.
 
 ```bash
 git clone https://github.com/d-kavinraja/revora.git
@@ -343,9 +343,9 @@ revora/
 │   │   └── github/ github_review/ prompt_engine/ knowledge/ sse/ security/ …
 │   ├── alembic/          # migrations (run automatically on container start)
 │   └── tests/            # pytest (SQLite, asyncio-mode=auto)
-├── frontend/             # Next.js app (Node 20+)
+├── frontend/             # Next.js app (Node 22.18+)
 │   └── src/app/          # (home), (auth), (dashboard), admin console, auth/callback
-├── docs/                 # deep dives (linked below)
+├── docs/                 # deep dives: architecture/, features/, providers/, plans/, operations/ (index in docs/README.md)
 ├── tests/e2e/            # end-to-end scenario tests
 ├── scripts/              # dev helpers (backend, whisper tunnel)
 └── docker-compose[.prod].yml
@@ -354,10 +354,10 @@ revora/
 **Workflow** (see [CONTRIBUTING.md](CONTRIBUTING.md) for the full conventions):
 
 - Backend: `pytest` green before pushing.
-- Frontend: `tsc --noEmit` clean, `eslint` clean on touched files, `next build` succeeds; unit tests run with `npm test` (node's test runner).
+- Frontend: `tsc --noEmit` clean, `eslint` clean, `next build` succeeds; unit tests run with `npm test` (node's test runner, Node 22.18+).
 - Conventional Commits; keep PRs scoped.
 
-**Docs deep dives:** [context retrieval](docs/context-retrieval.md) · [ranking](docs/ranking.md) · [token budget](docs/token-budget.md) · [compression](docs/compression.md) · [cache strategy](docs/cache-strategy.md) · [prompt builder](docs/prompt_builder_engine_plan.md) · [BYOK orchestration](docs/byok-orchestrator-plan.md) · [kLLM Cloud review routing](docs/kllm-cloud-review-routing.md) · [Groq provider](docs/groq-provider.md) · [MouthMap](docs/mouthmap.md) · [frontend notes](frontend/README.md)
+**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [context retrieval](docs/architecture/context-retrieval.md) · [ranking](docs/architecture/ranking.md) · [token budget](docs/architecture/token-budget.md) · [compression](docs/architecture/compression.md) · [cache strategy](docs/architecture/cache-strategy.md) · [prompt builder](docs/architecture/prompt_builder_engine_plan.md) · [BYOK orchestration](docs/plans/byok-orchestrator-plan.md) · [kLLM Cloud review routing](docs/features/kllm-cloud-review-routing.md) · [Groq provider](docs/providers/groq-provider.md) · [MouthMap](docs/features/mouthmap.md) · [worker concurrency](docs/operations/WORKER_CONCURRENCY.md) · [whisper tunnel](docs/operations/dev-whisper-tunnel.md) · [frontend notes](frontend/README.md)
 
 ## Security & privacy
 
@@ -378,7 +378,7 @@ what is complete today versus emerging:
 | Review pipeline, verification, PR publishing, lifecycle | ✅ Implemented |
 | Chat (temporary + persistent), BYOK providers, admin console | ✅ Implemented |
 | kLLM & Hosted Ollama managed inference | ✅ Implemented (disabled by default) |
-| kLLM Cloud relay | 🧪 Implemented behind flags; automatic Review routing behavior is documented in [docs/kllm-cloud-review-routing.md](docs/kllm-cloud-review-routing.md) pending a product decision |
+| kLLM Cloud relay | 🧪 Implemented behind flags; automatic Review routing behavior is documented in [docs/features/kllm-cloud-review-routing.md](docs/features/kllm-cloud-review-routing.md) pending a product decision |
 | Model Lab (MouthMap, BotaniQ) | 🔬 Experimental, feature-flag gated |
 | Tree-Sitter semantic indexing | 🚧 In development (current indexing is regex-based; the module ships with placeholder graphs) |
 
