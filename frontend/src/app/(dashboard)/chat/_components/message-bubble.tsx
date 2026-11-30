@@ -236,16 +236,16 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="my-3 w-full max-w-full overflow-hidden rounded-xl border border-white/10 bg-[#0f172a]">
-      <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5">
-        <span className="text-[11px] font-medium text-slate-400">{lang}</span>
+    <div className="my-3 w-full max-w-full overflow-hidden rounded-xl border border-slate-300 bg-[#f8fafc] dark:border-white/10 dark:bg-[#0f172a]">
+      <div className="flex items-center justify-between border-b border-slate-200 bg-[#f1f5f9] px-3 py-1.5 dark:border-white/10 dark:bg-transparent">
+        <span className="text-[11px] font-medium text-[#475569] dark:text-slate-400">{lang}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 text-[11px] text-slate-400 transition hover:text-slate-200"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#475569] transition hover:bg-slate-200/80 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:px-0 dark:py-0 dark:rounded-none dark:text-slate-400 dark:hover:bg-transparent dark:hover:text-slate-200 dark:focus-visible:ring-white/60"
           aria-label={copied ? 'Copied' : 'Copy code'}
         >
-          {copied ? <CheckIcon size={12} className="text-emerald-400" /> : <CopyIcon size={12} />}
+          {copied ? <CheckIcon size={12} className="text-emerald-600 dark:text-emerald-400" /> : <CopyIcon size={12} />}
           <span>{copied ? 'Copied!' : 'Copy'}</span>
         </button>
       </div>
@@ -268,6 +268,8 @@ function MessageEditor({
 }) {
   const [draft, setDraft] = useState(initialContent);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Height the user dragged the textarea to; auto-fit never shrinks below it.
+  const userHeightRef = useRef<number | null>(null);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -276,11 +278,12 @@ function MessageEditor({
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
 
+  // Auto-fit to content; CSS min-h/max-h clamp the result.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    el.style.height = `${Math.max(el.scrollHeight, userHeightRef.current ?? 0)}px`;
   }, [draft]);
 
   return (
@@ -291,23 +294,27 @@ function MessageEditor({
         rows={2}
         maxLength={CHAT_MAX_MESSAGE_CHARS}
         onChange={(event) => setDraft(event.target.value.slice(0, CHAT_MAX_MESSAGE_CHARS))}
+        onPointerUp={(event) => {
+          // Remember a height the user dragged to (resize-y), not our auto-fit height.
+          const el = event.currentTarget;
+          if (Math.abs(el.offsetHeight - parseFloat(el.style.height || '0')) > 2) {
+            userHeightRef.current = el.offsetHeight;
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault();
             onCancel();
             return;
           }
-          if (
-            event.key === 'Enter' &&
-            !event.nativeEvent.isComposing &&
-            (!event.shiftKey || event.metaKey || event.ctrlKey)
-          ) {
+          // Plain Enter inserts a newline (multi-line prompts and code); Ctrl/Cmd+Enter sends.
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             const next = draft.trim();
             if (next) onSave(next);
           }
         }}
-        className="max-h-[min(220px,32dvh)] min-h-[52px] w-full resize-none bg-transparent py-1 text-[15px] leading-6 text-current outline-none placeholder:text-white/50 dark:placeholder:text-slate-900/50"
+        className="min-h-[120px] max-h-[55vh] w-full resize-y overflow-y-auto bg-transparent py-1 text-[15px] leading-6 text-current outline-none placeholder:text-white/50 dark:placeholder:text-slate-900/50"
         placeholder="Edit your message..."
         aria-label="Edit message"
       />
@@ -322,6 +329,7 @@ function MessageEditor({
         <button
           type="button"
           disabled={!draft.trim()}
+          title="Ctrl+Enter or ⌘+Enter"
           onClick={() => onSave(draft.trim())}
           className="inline-flex h-8 items-center rounded-md bg-brand px-3 text-xs font-medium text-white transition hover:bg-brand/90 disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -386,7 +394,8 @@ export function MessageBubble({
 
   return (
     <div className={`group/msg flex w-full min-w-0 max-w-full ${isUser ? 'justify-end' : 'justify-start'}`}>
-      <div className={`min-w-0 max-w-full ${isUser ? 'max-w-[92%] md:max-w-[78%]' : 'w-full max-w-[92%] md:max-w-[100%]'}`}>
+      {/* While editing, the user column fills the chat column (max-w-3xl) instead of shrinking to the textarea's default width. */}
+      <div className={`min-w-0 max-w-full ${isUser ? (editing ? 'w-full' : 'max-w-[92%] md:max-w-[78%]') : 'w-full max-w-[92%] md:max-w-[100%]'}`}>
         <div
           className={`max-w-full overflow-hidden text-[15px] leading-7 ${
             isUser

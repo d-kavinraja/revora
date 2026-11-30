@@ -1323,7 +1323,9 @@ export default function MeadowRiseFooter({
   const hills = colors.hills && colors.hills.length >= 2 ? colors.hills : base.hills
 
   const opts = React.useRef({ mist, drift, interactive, scrollParallax })
-  opts.current = { mist, drift, interactive, scrollParallax }
+  React.useEffect(() => {
+    opts.current = { mist, drift, interactive, scrollParallax }
+  }, [mist, drift, interactive, scrollParallax])
   const key = [seed, colors.sky.join(), colors.haze, colors.glow, colors.ground, colors.night ? 1 : 0, hills.map((h) => h.join()).join()].join("|")
 
   // "auto" follows a .dark class on the page, the way 21st and shadcn theme.
@@ -1370,7 +1372,7 @@ export default function MeadowRiseFooter({
     let overlap = 1
     let cs = 1
     type Layer = { c: HTMLCanvasElement; top: number; w: number; h: number }
-    let layers = specs.map(() => null as Layer | null)
+    const layers = specs.map(() => null as Layer | null)
     let building = n
     let builtFor = ""
     let mistC = null as HTMLCanvasElement | null

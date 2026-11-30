@@ -49,12 +49,12 @@
   height: calc(var(--revora-chat-vh, 100dvh) - var(--revora-announcement-height, 0px));
 }
 
-/* Chat Markdown: force a dark terminal surface for fenced code blocks in BOTH
-   themes so syntax tokens are always legible. Also ensure headings/bold/inline
-   code have sharp contrast regardless of theme. */
+/* Chat Markdown: light code surfaces by default (distinct from the dark user
+   bubble); the dark theme keeps its dark terminal surface below. Headings,
+   bold and inline code keep sharp contrast in both themes. */
 .chat-markdown {
-  --tw-prose-pre-code: #f8fafc;
-  --tw-prose-pre-bg: #0f172a;
+  --tw-prose-pre-code: #0f172a;
+  --tw-prose-pre-bg: #f8fafc;
   --tw-prose-code: #0f172a;
   --tw-prose-kbd: #0f172a;
   /* Long unbroken strings/links must wrap instead of widening the page. */
@@ -82,7 +82,8 @@
   border-radius: var(--radius-lg) !important;
 }
 .chat-markdown :not(pre) > code {
-  background-color: #f1f5f9 !important;
+  background-color: #eef2f6 !important;
+  border: 1px solid #e2e8f0 !important;
   color: var(--tw-prose-code) !important;
   padding: 0.125rem 0.375rem !important;
   border-radius: var(--radius-sm) !important;
@@ -90,6 +91,7 @@
 }
 :is(.dark, .admin-dark) .chat-markdown :not(pre) > code {
   background-color: #1e293b !important;
+  border: 0 !important;
 }
 .chat-markdown h1,
 .chat-markdown h2,
@@ -448,6 +450,18 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+}
+
+/* Theme boot (src/app/layout.tsx) puts .dark / .admin-dark on <html> before first
+   paint. Paint the canvas with the same dark surface so a reload never flashes white. */
+html.dark,
+html.admin-dark {
+  background-color: var(--background);
+}
+
+html.dark body,
+html.admin-dark body {
+  background-color: var(--background);
 }
 
 @keyframes shimmer {

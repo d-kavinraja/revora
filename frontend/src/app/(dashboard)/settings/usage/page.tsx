@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Coins, Hash, Zap } from 'lucide-react';
 import { api, type UsageRecord, type UsageSummary } from '@/lib/api';
 import { usePlatformFeatures, featureState } from '@/lib/use-platform-features';
+import { useClientMounted } from '@/lib/use-client-mounted';
 import { FeatureUnavailable } from '@/components/shared/feature-unavailable';
 import { UsageChart } from '@/components/usage/usage-chart';
 import { KpiTile, RankedList, StatGroup } from '@/components/admin/metrics';
@@ -32,11 +33,12 @@ function money(value: number) {
 export default function UsagePage() {
   const { data: features } = usePlatformFeatures();
   const { status, message } = featureState(features, 'usage');
+  const mounted = useClientMounted();
 
   const { data: analyticsStatus } = useQuery({
     queryKey: ['platform', 'usage-analytics'],
     queryFn: api.getUsageAnalyticsStatus,
-    enabled: typeof window !== 'undefined',
+    enabled: mounted,
     retry: 1,
   });
 
@@ -45,21 +47,21 @@ export default function UsagePage() {
   const summaryQuery = useQuery({
     queryKey: ['usage', 'summary', period],
     queryFn: () => api.getUsageSummary(period),
-    enabled: typeof window !== 'undefined' && status === 'enabled',
+    enabled: mounted && status === 'enabled',
     retry: 1,
   });
 
   const trendQuery = useQuery({
     queryKey: ['usage', 'trend'],
     queryFn: () => api.getUsageTrend(30),
-    enabled: typeof window !== 'undefined' && status === 'enabled',
+    enabled: mounted && status === 'enabled',
     retry: 1,
   });
 
   const recordsQuery = useQuery({
     queryKey: ['usage', 'records'],
     queryFn: () => api.getUsageRecords(20, 0),
-    enabled: typeof window !== 'undefined' && status === 'enabled',
+    enabled: mounted && status === 'enabled',
     retry: 1,
   });
 

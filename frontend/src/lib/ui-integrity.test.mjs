@@ -17,6 +17,7 @@ const footer = read('../components/ui/footer.tsx');
 const dashboard = read('../app/(dashboard)/dashboard/page.tsx');
 const toaster = read('../components/ui/toaster.tsx');
 const reviews = read('../app/(dashboard)/reviews/page.tsx');
+const reviewDetailPage = read('../app/(dashboard)/reviews/[id]/page.tsx');
 const profile = read('../app/(dashboard)/profile/page.tsx');
 const analytics = read('../app/(dashboard)/settings/analytics/page.tsx');
 const mouthmap = read('../app/(dashboard)/model-lab/mouthmap/page.tsx');
@@ -28,7 +29,6 @@ const chatPage = read('../app/(dashboard)/chat/page.tsx');
 const persistentChatShell = read('../app/(dashboard)/chat/_components/persistent-chat-shell.tsx');
 const chatContextUsage = read('../app/(dashboard)/chat/_components/chat-context-usage.tsx');
 const chatTopBar = read('../app/(dashboard)/chat/_components/chat-top-bar.tsx');
-const chatProviderStatusBanners = read('../app/(dashboard)/chat/_components/chat-provider-status-banners.tsx');
 const modelIdentityBadge = read('../app/(dashboard)/chat/_components/model-identity-badge.tsx');
 const rootLayout = read('../app/layout.tsx');
 const providers = read('../app/providers.tsx');
@@ -41,6 +41,8 @@ const adminHosted = read('../app/admin/(console)/hosted-ollama/page.tsx');
 const adminKllm = read('../app/admin/(console)/kllm/page.tsx');
 const adminModels = read('../app/admin/(console)/models/page.tsx');
 const settingsKllm = read('../app/(dashboard)/settings/kllm/page.tsx');
+const providerBrand = read('../components/ui/provider-brand.tsx');
+const repositoriesPage = read('../app/(dashboard)/repositories/page.tsx');
 
 // ─── F-01: fake newsletter subscription removed ───────────────────────────────
 
@@ -191,7 +193,7 @@ test('unknown-family models keep the real provider brand, not kLLM', () => {
 });
 
 test('the chat header and composer share stale-key identity resolution', () => {
-  assert.match(chatShell, /resolveSelectedModel\(statusQuery\.data\?\.models, activeChat\?\.model\)/);
+  assert.match(chatShell, /resolveSelectedModel\(visibleModels, activeChat\?\.model\)/);
   assert.match(modelPicker, /resolveSelectedModel\(models, value\)/);
 });
 
@@ -224,13 +226,21 @@ test('SmolLM uses the Hugging Face family icon everywhere', () => {
   assert.match(modelIcon, /HuggingFace\.Color/);
 });
 
-// Hydration safety: the server and the first client render start from the same
-// defaults. Browser-only storage is replayed after mount, never during render.
-test('the root layout does not mutate the document before hydration', () => {
-  assert.doesNotMatch(rootLayout, /suppressHydrationWarning/);
-  assert.doesNotMatch(rootLayout, /localStorage\.getItem/);
+// Hydration safety: the only pre-hydration DOM write is the theme boot script,
+// which applies the persisted theme class before first paint (no flash). The
+// layout never consults the system color scheme before hydration.
+test('the root layout only applies the stored theme before hydration', () => {
+  assert.match(rootLayout, /<html lang="en" suppressHydrationWarning>/);
+  assert.match(rootLayout, /THEME_BOOT_SCRIPT/);
+  assert.match(rootLayout, /localStorage\.getItem\(isAdmin \? "revora-admin-theme" : "revora-theme"\)/);
   assert.doesNotMatch(rootLayout, /window\.matchMedia/);
-  assert.match(rootLayout, /<html lang="en">/);
+  // Keep the boot script inside the hydration root. In <head> React can recreate
+  // it client-side, which logs "Encountered a script tag while rendering React".
+  assert.doesNotMatch(rootLayout, /<head[\s>]/);
+  assert.ok(
+    rootLayout.indexOf('dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }}') >
+      rootLayout.indexOf('<body'),
+  );
 });
 
 test('browser-persisted stores skip synchronous rehydration', () => {
@@ -296,15 +306,72 @@ test('chat sub-header controls remain visible on mobile', () => {
   assert.match(chatTopBar, /min-w-8/);
 });
 
-test('provider reachability banners are shared and rendered in persistent chat', () => {
-  assert.match(chatProviderStatusBanners, /are unreachable right now\./);
-  assert.match(chatProviderStatusBanners, /No AI models are available\. Ask an administrator to enable a provider\./);
-  assert.match(chatShell, /<ChatProviderStatusBanners catalog=\{statusQuery\.data\} \/>/);
-  assert.match(persistentChatShell, /<ChatProviderStatusBanners catalog=\{catalog\.data\} \/>/);
+test('chat never shows unreachable-provider warnings', () => {
+  assert.doesNotMatch(chatShell, /ChatProviderStatusBanners/);
+  assert.doesNotMatch(persistentChatShell, /ChatProviderStatusBanners/);
+  assert.doesNotMatch(chatShell, /unreachable right now/);
+  assert.doesNotMatch(persistentChatShell, /unreachable right now/);
+  assert.doesNotMatch(chatTopBar, /Managed by Revora/);
 });
 
 test('persistent chat reports model catalog unavailability like temporary chat', () => {
   assert.match(persistentChatShell, /onKllmStatusChange\?: \(unavailable: boolean\) => void/);
   assert.match(persistentChatShell, /onKllmStatusChange\(unavailable\)/);
   assert.match(chatPage, /<PersistentChatShell[\s\S]*onKllmStatusChange=\{setKllmUnavailable\}/);
+});
+
+// ─── Review model dropdown: kLLM Cloud is a first-class managed provider ───────
+//
+// The repository configuration modal (the Review submission model selector)
+// must surface administrator-approved, ready kLLM Cloud models even when local
+// kLLM is stopped. These guards pin the provider-label and managed-provider
+// recognition fixes so Cloud models cannot silently disappear from the dropdown.
+
+test('provider brand maps kllm-cloud to a human label', () => {
+  assert.match(providerBrand, /'kllm-cloud': 'kLLM Cloud'/);
+});
+
+test('repository config modal treats kllm-cloud as a managed provider', () => {
+  // The managed-provider gate must recognise the cloud slug explicitly, not
+  // only via the dynamic managedProviders list (which depends on a live fetch).
+  assert.match(repositoriesPage, /selectedProvider === 'kllm-cloud'/);
+});
+
+test('repository config modal shows a cloud-aware empty-models message', () => {
+  // When Cloud is selected but no models are ready, the message must name
+  // kLLM Cloud rather than always saying "kLLM".
+  assert.match(
+    repositoriesPage,
+    /selectedProvider === 'kllm-cloud' \? 'kLLM Cloud' : 'kLLM'/,
+  );
+});
+
+// ─── Review History: the collapsed header shows the execution count ───────────
+//
+// The collapsed Review History header must show how many executions belong to
+// the review, without the reader having to expand the section first. These
+// guards pin that contract: the count comes from the execution records (not
+// from the pull request's review rows) and the history query is never gated
+// behind the expanded state.
+
+test('review history count comes from the review executions, not the review rows', () => {
+  assert.match(reviewDetailPage, /reviewHistoryCountLabel\(reviewExecutionCount\(historyData\)\)/);
+  // The lifecycle-row count must not be used as the execution count.
+  assert.doesNotMatch(reviewDetailPage, /historyData\?\.history\?\.length/);
+  assert.doesNotMatch(reviewDetailPage, /historyData\.history\.length\s*\|\|\s*0/);
+});
+
+test('review history is fetched before the section is expanded', () => {
+  // Gating the query on `showHistory` left the collapsed header without any
+  // data, so it could only ever render a placeholder or a wrong zero.
+  const historyQuery = reviewDetailPage.match(
+    /useQuery\(\{\s*queryKey: \['review-history', id\],[\s\S]*?\}\);/,
+  );
+  assert.ok(historyQuery, 'review history query not found');
+  assert.doesNotMatch(historyQuery[0], /enabled:\s*showHistory/);
+});
+
+test('expanded executions panel and collapsed header read the same count', () => {
+  assert.match(reviewDetailPage, /Executions for this review \(\{historyData\.executions\.length\}\)/);
+  assert.match(reviewDetailPage, /queryClient\.invalidateQueries\(\{ queryKey: \['review-history', id\] \}\)/);
 });

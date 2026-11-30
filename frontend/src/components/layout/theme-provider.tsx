@@ -79,6 +79,7 @@ export function ThemeProvider({
     } else {
       root.classList.add(theme);
     }
+    root.style.colorScheme = isAdmin ? adminTheme : theme;
   }, [theme, adminTheme, isAdmin, preferencesHydrated]);
 
   useEffect(() => {

@@ -100,15 +100,37 @@ export const viewport: Viewport = {
   ],
 };
 
+// Runs synchronously at the top of <body>, before first paint. It mirrors ThemeProvider's
+// resolution (stored Zustand value, default dark, /admin uses its own key) so the
+// theme class is on <html> from the first frame instead of after rehydration.
+const THEME_BOOT_SCRIPT = `(function () {
+  var theme = "dark";
+  var isAdmin = location.pathname.indexOf("/admin") === 0;
+  try {
+    var raw = localStorage.getItem(isAdmin ? "revora-admin-theme" : "revora-theme");
+    if (raw) {
+      var parsed = raw;
+      try { parsed = JSON.parse(raw); } catch (e) {}
+      var value = parsed && parsed.state ? parsed.state.theme : parsed;
+      if (value === "light" || value === "dark") theme = value;
+    }
+  } catch (e) {}
+  var root = document.documentElement;
+  root.classList.add(isAdmin ? "admin-" + theme : theme);
+  root.style.colorScheme = theme;
+})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <head />
+    <html lang="en" suppressHydrationWarning>
       <body className={`${inter.variable} ${interTight.variable} ${oxanium.variable} ${jetbrainsMono.variable} min-h-screen bg-background text-foreground antialiased font-sans`}>
+        {/* Keep this in <body>, not the head: React hydrates it in place, so it
+            is never recreated as an inert client script on refresh. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <Providers>
           <GlobalAnnouncementBanner />
           {children}

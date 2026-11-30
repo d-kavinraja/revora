@@ -37,6 +37,8 @@ import {
   isHostedModel,
   isIncompleteFinish,
   messageAttribution,
+  providerSourceLabel,
+  turnProvenance,
   finishNotice,
   clipMessageContent,
   formatContextWindow,
@@ -74,6 +76,12 @@ import {
   REVORA_MANAGEMENT_LABEL,
   HOSTED_PROVIDER_LABEL,
   KLLM_PROVIDER_LABEL,
+  CLOUD_PROVIDER,
+  CLOUD_PROVIDER_LABEL,
+  CLOUD_CATEGORY_LABEL,
+  CLOUD_IDENTITY_LABEL,
+  isCloudModel,
+  providerOf,
 } from './chat-state.ts';
 
 test('createChat creates an empty temporary chat', () => {
@@ -690,7 +698,7 @@ test('assistant attribution shows the requested and the confirmed model honestly
   assert.equal(kllm.provider, 'kllm');
   assert.equal(kllm.requested, 'qwen3.8-27b');
   assert.equal(kllm.confirmed, null);
-  assert.equal(kllm.label, 'kllm · qwen3.8-27b');
+  assert.equal(kllm.label, 'kLLM · qwen3.8-27b');
   assert.match(kllm.title, /Requested: qwen3\.8-27b/);
   assert.match(kllm.title, /Confirmed by provider: not reported/);
 
@@ -699,12 +707,12 @@ test('assistant attribution shows the requested and the confirmed model honestly
     provider: 'hosted-ollama',
   });
   // The hosted prefix is stripped from the label, never from the record.
-  assert.equal(messageAttribution(hosted).label, 'hosted-ollama · llama3');
+  assert.equal(messageAttribution(hosted).label, 'Hosted Models · llama3');
 
   const confirmed = { ...hosted, upstreamModel: 'llama3:8b' };
   const differs = messageAttribution(confirmed);
   assert.equal(differs.confirmed, 'llama3:8b');
-  assert.equal(differs.label, 'hosted-ollama · llama3:8b (requested llama3)');
+  assert.equal(differs.label, 'Hosted Models · llama3:8b (requested llama3)');
   assert.match(differs.title, /Confirmed by provider: llama3:8b/);
 
   // User turns never carry attribution, and a message without provenance shows none.
@@ -718,13 +726,54 @@ test('attribution and routing agree for every accepted prefix', () => {
     assert.equal(providerForKey(key), 'hosted-ollama');
     const attribution = messageAttribution(message);
     assert.equal(attribution.provider, 'hosted-ollama');
-    assert.equal(attribution.label, 'hosted-ollama · llama3');
+    assert.equal(attribution.label, 'Hosted Models · llama3');
     assert.equal(attribution.requested, key);
   }
   const kllm = createMessage('assistant', 'ok', 'complete', 1, { model: 'kllm:qwen3' });
   assert.equal(providerForKey('kllm:qwen3'), 'kllm');
-  assert.equal(messageAttribution(kllm).label, 'kllm · qwen3');
+  assert.equal(messageAttribution(kllm).label, 'kLLM · qwen3');
   assert.equal(canonicalModelKey('kllm:qwen3'), 'qwen3');
+});
+
+test('the same model name from each provider gets a distinct, readable source label', () => {
+  const qwen = [
+    { key: 'qwen3.8-27b', provider: 'kllm', category: 'kllm', display_name: 'Qwen3.8 27B' },
+    { key: 'hosted-ollama:qwen3.8:27b', provider: 'hosted-ollama', category: 'hosted', display_name: 'Qwen3.8 27B' },
+    { key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud', category: 'kllm-cloud', display_name: 'Qwen3.8 27B' },
+  ];
+  assert.deepEqual(qwen.map((m) => providerSourceLabel(m)), ['kLLM', 'Hosted Models', 'kLLM Cloud']);
+  assert.deepEqual(
+    qwen.map((m) => messageAttribution(createMessage('assistant', 'ok', 'complete', 1, turnProvenance(m.key, m))).label),
+    ['kLLM · Qwen3.8 27B', 'Hosted Models · Qwen3.8 27B', 'kLLM Cloud · Qwen3.8 27B'],
+  );
+  for (const m of qwen) {
+    const attribution = messageAttribution(createMessage('assistant', 'ok', 'complete', 1, turnProvenance(m.key, m)));
+    assert.equal(attribution.name, 'Qwen3.8 27B');
+    assert.equal(attribution.management, 'Managed by Revora');
+    assert.doesNotMatch(attribution.label, /hosted-ollama|hosted_ollama|kllm-cloud|kllm:/);
+  }
+});
+
+test('turn provenance keeps the clean name only for the model that was selected', () => {
+  const cloud = { key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud', display_name: 'Qwen3.8 27B' };
+  assert.deepEqual(turnProvenance('kllm-cloud:qwen3.8-27b', cloud), {
+    model: 'kllm-cloud:qwen3.8-27b',
+    provider: 'kllm-cloud',
+    displayName: 'Qwen3.8 27B',
+  });
+  // A stale selection must never name a turn after a different model.
+  assert.equal(turnProvenance('kllm:qwen3', cloud).displayName, null);
+  assert.deepEqual(turnProvenance(null, cloud), { model: null, provider: null, displayName: null });
+});
+
+test('older turns without a stored name fall back to the cleaned key', () => {
+  const legacy = createMessage('assistant', 'ok', 'complete', 1, {
+    model: 'hosted-ollama:llama3',
+    provider: 'hosted-ollama',
+  });
+  const attribution = messageAttribution(legacy);
+  assert.equal(attribution.name, 'llama3');
+  assert.equal(attribution.label, 'Hosted Models · llama3');
 });
 
 test('provenance is stamped per answer and never rewritten in place', () => {
@@ -1265,6 +1314,82 @@ test('modelFamily maps SmolLM models to Hugging Face', () => {
   assert.equal(modelFamily({ key: 'llama3.2:3b' }), 'meta');
 });
 
+
+test('kLLM Cloud identity is independent from kLLM and hosted providers', () => {
+  assert.equal(CLOUD_PROVIDER, 'kllm-cloud');
+  assert.equal(CLOUD_PROVIDER_LABEL, 'kLLM Cloud');
+  assert.equal(CLOUD_CATEGORY_LABEL, 'Cloud models managed by Revora');
+  assert.equal(CLOUD_IDENTITY_LABEL, `kLLM Cloud — ${REVORA_MANAGEMENT_LABEL}`);
+  assert.equal(isCloudModel({ key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud' }), true);
+  assert.equal(isCloudModel({ key: 'qwen3.8-27b', category: 'kllm-cloud' }), true);
+  assert.equal(isCloudModel({ key: 'qwen3.8-27b', provider: 'kllm' }), false);
+  assert.equal(isCloudModel({ key: 'hosted-ollama:a', provider: 'hosted-ollama' }), false);
+  assert.equal(isCloudModel(null), false);
+  // A cloud row never borrows the kLLM or hosted label.
+  assert.equal(providerLabel({ key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud' }), CLOUD_PROVIDER_LABEL);
+  assert.equal(providerOf({ key: 'kllm-cloud:qwen3.8-27b' }), CLOUD_PROVIDER);
+  assert.equal(
+    providerOf({ key: 'hosted-ollama:a', provider: 'hosted-ollama' }),
+    HOSTED_PROVIDER,
+  );
+  assert.equal(providerOf({ key: 'qwen3.8-27b' }), KLLM_PROVIDER);
+});
+
+test('cloud keys keep their namespace through routing, stripping and identity', () => {
+  assert.equal(providerForKey('kllm-cloud:qwen3.8-27b'), CLOUD_PROVIDER);
+  assert.equal(providerForKey('kllm_cloud:qwen3.8-27b'), CLOUD_PROVIDER);
+  assert.equal(providerForKey('kllm-cloud:'), CLOUD_PROVIDER);
+  // The canonical request key retains the namespace; the backend parses it.
+  assert.equal(canonicalModelKey('kllm-cloud:qwen3.8-27b'), 'kllm-cloud:qwen3.8-27b');
+  assert.equal(canonicalModelKey('kllm_cloud:qwen3.8-27b'), 'kllm-cloud:qwen3.8-27b');
+  // Display attribution strips it so a raw key is never shown to a user.
+  assert.equal(stripModelRoutingPrefix('kllm-cloud:qwen3.8-27b'), 'qwen3.8-27b');
+  assert.equal(stripModelRoutingPrefix('kllm_cloud:qwen3.8-27b'), 'qwen3.8-27b');
+  const fallback = fallbackModelForKey('kllm-cloud:qwen3.8-27b');
+  assert.equal(fallback.provider, CLOUD_PROVIDER);
+  assert.equal(fallback.category, CLOUD_PROVIDER);
+  assert.equal(modelProviderSlug(fallback), CLOUD_PROVIDER);
+  assert.equal(managementLabelForModel(fallback), REVORA_MANAGEMENT_LABEL);
+});
+
+test('groupCatalogModels keeps cloud models out of the kLLM and hosted buckets', () => {
+  const groups = groupCatalogModels([
+    { key: 'qwen3.8-27b', provider: 'kllm', ready: true, readiness: 'ready' },
+    { key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud', ready: true, readiness: 'ready' },
+    {
+      key: 'kllm-cloud:glm4.6',
+      provider: 'kllm-cloud',
+      ready: false,
+      readiness: 'unavailable',
+      reason_code: 'not_approved',
+    },
+    { key: 'hosted-ollama:a', provider: 'hosted-ollama', ready: true, readiness: 'ready' },
+  ]);
+  assert.deepEqual(groups.kllm.ready.map((m) => m.key), ['qwen3.8-27b']);
+  assert.deepEqual(groups.cloud.ready.map((m) => m.key), ['kllm-cloud:qwen3.8-27b']);
+  assert.deepEqual(groups.hosted.ready.map((m) => m.key), ['hosted-ollama:a']);
+  assert.match(readinessReason(groups.cloud.unavailable[0]), /approved/i);
+  assert.equal(isModelSelectable(groups.cloud.ready[0]), true);
+});
+
+test('cloud readiness reasons describe the real gate instead of a generic error', () => {
+  const reason = (code) =>
+    readinessReason({
+      key: 'kllm-cloud:qwen3.8-27b',
+      provider: 'kllm-cloud',
+      ready: false,
+      readiness: 'unavailable',
+      reason_code: code,
+    });
+  assert.match(reason('not_approved'), /approve/i);
+  assert.match(reason('chat_not_enabled'), /chat/i);
+  assert.match(reason('review_not_enabled'), /review/i);
+  assert.match(reason('model_disabled'), /disabled/i);
+  assert.match(reason('model_removed'), /no longer offered|removed/i);
+  assert.match(reason('kllm_cloud_unreachable'), /unreachable/i);
+  assert.match(reason('kllm_cloud_catalog_stale'), /stale/i);
+  assert.match(reason('kllm_cloud_disabled'), /unavailable/i);
+});
 test('the initial chat state is deterministic so SSR and hydration agree', () => {
   const first = createEmptyChatState();
   const second = createEmptyChatState();
