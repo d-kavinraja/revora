@@ -18,8 +18,8 @@ if config.config_file_name is not None:
 
 # add your model's MetaData object here
 # for 'autogenerate' support
-from app.db.base import Base
 import app.models  # noqa
+from app.db.base import Base
 
 target_metadata = Base.metadata
 
@@ -32,6 +32,7 @@ import os
 
 from dotenv import load_dotenv
 
+from app.db.migration_lock import acquire_migration_lock, release_migration_lock
 from app.db.session import is_db_connectable
 
 load_dotenv()
@@ -100,7 +101,14 @@ async def run_async_migrations() -> None:
     )
 
     async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
+        # Serialize concurrent runs (API + worker containers both migrate on
+        # startup). No-op outside PostgreSQL; see app.db.migration_lock.
+        locked = await acquire_migration_lock(connection)
+        try:
+            await connection.run_sync(do_run_migrations)
+        finally:
+            if locked:
+                await release_migration_lock(connection)
 
     await connectable.dispose()
 
