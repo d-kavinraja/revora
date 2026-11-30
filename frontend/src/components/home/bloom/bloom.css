@@ -1192,6 +1192,74 @@ body.bloom-page {
 }
 
 /* --------------------------------------------------------------------------
+   Desktop (≥761px): viewport-fit pinned sections and the centred #loop group
+   -------------------------------------------------------------------------- */
+
+@media (min-width: 761px) {
+  /* No min-height floor: on 600–660px-tall laptops the pinned #stats and
+     #loop must fit the viewport exactly (100svh). */
+  .bloom .loop,
+  .bloom .stats {
+    height: 100svh;
+    min-height: 0;
+  }
+
+  /* Heading and active step read as one vertically centred group: the
+     heading sits directly above the accordion band, and the band holds the
+     numerals, step copy and mini-cloud. Flex column centring keeps the
+     group's top and bottom whitespace equal at every viewport height. */
+  .bloom .loop {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .bloom .loop-head {
+    position: relative;
+    top: auto;
+    left: auto;
+    right: auto;
+    transform: none;
+    margin-bottom: clamp(14px, 3vh, 40px);
+  }
+  .bloom .track {
+    position: relative;
+    inset: auto;
+    height: clamp(250px, 42vh, 400px);
+  }
+  .bloom .panel-in {
+    bottom: 10%;
+  }
+
+  /* Every numeral fits fully inside its narrow column at 1280–2560px (no
+     "3" clipping), and the inactive shift is small enough to leave clear
+     space either side of the divider (no "12"). */
+  .bloom .num {
+    font-size: min(calc((clamp(96px, 11vw, 170px) - 46px) * 1.6), 30vh);
+  }
+  .bloom .panel:not(.is-active) .num {
+    transform: translateX(16px);
+  }
+
+  /* The drifting cloud stays inside the band on short screens: scale it
+     with viewport height too, and hug the step copy. */
+  .bloom .mini-cloud {
+    width: min(18vw, 24vh, 250px);
+    bottom: calc(100% + clamp(12px, 3vh, 40px));
+  }
+
+  /* Stats: scale the fixed heights with the viewport as well. */
+  .bloom .stats-inner {
+    gap: clamp(14px, 2.6vh, 22px);
+  }
+  .bloom .card {
+    height: clamp(110px, 22vh, 150px);
+  }
+  .bloom .tree-wrap {
+    width: min(340px, 58vw, 56vh);
+  }
+}
+
+/* --------------------------------------------------------------------------
    Responsive — tablet (≤900px)
    -------------------------------------------------------------------------- */
 

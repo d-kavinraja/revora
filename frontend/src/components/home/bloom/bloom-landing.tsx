@@ -72,7 +72,6 @@ export function BloomLanding() {
     // #loop step-gate handles, kept at effect scope so the anchor handler and
     // unmount cleanup can always release the wheel lock.
     let stepObserver: Observer | null = null;
-    let settleCall: gsap.core.Tween | null = null;
     let releaseLoopGate: (() => void) | null = null;
 
     const setupScroll = () => {
@@ -202,14 +201,26 @@ export function BloomLanding() {
           scrollTrigger: { trigger: '.cards', start: 'top 70%' },
         });
 
-        // Pinned stats: counters scrub 0→1 while the tree rises behind the
-        // cards and the frosted logo band.
-        const statsTl = gsap.timeline({
-          scrollTrigger: { trigger: '#stats', start: 'top top', end: '+=120%', pin: true, scrub: 1 },
+        // Pinned stats: the tree rises behind the cards and the frosted logo
+        // band while the section is pinned. The counters are NOT part of the
+        // scrub — they run once, time-based, as the cards enter the view, so
+        // they never sit at "0% Findings Verified" while waiting for scroll.
+        gsap.fromTo(
+          '#tree',
+          { yPercent: 75 },
+          {
+            yPercent: 6,
+            ease: 'none',
+            scrollTrigger: { trigger: '#stats', start: 'top top', end: '+=120%', pin: true, scrub: 1 },
+          },
+        );
+        gsap.to(proxy, {
+          p: 1,
+          duration: 1.8,
+          ease: 'power2.out',
+          onUpdate: () => setCounters(proxy.p),
+          scrollTrigger: { trigger: '#stats', start: 'top 60%', once: true },
         });
-        statsTl
-          .to(proxy, { p: 1, ease: 'none', onUpdate: () => setCounters(proxy.p) }, 0)
-          .fromTo('#tree', { yPercent: 75 }, { yPercent: 6, ease: 'none' }, 0);
       });
 
       media.add('(max-width: 900px)', () => {
@@ -247,28 +258,67 @@ export function BloomLanding() {
           isGateActive: false,
           isTransitioning: false,
           releaseUntil: 0,
+          // A locked gate hands scrolling back only once the minimum hold has
+          // elapsed AND wheel/touch input has gone quiet, so one long trackpad
+          // fling can never fire a second step.
+          lockUntil: 0,
+          // When the entry glide should be parked (performance.now()); 0 = none.
+          glideStopAt: 0,
+          // The scroll offset the locked pin is held at (snap target).
+          scrollTarget: null as number | null,
         };
         const disposers: Array<() => void> = [];
+
+        // Input-activity timestamps: the quiet-period unlock and the panel
+        // hover suppression both read these.
+        const input = { wheel: 0, touch: 0, scroll: 0 };
+        const markWheel = () => {
+          input.wheel = performance.now();
+        };
+        const markTouch = () => {
+          input.touch = performance.now();
+        };
+        window.addEventListener('wheel', markWheel, { passive: true, capture: true });
+        window.addEventListener('touchmove', markTouch, { passive: true, capture: true });
+        disposers.push(
+          () => window.removeEventListener('wheel', markWheel, { capture: true }),
+          () => window.removeEventListener('touchmove', markTouch, { capture: true }),
+        );
+
+        // Unlock check on the shared ticker: cheaper and drift-free versus
+        // stacking delayedCalls.
+        const gateTick = () => {
+          const now = performance.now();
+          // Park Lenis once the entry glide has landed: it kept running so the
+          // arrival momentum could decay smoothly into the pin boundary (an
+          // instant stop there was the visible jerk).
+          if (gateRef.glideStopAt && now >= gateRef.glideStopAt) {
+            gateRef.glideStopAt = 0;
+            lenis.stop();
+          }
+          if (!gateRef.isTransitioning) return;
+          if (now < gateRef.lockUntil) return;
+          if (now - input.wheel < 130 || now - input.touch < 220) return;
+          gateRef.isTransitioning = false;
+        };
+        gsap.ticker.add(gateTick);
 
         const activateIndex = (index: number) => {
           panels.forEach((panel, i) => panel.classList.toggle('is-active', i === index));
         };
         const lockFor = (seconds: number) => {
           gateRef.isTransitioning = true;
-          settleCall?.kill();
-          settleCall = gsap.delayedCall(seconds, () => {
-            gateRef.isTransitioning = false;
-          });
+          gateRef.lockUntil = Math.max(gateRef.lockUntil, performance.now() + seconds * 1000);
         };
         const releaseGate = () => {
           if (!gateRef.isGateActive) return;
           gateRef.isGateActive = false;
           gateRef.isTransitioning = false;
+          gateRef.scrollTarget = null;
+          gateRef.glideStopAt = 0; // never park Lenis mid release-scroll
           // Ignore ScrollTrigger callbacks while the programmatic scroll out
           // of the pin is still running, or it would re-engage at step 1.
           gateRef.releaseUntil = performance.now() + 1200;
-          settleCall?.kill();
-          settleCall = null;
           stepObserver?.disable();
           lenis.start();
         };
@@ -294,15 +344,63 @@ export function BloomLanding() {
             lock: true,
           });
         };
-        const engageGate = (index: 0 | 1 | 2) => {
-          if (performance.now() < gateRef.releaseUntil) return;
+        const engageGate = (index: 0 | 1 | 2): boolean => {
+          if (performance.now() < gateRef.releaseUntil) return false;
           gateRef.activeIndex = index;
           gateRef.isGateActive = true;
           activateIndex(index);
+          // Lenis MUST be stopped here, synchronously with the gate engaging:
+          // the Observer's preventDefault does NOT stop Lenis from processing
+          // wheel events (its own virtual-scroll handler only checks its own
+          // isStopped/isLocked), so a running Lenis lets the next trackpad
+          // batch replace the entry glide and leak momentum past the pin.
+          // The stop is followed immediately by the glide in snapToPin, whose
+          // exponential-out ease reads as the momentum settling rather than
+          // being cut.
           lenis.stop();
           stepObserver?.enable();
-          lockFor(0.5); // absorb arrival momentum before the first gesture counts
+          lockFor(0.5);
+          return true;
         };
+
+        // Settle the pinned section exactly on its ScrollTrigger boundary.
+        // The callbacks fire after the scroll has already passed the trigger;
+        // instead of cutting Lenis's momentum and crawling back (which read
+        // as a jerk), keep Lenis running and glide the remaining distance into
+        // the boundary with its own exponential-out easing — it reads as the
+        // momentum settling. Input is locked for the glide; Lenis is parked
+        // when it lands (gateTick → glideStopAt).
+        const snapToPin = (trigger: ScrollTrigger, direction: 1 | -1) => {
+          const target = direction > 0 ? trigger.start : Math.max(0, trigger.end - 1);
+          gateRef.scrollTarget = target;
+          const delta = Math.abs(window.scrollY - target);
+          if (delta <= 3) {
+            gateRef.glideStopAt = 0;
+            lenis.stop();
+            lenis.scrollTo(target, { immediate: true, force: true });
+            return;
+          }
+          // Longer distance → longer settle, so the initial glide speed stays
+          // in the ballpark of the momentum it replaces.
+          const duration = Math.min(0.8, Math.max(0.35, delta / 150));
+          gateRef.glideStopAt = performance.now() + duration * 1000 + 160;
+          lockFor(duration + 0.3); // hold the gate until the glide has landed
+          lenis.scrollTo(target, { duration, force: true, lock: true });
+        };
+
+        // Native scrollbar drags (and any stray native scroll) bypass Lenis;
+        // while locked, hold the pin at its snapped offset.
+        const guardScroll = () => {
+          input.scroll = performance.now(); // hover suppression reads this too
+          if (!gateRef.isGateActive || gateRef.isTransitioning) return;
+          const target = gateRef.scrollTarget;
+          if (target === null) return;
+          if (Math.abs(window.scrollY - target) > 4) {
+            lenis.scrollTo(target, { immediate: true, force: true });
+          }
+        };
+        window.addEventListener('scroll', guardScroll, { passive: true });
+        disposers.push(() => window.removeEventListener('scroll', guardScroll));
 
         if (!reduceMotion) {
           stepObserver = Observer.create({
@@ -322,20 +420,62 @@ export function BloomLanding() {
             start: 'top top',
             end: '+=100%',
             pin: true,
-            anticipatePin: 1,
-            onEnter: () => engageGate(0),
-            onEnterBack: () => engageGate(2),
+            // anticipatePin must stay OFF here: with Lenis smoothing the
+            // scroll it pre-engages the pin for a frame during fast flings
+            // (fixed ↔ relative toggling = a visible 100px+ flash at the
+            // boundary) and can freeze a stale pin state when the gate locks.
+            anticipatePin: 0,
+            onEnter: (self) => {
+              if (!engageGate(0)) return;
+              snapToPin(self, 1);
+            },
+            onEnterBack: (self) => {
+              if (!engageGate(2)) return;
+              snapToPin(self, -1);
+            },
+          });
+
+          // While locked, re-align after a resize: refreshing moves the pin
+          // boundaries, so re-snap inside the new range.
+          let resizeTimer = 0;
+          const onResize = () => {
+            window.clearTimeout(resizeTimer);
+            resizeTimer = window.setTimeout(() => {
+              if (!gateRef.isGateActive) return;
+              ScrollTrigger.refresh();
+              const start = pinTrigger.start;
+              const end = Math.max(start, pinTrigger.end - 1);
+              const target = Math.min(Math.max(gateRef.scrollTarget ?? start, start), end);
+              gateRef.scrollTarget = target;
+              lenis.scrollTo(target, { immediate: true, force: true });
+            }, 160);
+          };
+          window.addEventListener('resize', onResize);
+          disposers.push(() => {
+            window.clearTimeout(resizeTimer);
+            window.removeEventListener('resize', onResize);
           });
 
           const onKeyDown = (event: KeyboardEvent) => {
             if (!gateRef.isGateActive) return;
-            if (event.key === 'ArrowDown' || event.key === 'PageDown') {
+            const space = event.key === ' ' || event.key === 'Spacebar';
+            if (space && event.shiftKey) {
+              event.preventDefault();
+              step(-1);
+            } else if (event.key === 'ArrowDown' || event.key === 'PageDown' || (space && !event.shiftKey)) {
               event.preventDefault();
               step(1);
             } else if (event.key === 'ArrowUp' || event.key === 'PageUp') {
               event.preventDefault();
               step(-1);
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              goToStep(0);
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              goToStep(2);
             }
+            // Tab is left untouched: panel focus is the deliberate override.
           };
           window.addEventListener('keydown', onKeyDown);
           disposers.push(
@@ -349,7 +489,12 @@ export function BloomLanding() {
           // Hover only counts before the gate engages; once pinned, click or
           // focus is the deliberate override.
           const hoverThis = () => {
-            if (!gateRef.isGateActive) goToStep(index);
+            // Hover is the pre-pin affordance only: never while the gate is
+            // locked, mid-transition, or while the page is still moving under
+            // a resting cursor (scroll-in / scroll-out would change steps).
+            if (gateRef.isGateActive || gateRef.isTransitioning) return;
+            if (performance.now() - input.scroll < 180) return;
+            goToStep(index);
           };
           panel.addEventListener('mouseenter', hoverThis);
           panel.addEventListener('focus', selectThis);
@@ -377,8 +522,7 @@ export function BloomLanding() {
 
         return () => {
           releaseGate();
-          settleCall?.kill();
-          settleCall = null;
+          gsap.ticker.remove(gateTick);
           stepObserver?.kill();
           stepObserver = null;
           releaseLoopGate = null;
@@ -516,7 +660,6 @@ export function BloomLanding() {
       root.removeEventListener('click', onAnchorClick);
       // Release the #loop gate before anything is destroyed: no wheel
       // preventDefault or frozen Lenis instance may survive navigation.
-      settleCall?.kill();
       stepObserver?.kill();
       stepObserver = null;
       releaseLoopGate = null;
