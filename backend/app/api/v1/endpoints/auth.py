@@ -20,8 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import (
     SESSION_COOKIE_NAME,
-    decode_access_token,
     create_access_token,
+    decode_access_token,
     session_cookie_kwargs,
     verify_password,
 )
@@ -32,13 +32,12 @@ from app.middleware.rate_limit import limiter
 from app.models.user import User as UserModel
 from app.schemas.user import AuthMe, User, UserCreate
 from app.services import user_presence
+from app.services.kllm_autoload import schedule_login_preload
 from app.services.local_workspace import (
     LOCAL_SESSION_SCOPE,
-    LOCAL_WORKSPACE_ID,
     ensure_local_workspace_user,
     local_workspace_enabled,
 )
-from app.services.kllm_autoload import schedule_login_preload
 from app.services.sync_engine import _login_reconciliation
 from app.services.user_service import user_service
 

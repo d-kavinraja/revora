@@ -22,7 +22,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -47,7 +46,8 @@ posix_only = pytest.mark.skipif(
 def test_shell_scripts_parse():
     for script in (RUN_SH, RUN_COMMAND):
         result = subprocess.run(
-            [bash, "-n", str(script)], capture_output=True, text=True, timeout=60
+            [bash, "-n", str(script)], capture_output=True, text=True, timeout=60,
+            check=False,
         )
         assert result.returncode == 0, f"{script.name}: {result.stderr}"
         assert script.read_text(encoding="utf-8").startswith("#!")
@@ -65,6 +65,7 @@ def test_powershell_parses_without_errors():
         capture_output=True,
         text=True,
         timeout=180,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "OK" in result.stdout
@@ -216,7 +217,8 @@ echo "after=$after"
     os.chmod(harness, 0o755)
 
     result = subprocess.run(
-        [bash, str(harness)], capture_output=True, text=True, timeout=120
+        [bash, str(harness)], capture_output=True, text=True, timeout=120,
+        check=False,
     )
     output = result.stdout
     assert result.returncode == 0, result.stderr
@@ -257,7 +259,10 @@ echo "alive=$alive"
     )
     os.chmod(harness, 0o755)
 
-    result = subprocess.run([bash, str(harness)], capture_output=True, text=True, timeout=120)
+    result = subprocess.run(
+        [bash, str(harness)], capture_output=True, text=True, timeout=120,
+        check=False,
+    )
     assert result.returncode == 0, result.stderr
     assert int(re.search(r"descendants=(\d+)", result.stdout).group(1)) >= 1
     assert int(re.search(r"alive=(\d+)", result.stdout).group(1)) == 0

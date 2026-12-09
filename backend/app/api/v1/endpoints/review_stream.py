@@ -12,11 +12,9 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
 
 from app.core.deps import get_current_user_for_stream
 from app.db.session import AsyncSessionLocal
-from app.models.review import Review
 from app.models.user import User
 from app.services.event_bus import event_generator
 

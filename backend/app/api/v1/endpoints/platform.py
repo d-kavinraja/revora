@@ -33,7 +33,6 @@ from app.schemas.platform import (
     PublicMaintenanceState,
     PublicPlatformStatus,
 )
-from app.services.local_workspace import local_workspace_enabled
 from app.services.announcements import (
     DEVICE_COOKIE_NAME,
     DEVICE_SINCE_COOKIE_NAME,
@@ -45,6 +44,7 @@ from app.services.announcements import (
     user_subject,
     visible_announcements,
 )
+from app.services.local_workspace import local_workspace_enabled
 from app.services.platform_settings import platform_settings_service, public_state
 
 router = APIRouter()

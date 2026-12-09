@@ -25,6 +25,7 @@ def _git(repo_path, *args):
         ["git", "-C", str(repo_path), *args],
         capture_output=True,
         text=True,
+        check=False,
     )
     return result
 

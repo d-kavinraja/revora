@@ -262,9 +262,9 @@ from app.core.deps_flags import FeatureDisabledError
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.middleware.github_gate import GitHubSessionGuardMiddleware
 from app.middleware.maintenance import MaintenanceMiddleware
-from app.middleware.storage_gate import StorageGateMiddleware
 from app.middleware.rate_limit import SlowAPIMiddleware, limiter
 from app.middleware.size_limit import OriginCheckMiddleware, RequestSizeLimitMiddleware
+from app.middleware.storage_gate import StorageGateMiddleware
 
 # Configure Middleware
 app.state.limiter = limiter

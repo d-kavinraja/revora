@@ -29,7 +29,8 @@ from app.services.local_review_service import LocalReviewError
 
 def _git(repo_path, *args):
     return subprocess.run(
-        ["git", "-C", str(repo_path), *args], capture_output=True, text=True
+        ["git", "-C", str(repo_path), *args], capture_output=True, text=True,
+        check=False,
     )
 
 

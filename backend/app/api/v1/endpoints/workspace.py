@@ -13,12 +13,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.api_key import ApiKey
 from app.core.deps import get_current_user
 from app.db.session import get_db
+from app.models.api_key import ApiKey
 from app.models.provider import ProviderRegistry
 from app.models.user import User
-from app.services.local_telemetry import analytics_payload, snapshot_config, usage_payload
+from app.services.local_telemetry import (
+    analytics_payload,
+    snapshot_config,
+    usage_payload,
+)
 from app.services.local_workspace import is_local_workspace_user
 from app.storage.local_workspace_store import store
 
@@ -39,7 +43,7 @@ def _parse_bound(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(value)
     except ValueError:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)

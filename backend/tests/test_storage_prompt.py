@@ -111,6 +111,7 @@ exit 0
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
         env={
             **os.environ,
             "SCRIPTED_FILE": str(scripted),

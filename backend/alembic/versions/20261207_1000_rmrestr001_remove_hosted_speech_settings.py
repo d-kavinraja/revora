@@ -21,15 +21,14 @@ Revises: rmlab001
 
 from __future__ import annotations
 
-from typing import Union
-
 import sqlalchemy as sa
+
 from alembic import op
 
 revision: str = "rmrestr001"
-down_revision: Union[str, None] = "rmlab001"
-branch_labels: Union[str, tuple[str, ...], None] = None
-depends_on: Union[str, tuple[str, ...], None] = None
+down_revision: str | None = "rmlab001"
+branch_labels: str | tuple[str, ...] | None = None
+depends_on: str | tuple[str, ...] | None = None
 
 RETIRED_SETTINGS = (
     "hosted_ollama",

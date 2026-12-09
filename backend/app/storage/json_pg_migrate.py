@@ -23,16 +23,18 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any
 
-from sqlalchemy import func, inspect as sa_inspect, select, text
+from sqlalchemy import func, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
-from app.models.api_key import ApiKey
+from app.models.api_key import ApiKey  # noqa: F401 - registers ApiKey for User.api_keys
 from app.models.github import PullRequest, Repository
 from app.models.local_storage import LocalAnalysisRun, LocalUsageEvent
 from app.models.platform import PlatformSetting
@@ -179,7 +181,7 @@ def _as_datetime(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=UTC)
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value))
     except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
@@ -776,7 +778,6 @@ async def _export_settings(session: AsyncSession, result: MigrationResult) -> No
 async def _has_table(session: AsyncSession, name: str) -> bool:
     """Portable table probe (PostgreSQL's to_regclass does not exist on SQLite)."""
     try:
-        bind = session.get_bind()
         return await session.run_sync(
             lambda sync_session: sa_inspect(sync_session.get_bind()).has_table(name)
         )

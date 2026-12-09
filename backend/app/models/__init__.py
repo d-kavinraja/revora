@@ -6,7 +6,10 @@ from app.models.execution import ReviewExecution
 from app.models.github import Installation, PullRequest, Repository
 from app.models.health import ApiKeyHealth, FailoverLog, ProviderHealth
 from app.models.local_review import LocalReviewSnapshot
-from app.models.local_storage import LocalAnalysisRun, LocalUsageEvent
+from app.models.local_storage import (
+    LocalAnalysisRun as LocalAnalysisRun,
+    LocalUsageEvent as LocalUsageEvent,
+)
 from app.models.knowledge import (
     RepositoryIndex,
     RepositoryIntelligence,

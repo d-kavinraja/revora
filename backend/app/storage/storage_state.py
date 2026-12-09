@@ -170,7 +170,7 @@ def sanitize_error(message: str, url: str = "") -> str:
             text = text.replace(parsed.password, "[redacted]")
     # Any remaining user:password@ pair (a different DSN echoed by a driver).
     text = re.sub(r"(?<=://)[^\s:/@]+:[^\s@]+@", "[redacted]@", text)
-    text = re.sub(r"(?i)(password|passwd|pwd)\s*=\s*[^\s&;]+", r"=[redacted]", text)
+    text = re.sub(r"(?i)\b(password|passwd|pwd)\s*=\s*[^\s&;]+", r"=[redacted]", text)
     return text[:400]
 
 

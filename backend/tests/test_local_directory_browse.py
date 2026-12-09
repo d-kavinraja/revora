@@ -148,6 +148,7 @@ def test_browse_rejects_symlink_escape_and_hides_escaping_entries(
             ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
             capture_output=True,
             text=True,
+            check=False,
         )
         if made.returncode != 0:
             pytest.skip("symlinks and junctions unavailable on this host")
@@ -239,6 +240,7 @@ def _make_junction(link, target) -> bool:
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,
         text=True,
+        check=False,
     )
     return made.returncode == 0
 

@@ -15,7 +15,6 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
-
 #: Exactly one active local review per repository. The predicate drops
 #: terminal rows out of the index, so a repository keeps its full history
 #: while two concurrent starts can never both insert an active row.
