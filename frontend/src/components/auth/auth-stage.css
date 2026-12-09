@@ -33,12 +33,18 @@
   position: relative;
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  background: var(--surface-1);
-  box-shadow: 0 22px 50px -34px rgb(15 23 42 / 0.4);
+  /* --card is white in light mode and surface-1 in dark mode, so the panel is
+     the one elevated sheet in both themes instead of disappearing into the page. */
+  background: var(--card);
+  box-shadow:
+    0 24px 60px -40px rgb(15 23 42 / 0.35),
+    inset 0 1px 0 rgb(255 255 255 / 0.9);
 }
 
 .dark .auth-panel {
-  box-shadow: 0 30px 70px -38px rgb(0 0 0 / 0.9);
+  box-shadow:
+    0 30px 70px -38px rgb(0 0 0 / 0.9),
+    inset 0 1px 0 rgb(255 255 255 / 0.04);
 }
 
 .auth-panel::before {
@@ -52,6 +58,29 @@
   height: 3px;
   pointer-events: none;
   background: var(--brand);
+}
+
+/* The verification receipt is an evidence strip, not another card: two
+   hairlines and no fill keep the access panel as the only raised object. */
+.auth-receipt {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 1rem 0 0.875rem;
+}
+
+@keyframes auth-verified {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+/* One-shot confirmation after the receipt settles. The Live-Light Rule still
+   holds: this is a state arriving, not a glow resting on idle content. */
+.auth-verified {
+  animation: auth-verified 900ms ease-out 600ms both;
 }
 
 @keyframes auth-rise {
@@ -91,7 +120,8 @@
     animation: none;
   }
 
-  .auth-pulse {
+  .auth-pulse,
+  .auth-verified {
     animation: none;
   }
 }

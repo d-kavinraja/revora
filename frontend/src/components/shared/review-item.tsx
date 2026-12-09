@@ -16,6 +16,18 @@ export function ReviewItem({ review, queuePosition }: { review: Review; queuePos
   const iconRef = useRef<{ startAnimation: () => void; stopAnimation: () => void } | null>(null);
   const arrowRef = useRef<{ startAnimation: () => void; stopAnimation: () => void } | null>(null);
   const selection = modelSelectionView(review);
+  const isLocal = review.source === 'local';
+  const local = review.local_changes;
+  const originLabel = isLocal
+    ? local
+      ? `${local.base_ref} → ${local.head_ref}`
+      : 'Local changes'
+    : `PR #${review.pull_request?.pr_number}`;
+  const authorLabel = isLocal
+    ? local
+      ? `${local.changed_files} file${local.changed_files === 1 ? '' : 's'} changed`
+      : 'Local repository'
+    : `@${review.pull_request?.author}`;
 
   const iconSlot = (
     <div className="shrink-0">
@@ -51,22 +63,29 @@ export function ReviewItem({ review, queuePosition }: { review: Review; queuePos
         <div className="flex items-center gap-2 mt-1.5 text-xs flex-wrap">
           <span className="text-brand font-medium">{review.repository?.full_name}</span>
           <span className="text-border">&#183;</span>
-          <span className="text-foreground font-medium">PR #{review.pull_request?.pr_number}</span>
+          <span className="text-foreground font-medium">
+            {originLabel}
+            {isLocal && (
+              <span className="ml-1.5 rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Local
+              </span>
+            )}
+          </span>
           <span className="text-border">&#183;</span>
-          <span className="text-muted-foreground">@{review.pull_request?.author}</span>
+          <span className="text-muted-foreground">{authorLabel}</span>
           <span className="text-border">&#183;</span>
-          <span className="text-muted-foreground/70">{formatDateTimeWithRelative(review.created_at)}</span>
+          <span className="text-muted-foreground">{formatDateTimeWithRelative(review.created_at)}</span>
           {selection.hasSelection ? (
             <>
               {selection.mappedVsExecutingDiffer ? (
                 <>
                   <span className="flex w-full items-center gap-1.5 py-1 text-xs text-muted-foreground md:w-auto">
-                    <span className="text-[10px] text-muted-foreground/60 font-semibold mr-1">Mapped:</span>
+                    <span className="text-[10px] text-muted-foreground font-semibold mr-1">Mapped:</span>
                     <span className="truncate">
                       {selection.repositoryProvider} / {selection.repositoryModel}
                     </span>
                   </span>
-                  <span className="flex w-full items-center gap-1.5 py-1 text-xs font-semibold text-foreground md:w-auto md:rounded-md md:border md:border-white/[0.05] md:bg-white/[0.06] md:px-2">
+                  <span className="flex w-full items-center gap-1.5 py-1 text-xs font-semibold text-foreground md:w-auto md:rounded-md md:border md:border-border md:bg-muted md:px-2">
                     <ProviderIcon slug={selection.providerSlug ?? undefined} size={16} />
                     <span className="truncate">
                       {selection.providerLabel} / {selection.model}
@@ -81,7 +100,7 @@ export function ReviewItem({ review, queuePosition }: { review: Review; queuePos
               ) : (
                 <>
                   <span className="hidden text-border md:inline">&#183;</span>
-                  <span className="flex w-full items-center gap-1.5 py-1 text-xs font-semibold text-foreground/80 md:w-auto md:rounded-md md:border md:border-white/[0.05] md:bg-white/[0.06] md:px-2">
+                  <span className="flex w-full items-center gap-1.5 py-1 text-xs font-semibold text-foreground/80 md:w-auto md:rounded-md md:border md:border-border md:bg-muted md:px-2">
                     <ProviderIcon slug={selection.providerSlug ?? undefined} size={16} />
                     <span className="truncate">
                       {selection.providerLabel} / {selection.model}

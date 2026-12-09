@@ -3,7 +3,7 @@ import logging
 import time
 import uuid
 
-from app.ai.llm import llm_service
+from app.ai.llm import llm_service, normalize_completion_result
 from app.orchestrator.models import LLMResponse
 from app.services.api_key_service import api_key_service
 from app.services.cost_estimator import cost_estimator
@@ -63,13 +63,15 @@ class RetryFailoverService:
         for attempt in range(max_retries + 1):
             try:
                 start = time.time()
-                response_text, real_input_tokens, real_output_tokens = (
-                    await self.llm_service.get_completion(
-                        user_id=user_id,
-                        provider=provider,
-                        messages=messages,
-                        model=model,
-                        api_key_id=api_key_id,
+                response_text, real_input_tokens, real_output_tokens, _reason = (
+                    normalize_completion_result(
+                        await self.llm_service.get_completion(
+                            user_id=user_id,
+                            provider=provider,
+                            messages=messages,
+                            model=model,
+                            api_key_id=api_key_id,
+                        )
                     )
                 )
                 latency_ms = (time.time() - start) * 1000

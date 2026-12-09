@@ -15,7 +15,7 @@ import { LoaderIcon } from '@/components/ui/loader-icon';
 import { useToast } from '@/components/ui/toaster';
 import { ProviderIcon } from '@/components/ui/provider-icon';
 import { FeatureUnavailable } from '@/components/shared/feature-unavailable';
-import { usePlatformFeatures, featureState } from '@/lib/use-platform-features';
+import { usePlatformFeatures, featureState, isFeatureEnabled } from '@/lib/use-platform-features';
 import { PageHeader } from '@/components/shared/page-header';
 import { SettingsShell } from '@/components/shared/settings-shell';
 
@@ -32,12 +32,16 @@ export default function ApiKeysSettingsPage() {
   const { data: features } = usePlatformFeatures();
   const addKeys = featureState(features, 'api_keys_add');
   const addEnabled = addKeys.status === 'enabled';
+  const customEndpointsEnabled = isFeatureEnabled(features, 'openai_compatible');
 
   // Form State
   const [showAddForm, setShowAddForm] = useState(false);
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
   const [provider, setProvider] = useState('openai');
   const [label, setLabel] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [modelHints, setModelHints] = useState('');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -181,6 +185,44 @@ export default function ApiKeysSettingsPage() {
     loadData();
   }, [toast]);
 
+  const isCustomEndpoint = provider === 'openai_compatible';
+
+  const resetKeyForm = () => {
+    setLabel('');
+    setApiKey('');
+    setBaseUrl('');
+    setModelHints('');
+    setProvider('openai');
+    setFormErrors({});
+  };
+
+  const handleToggleAddForm = () => {
+    if (showAddForm && !editingKeyId) {
+      setShowAddForm(false);
+      return;
+    }
+    setEditingKeyId(null);
+    resetKeyForm();
+    setShowAddForm(true);
+  };
+
+  const handleStartEdit = (key: ApiKey) => {
+    setEditingKeyId(key.id);
+    setProvider('openai_compatible');
+    setLabel(key.label);
+    setApiKey('');
+    setBaseUrl(key.base_url ?? '');
+    setModelHints((key.model_hints ?? []).join(', '));
+    setFormErrors({});
+    setShowAddForm(true);
+  };
+
+  const handleCancelForm = () => {
+    setShowAddForm(false);
+    setEditingKeyId(null);
+    resetKeyForm();
+  };
+
   const handleValidateAndSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormErrors({});
@@ -189,28 +231,65 @@ export default function ApiKeysSettingsPage() {
       setFormErrors(prev => ({ ...prev, label: 'Label is required' }));
       return;
     }
-    if (!apiKey.trim()) {
+    if (isCustomEndpoint && !baseUrl.trim()) {
+      setFormErrors(prev => ({ ...prev, base_url: 'Base URL is required' }));
+      return;
+    }
+    if (!isCustomEndpoint && !apiKey.trim()) {
       setFormErrors(prev => ({ ...prev, api_key: 'API Key is required' }));
       return;
     }
 
+    const hints = modelHints
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+
     setSubmitting(true);
     try {
-      const valResult = await api.validateForm({ provider, api_key: apiKey, label });
+      const valResult = await api.validateForm({
+        provider,
+        api_key: apiKey,
+        label,
+        base_url: isCustomEndpoint ? baseUrl : null,
+        model_hints: isCustomEndpoint ? hints : [],
+      });
       if (!valResult.valid) {
         setFormErrors(valResult.errors);
         setSubmitting(false);
         return;
       }
 
-      const newKey = await api.createApiKey({ provider, label, api_key: apiKey });
-      setKeys(prev => [newKey, ...prev]);
-      toast({ title: 'API Key added successfully', type: 'success' });
+      if (editingKeyId) {
+        const updated = await api.updateApiKey(editingKeyId, {
+          label: label.trim(),
+          ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+          base_url: baseUrl,
+          model_hints: hints,
+        });
+        setKeys(prev => prev.map(key => (key.id === editingKeyId ? updated : key)));
+        setTestResults(prev => {
+          const next = { ...prev };
+          delete next[editingKeyId];
+          return next;
+        });
+        toast({ title: 'Custom endpoint updated successfully', type: 'success' });
+      } else {
+        const newKey = await api.createApiKey({
+          provider,
+          label,
+          api_key: apiKey || null,
+          endpoint_kind: isCustomEndpoint ? 'openai_compatible' : 'provider',
+          base_url: isCustomEndpoint ? baseUrl : null,
+          model_hints: isCustomEndpoint ? hints : [],
+        });
+        setKeys(prev => [newKey, ...prev]);
+        toast({ title: 'API Key added successfully', type: 'success' });
+      }
 
-      setLabel('');
-      setApiKey('');
-      setProvider('openai');
       setShowAddForm(false);
+      setEditingKeyId(null);
+      resetKeyForm();
     } catch (err) {
       const { response } = err as { response?: { data?: { detail?: string } } };
       console.error('Failed to add API key', err);
@@ -386,6 +465,7 @@ export default function ApiKeysSettingsPage() {
       ollama: 'Ollama', ollama_cloud: 'Ollama Cloud', cohere: 'Cohere', mistral: 'Mistral',
       nvidia: 'NVIDIA NIM',
       nvidia_nim: 'NVIDIA NIM',
+      openai_compatible: 'Custom OpenAI-compatible',
     };
     return names[prov.toLowerCase()] || prov;
   };
@@ -421,10 +501,10 @@ export default function ApiKeysSettingsPage() {
             </button>
             {addEnabled && (
               <button
-                onClick={() => setShowAddForm(!showAddForm)}
+                onClick={handleToggleAddForm}
                 onMouseEnter={() => plusIconRef.current?.startAnimation()}
                 onMouseLeave={() => plusIconRef.current?.stopAnimation()}
-                className="flex items-center gap-2 px-4 py-2 bg-brand text-brand-foreground hover:bg-brand-hover rounded-lg text-sm font-medium transition-colors shrink-0"
+                className="flex items-center gap-2 px-4 py-2 bg-brand-solid text-brand-foreground hover:bg-brand-solid-hover rounded-lg text-sm font-medium transition-colors shrink-0"
               >
                 <PlusIcon ref={plusIconRef} size={16} isAnimated={false} />
                 Add key
@@ -448,7 +528,9 @@ export default function ApiKeysSettingsPage() {
       {showAddForm && addEnabled && (
         <div className="mb-8 p-6 rounded-xl border border-border bg-surface-1 shadow-sm shadow-black/5 relative overflow-hidden transition-all duration-300">
           <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-brand to-brand-hover" />
-          <h2 className="text-lg font-bold text-foreground mb-4">Add encrypted API key</h2>
+          <h2 className="text-lg font-bold text-foreground mb-4">
+            {editingKeyId ? 'Edit custom OpenAI-compatible endpoint' : 'Add encrypted API key'}
+          </h2>
 
           <form onSubmit={handleValidateAndSubmit} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -461,7 +543,9 @@ export default function ApiKeysSettingsPage() {
                     <select
                     value={provider}
                     onChange={(e) => setProvider(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 bg-surface-2 border border-border rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/40 focus:border-brand/60 transition-colors cursor-pointer"
+                    disabled={Boolean(editingKeyId)}
+                    title={editingKeyId ? 'Provider cannot be changed while editing an endpoint' : undefined}
+                    className="w-full pl-9 pr-3 py-2 bg-surface-2 border border-border rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/40 focus:border-brand/60 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {providers.length === 0 && (
                       <option value={provider}>{provider}</option>
@@ -484,6 +568,10 @@ export default function ApiKeysSettingsPage() {
                     {!providers.some((p) => p.slug === 'mistral') && (
                       <option value="mistral">Mistral</option>
                     )}
+                    {customEndpointsEnabled &&
+                      !providers.some((p) => p.slug === 'openai_compatible') && (
+                        <option value="openai_compatible">Custom OpenAI-compatible</option>
+                      )}
                   </select>
                 </div>
               </div>
@@ -505,11 +593,50 @@ export default function ApiKeysSettingsPage() {
               </div>
             </div>
 
+            {isCustomEndpoint && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground mb-1.5">Base URL</label>
+                  <input
+                    type="url"
+                    placeholder="https://gateway.example.com/v1"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    className={`w-full px-3 py-2 bg-surface-2 border rounded-lg text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-brand/40 focus:border-brand/60 transition-colors ${
+                      formErrors.base_url ? 'border-error/50' : 'border-border'
+                    }`}
+                  />
+                  {formErrors.base_url ? (
+                    <p className="mt-1 text-xs text-error">{formErrors.base_url}</p>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground">HTTPS public endpoints only in cloud deployments.</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-muted-foreground mb-1.5">Model IDs (optional)</label>
+                  <input
+                    type="text"
+                    placeholder="model-a, model-b"
+                    value={modelHints}
+                    onChange={(e) => setModelHints(e.target.value)}
+                    className={`w-full px-3 py-2 bg-surface-2 border rounded-lg text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-brand/40 focus:border-brand/60 transition-colors ${
+                      formErrors.model_hints ? 'border-error/50' : 'border-border'
+                    }`}
+                  />
+                  {formErrors.model_hints && (
+                    <p className="mt-1 text-xs text-error">{formErrors.model_hints}</p>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-semibold text-muted-foreground mb-1.5">API key value</label>
+              <label className="block text-xs font-semibold text-muted-foreground mb-1.5">
+                API key value{isCustomEndpoint ? ' (optional)' : ''}
+              </label>
               <input
                 type="password"
-                placeholder="sk-proj-..."
+                placeholder={isCustomEndpoint ? 'Leave blank if the endpoint does not require auth' : 'sk-proj-...'}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 className={`w-full px-3 py-2 bg-surface-2 border rounded-lg text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-brand/40 focus:border-brand/60 transition-colors ${
@@ -524,18 +651,18 @@ export default function ApiKeysSettingsPage() {
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => setShowAddForm(false)}
-                className="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-white/[0.04] rounded-lg transition-colors"
+                onClick={handleCancelForm}
+                className="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] rounded-lg transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-4 py-2 bg-brand text-brand-foreground hover:bg-brand-hover disabled:opacity-50 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                className="px-4 py-2 bg-brand-solid text-brand-foreground hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
               >
                 {submitting && <LoaderIcon size={14} className="animate-spin" />}
-                Validate & Save
+                {editingKeyId ? 'Save changes' : 'Validate & Save'}
               </button>
             </div>
           </form>
@@ -548,7 +675,7 @@ export default function ApiKeysSettingsPage() {
 
         {keys.length === 0 ? (
           <div className="rounded-xl border border-border bg-surface-1 p-8 text-center">
-            <KeyIcon size={32} className="text-muted-foreground/40 mx-auto mb-3" />
+            <KeyIcon size={32} className="text-muted-foreground mx-auto mb-3" />
             <h3 className="font-bold text-foreground">No API keys registered</h3>
             <p className="mt-1 text-sm text-muted-foreground">
               Add a key to begin using alternative models for PR reviews.
@@ -568,7 +695,7 @@ export default function ApiKeysSettingsPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2.5 flex-wrap">
                         <span className="font-bold text-foreground text-base">{key.label}</span>
-                        <span className="flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded-full bg-white/[0.04] text-muted-foreground border border-border">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground border border-border">
                           <ProviderIcon slug={key.provider} size={12} />
                           {getProviderLabel(key.provider)}
                         </span>
@@ -589,22 +716,39 @@ export default function ApiKeysSettingsPage() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 mt-2 text-xs font-mono text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-2 mt-2 text-xs font-mono text-muted-foreground">
                         <span>Masked Key: {key.masked_key}</span>
                         <span className="text-border">&#183;</span>
                         <span>Added: {new Date(key.created_at).toLocaleDateString()}</span>
+                        {key.base_url && (
+                          <>
+                            <span className="text-border">&#183;</span>
+                            <span className="truncate max-w-[28rem]">{key.base_url}</span>
+                          </>
+                        )}
                       </div>
                     </div>
 
                     {/* Actions */}
                     <div className="flex flex-col items-end gap-2 shrink-0">
                       <div className="flex items-center gap-2">
+                        {(key.endpoint_kind === 'openai_compatible' ||
+                          key.provider === 'openai_compatible') && (
+                          <button
+                            onClick={() => handleStartEdit(key)}
+                            className="p-2 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] rounded-lg transition-colors text-xs font-semibold border border-border"
+                            title="Edit endpoint configuration"
+                          >
+                            Edit
+                          </button>
+                        )}
+
                         <button
                           onClick={() => handleTestKey(key.id)}
                           disabled={testingKeyId === key.id || validatingAll}
                           onMouseEnter={() => refreshIconRefs.current[key.id]?.startAnimation()}
                           onMouseLeave={() => refreshIconRefs.current[key.id]?.stopAnimation()}
-                          className="p-2 text-muted-foreground hover:text-foreground hover:bg-white/[0.04] rounded-lg transition-colors flex items-center gap-1.5 text-xs font-semibold border border-border disabled:opacity-50"
+                          className="p-2 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] rounded-lg transition-colors flex items-center gap-1.5 text-xs font-semibold border border-border disabled:opacity-50"
                           title="Test key connectivity"
                         >
                           <LoaderCircleIcon
@@ -618,7 +762,7 @@ export default function ApiKeysSettingsPage() {
 
                         <button
                           onClick={() => handleLoadHealth(key.id)}
-                          className="p-2 text-muted-foreground hover:text-foreground hover:bg-white/[0.04] rounded-lg transition-colors text-xs font-semibold border border-border"
+                          className="p-2 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] rounded-lg transition-colors text-xs font-semibold border border-border"
                           title="View health history"
                         >
                           Health

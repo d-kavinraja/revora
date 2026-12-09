@@ -6,8 +6,8 @@ How to get help with Revora.
 
 Start with the [README](README.md) for install, quick start, configuration, and
 architecture. Engine-level deep dives are indexed in
-[docs/README.md](docs/README.md); operational notes (worker concurrency,
-whisper tunnel) live under [`docs/operations/`](docs/operations/).
+[docs/README.md](docs/README.md); operational notes (such as worker
+concurrency) live under [`docs/operations/`](docs/operations/).
 
 ## Bugs and feature requests
 

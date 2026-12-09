@@ -124,3 +124,127 @@ def validate_url_safe(url: str, allow_http_self_hosted: bool = False) -> bool:
         return True
     except SSRFValidationError:
         return False
+
+
+_METADATA_NETWORKS = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("fd00:ec2::254/128"),
+)
+_SHARED_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"),)
+
+
+def _resolved_addresses(
+    hostname: str,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror as exc:
+        raise SSRFValidationError(
+            f"DNS resolution failed for {hostname}: {exc}"
+        ) from exc
+    addresses = []
+    for _family, _type, _proto, _canonname, sockaddr in infos:
+        try:
+            addresses.append(ipaddress.ip_address(sockaddr[0]))
+        except ValueError:
+            continue
+    if not addresses:
+        raise SSRFValidationError(
+            f"DNS resolution returned no addresses for {hostname}"
+        )
+    return addresses
+
+
+def is_private_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """True when an address is loopback, RFC1918 or IPv6 unique-local."""
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    return bool(
+        address.is_loopback
+        or address.is_private
+        or address in ipaddress.ip_network("fc00::/7")
+    )
+
+
+def validate_model_endpoint(url: str) -> str:
+    """Validate a user-supplied OpenAI-compatible model endpoint.
+
+    Policy is deployment-aware and fails closed:
+
+    * Cloud mode always requires HTTPS and a public address; private/loopback
+      endpoints are rejected even when the caller can reach them.
+    * Self-hosted/local deployments may opt into private/loopback endpoints
+      with ALLOW_PRIVATE_MODEL_ENDPOINTS or an explicit host allowlist.
+      HTTP is then accepted only for private/loopback hosts.
+    * Metadata, link-local, shared-address, multicast and unspecified targets
+      are rejected in every mode. Redirects are bounded by callers.
+    """
+    from app.core.config import settings
+
+    raw = (url or "").strip()
+    if not raw:
+        raise SSRFValidationError("Model endpoint URL is required.")
+    if len(raw) > 500:
+        raise SSRFValidationError("Model endpoint URL is too long.")
+    try:
+        parsed = urlparse(raw)
+    except Exception as exc:
+        raise SSRFValidationError(f"Invalid URL format: {exc}") from exc
+    if parsed.username or parsed.password:
+        raise SSRFValidationError(
+            "Model endpoint URL must not contain credentials."
+        )
+    if parsed.fragment:
+        raise SSRFValidationError(
+            "Model endpoint URL must not contain a fragment."
+        )
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise SSRFValidationError(f"Unsupported URL scheme: {scheme}")
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise SSRFValidationError("Model endpoint URL has no hostname.")
+    if len(hostname) > 253:
+        raise SSRFValidationError("Model endpoint hostname is too long.")
+
+    mode = settings.deployment_mode()
+    allowlist = settings.model_endpoint_allowlist()
+    allowlisted = hostname in allowlist
+    allow_private = mode in {"self_hosted", "local"} and (
+        settings.ALLOW_PRIVATE_MODEL_ENDPOINTS or allowlisted
+    )
+    # Cloud mode never permits private targets, even for an allowlisted host:
+    # an allowlist entry must not become an SSRF bypass. Resolution still
+    # rejects metadata/link-local/shared addresses in every mode.
+    addresses = _resolved_addresses(hostname)
+    for address in addresses:
+        mapped = getattr(address, "ipv4_mapped", None) or address
+        if (
+            mapped.is_link_local
+            or mapped.is_multicast
+            or mapped.is_unspecified
+            or mapped.is_reserved
+            or any(mapped in network for network in _METADATA_NETWORKS)
+            or any(mapped in network for network in _SHARED_NETWORKS)
+        ):
+            raise SSRFValidationError(
+                "Model endpoint targets a blocked metadata, link-local or "
+                "shared address."
+            )
+        if not allow_private and is_private_address(mapped):
+            raise SSRFValidationError(
+                "Model endpoint targets a private/internal network."
+            )
+
+    if scheme == "http":
+        all_private = all(is_private_address(address) for address in addresses)
+        if mode == "cloud" or not allow_private or not all_private:
+            raise SSRFValidationError(
+                "HTTP is only allowed for private endpoints in "
+                "self-hosted/local deployments."
+            )
+    return raw.rstrip("/")

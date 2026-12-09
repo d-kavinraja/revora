@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.github.auth import github_app_auth
+from app.github.visibility import github_visibility as _github_visibility
 from app.models.github import Installation, PullRequest, Repository
 from app.models.sync_run import (
     SYNC_REASON_WEBHOOK,
@@ -200,7 +201,8 @@ async def handle_installation_created(payload: dict[str, Any], delivery_id: str)
                     github_id=repo_gid,
                     name=r.get("name"),
                     full_name=r.get("full_name"),
-                    is_private=r.get("private", False),
+                    is_private=bool(r.get("private", False)),
+                    visibility=_github_visibility(r),
                     installation_id=db_inst.id,
                     reviews_enabled=True,
                 )
@@ -212,7 +214,8 @@ async def handle_installation_created(payload: dict[str, Any], delivery_id: str)
                 db_repo.installation_id = db_inst.id
                 db_repo.name = r.get("name")
                 db_repo.full_name = r.get("full_name")
-                db_repo.is_private = r.get("private", False)
+                db_repo.is_private = bool(r.get("private", False))
+                db_repo.visibility = _github_visibility(r)
                 db_repo.reviews_enabled = True
                 if db_repo.removed_at is not None:
                     db_repo.removed_at = None
@@ -323,7 +326,8 @@ async def handle_installation_repositories(payload: dict[str, Any], delivery_id:
                     github_id=repo_gid,
                     name=r.get("name"),
                     full_name=r.get("full_name"),
-                    is_private=r.get("private", False),
+                    is_private=bool(r.get("private", False)),
+                    visibility=_github_visibility(r),
                     installation_id=db_inst.id,
                     reviews_enabled=True,
                 )
@@ -335,7 +339,8 @@ async def handle_installation_repositories(payload: dict[str, Any], delivery_id:
                 db_repo.installation_id = db_inst.id
                 db_repo.name = r.get("name")
                 db_repo.full_name = r.get("full_name")
-                db_repo.is_private = r.get("private", False)
+                db_repo.is_private = bool(r.get("private", False))
+                db_repo.visibility = _github_visibility(r)
                 db_repo.reviews_enabled = True
                 if db_repo.removed_at is not None:
                     db_repo.removed_at = None

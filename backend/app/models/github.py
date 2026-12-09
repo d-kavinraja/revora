@@ -3,7 +3,16 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import JSON_TYPE, Base
@@ -67,15 +76,55 @@ class Installation(Base):
 
 class Repository(Base):
     __tablename__ = "repositories"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "local_path_hash",
+            name="uq_repositories_owner_local_path_hash",
+        ),
+    )
 
-    github_id: Mapped[int] = mapped_column(
-        BigInteger, unique=True, index=True, nullable=False
+    # GitHub repositories carry a github_id. Local-filesystem and future Git
+    # URL sources do not, so the identifier is nullable and ownership is
+    # recorded directly on the row.
+    github_id: Mapped[int | None] = mapped_column(
+        BigInteger, unique=True, index=True, nullable=True
+    )
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    source_kind: Mapped[str] = mapped_column(
+        String(32), default="github", server_default="github", nullable=False
+    )
+    # Local filesystem sources never store the path in plaintext. The hash is
+    # used only for owner-scoped duplicate detection.
+    local_path_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    local_path_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    local_root_label: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    source_metadata: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default="{}", nullable=False
+    )
+    last_analyzed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(500), index=True, nullable=False)
     description: Mapped[str | None] = mapped_column(String, nullable=True)
     language: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    is_private: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # GitHub reports this explicitly; a local checkout has no such answer, so the
+    # column is nullable and NULL means "not verified" (never "public").
+    is_private: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None
+    )
+    # Single source of truth for visibility: public | private | internal | unknown.
+    # GitHub rows are set from the API; local rows stay "unknown" until a GitHub
+    # remote is verified and cached (visibility_fetched_at).
+    visibility: Mapped[str] = mapped_column(
+        String(16), default="unknown", server_default="unknown", nullable=False
+    )
+    visibility_fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     installation_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("installations.id", ondelete="SET NULL"), index=True, nullable=True
     )

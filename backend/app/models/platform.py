@@ -37,9 +37,6 @@ FLAG_STATUSES = (
 #: Canonical feature-flag keys (§11.1). Seeded as `enabled` by migration
 #: `adm1n_s33d`; a missing row is treated as `enabled` everywhere.
 FEATURE_FLAG_KEYS = (
-    "model_lab",
-    "mouthmap",
-    "botaniq",
     "api_keys_add",
     "routing_mapping",
     "review_initiation",

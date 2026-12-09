@@ -25,22 +25,22 @@ const reply = (extra = {}) =>
     ...extra,
   });
 const ATTRIBUTED = {
-  model: 'hosted-ollama:llama3',
-  provider: 'hosted-ollama',
+  model: 'kllm-cloud:llama3',
+  provider: 'kllm-cloud',
   upstreamModel: 'llama3:8b',
 };
 
 test('a turn reserves the prompt and its placeholder together', () => {
   const before = [user()];
-  const result = reserveTurn(before, '  hello  ', { model: 'hosted-ollama:x', provider: 'hosted-ollama' }, 10);
+  const result = reserveTurn(before, '  hello  ', { model: 'kllm-cloud:x', provider: 'kllm-cloud' }, 10);
   assert.equal(result.ok, true);
   assert.equal(result.messages.length, 3);
   assert.equal(result.messages[1].role, 'user');
   assert.equal(result.messages[1].content, 'hello');
   assert.equal(result.messages[2].role, 'assistant');
   assert.equal(result.messages[2].status, 'streaming');
-  assert.equal(result.messages[2].model, 'hosted-ollama:x');
-  assert.equal(result.messages[2].provider, 'hosted-ollama');
+  assert.equal(result.messages[2].model, 'kllm-cloud:x');
+  assert.equal(result.messages[2].provider, 'kllm-cloud');
   assert.equal(result.userMessageId, result.messages[1].id);
   assert.equal(result.assistantMessageId, result.messages[2].id);
   assert.equal(result.messages[0], before[0]);
@@ -222,14 +222,14 @@ test('finalizing is one-shot and records the finish reason', () => {
 
 test('the confirmed upstream model is recorded only for assistant turns', () => {
   const live = createMessage('assistant', 'x', 'streaming', 1, {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
   });
   const messages = [user(), live];
   const confirmed = setConfirmedModel(messages, live.id, ' llama3:8b ');
   assert.ok(confirmed);
   assert.equal(confirmed[1].upstreamModel, 'llama3:8b');
-  assert.equal(confirmed[1].model, 'hosted-ollama:llama3', 'the requested key is preserved');
+  assert.equal(confirmed[1].model, 'kllm-cloud:llama3', 'the requested key is preserved');
   const cleared = setConfirmedModel(messages, live.id, null);
   assert.ok(cleared);
   assert.equal(cleared[1].upstreamModel, null);
@@ -323,8 +323,8 @@ test('an edit plan replaces the user turn in place and drops every later turn', 
   const laterReply = reply();
   const messages = [first, target, oldReply, laterQuestion, laterReply];
   const plan = planMessageEdit(messages, target.id, '  fixed question  ', {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
   });
   assert.ok(plan);
   assert.equal(plan.content, 'fixed question');
@@ -338,8 +338,8 @@ test('an edit plan replaces the user turn in place and drops every later turn', 
   assert.equal(plan.edited.content, 'fixed question');
 
   const applied = applyEditPlan(messages, plan, {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
   });
   assert.ok(applied.ok, applied.reason);
   assert.equal(applied.messages.length, 3);
@@ -348,7 +348,7 @@ test('an edit plan replaces the user turn in place and drops every later turn', 
   assert.equal(applied.messages[1].content, 'fixed question');
   assert.equal(applied.messages[2].role, 'assistant');
   assert.equal(applied.messages[2].status, 'streaming');
-  assert.equal(applied.messages[2].model, 'hosted-ollama:llama3');
+  assert.equal(applied.messages[2].model, 'kllm-cloud:llama3');
   assert.equal(applied.messages[2].upstreamModel, null);
   assert.equal(applied.messages.filter((m) => m.role === 'user').length, 2);
 });

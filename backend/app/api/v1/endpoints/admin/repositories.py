@@ -22,6 +22,9 @@ async def admin_list_repositories(
     user: str | None = Query(None, max_length=255),
     provider: str | None = Query(None, max_length=50),
     mapping: str | None = Query(None, description="ok | stale | missing"),
+    source: str | None = Query(
+        None, description="github | local_fs"
+    ),
     limit: int = Query(admin_stats.DEFAULT_PAGE),
     offset: int = Query(0),
     _admin: AdminUser = Depends(get_current_admin),
@@ -33,6 +36,7 @@ async def admin_list_repositories(
             user=user,
             provider=provider,
             mapping=mapping,
+            source_kind=source,
             limit=limit,
             offset=offset,
         )

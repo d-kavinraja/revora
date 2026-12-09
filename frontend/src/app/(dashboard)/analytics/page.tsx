@@ -15,6 +15,8 @@ import { PageHeader } from '@/components/shared/page-header';
 import { FeatureUnavailable } from '@/components/shared/feature-unavailable';
 import { SkeletonCard, SkeletonList } from '@/components/shared/skeleton';
 import { api } from '@/lib/api';
+import { useLocalMode } from '@/lib/use-local-mode';
+import { LocalAnalyticsView } from '@/components/analytics/local-analytics-view';
 import { featureState, usePlatformFeatures } from '@/lib/use-platform-features';
 import { useAnalyticsRange } from '@/lib/use-analytics-range';
 import { useClientMounted } from '@/lib/use-client-mounted';
@@ -46,6 +48,29 @@ import { SeverityMixPanel } from '@/components/analytics/severity-panel';
 import { VerificationPanel } from '@/components/analytics/verification-panel';
 
 export default function AnalyticsPage() {
+  return useLocalMode() ? <LocalAnalyticsPage /> : <CloudAnalyticsPage />;
+}
+
+/** Local Workspace mode: trends from the analyses that ran on this machine. */
+function LocalAnalyticsPage() {
+  const { data, isPending } = useQuery({
+    queryKey: ['workspace', 'local', 'analytics'],
+    queryFn: () => api.getLocalAnalytics(),
+    staleTime: 15_000,
+    retry: 1,
+  });
+  if (isPending) {
+    return (
+      <div className="space-y-4">
+        <SkeletonCard count={4} />
+        <SkeletonList count={4} />
+      </div>
+    );
+  }
+  return <LocalAnalyticsView data={data} />;
+}
+
+function CloudAnalyticsPage() {
   const controller = useAnalyticsRange();
   const { range } = controller;
   const [repositoryId, setRepositoryId] = useState<string | null>(null);

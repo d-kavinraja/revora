@@ -28,6 +28,7 @@ from app.models.platform import FeatureFlag, ModelOverride
 from app.models.provider import ProviderRegistry
 from app.models.review import Review
 from app.models.user import User
+from app.models.workspace import RepositoryReviewPolicy, ReviewFindingFeedback
 from app.services import admin_stats
 
 WINDOW_START = datetime(2026, 10, 1, tzinfo=UTC)
@@ -371,7 +372,7 @@ async def seeded(test_db) -> dict:
             ),
         ]
     )
-    test_db.add(FeatureFlag(key="model_lab", status="enabled"))
+    test_db.add(FeatureFlag(key="chat", status="enabled"))
     await test_db.commit()
 
     return {
@@ -482,7 +483,7 @@ async def test_b11_overview_widgets_match_seed(test_db, seeded):
     assert health["groq"]["circuit_state"] == "open"
     assert health["groq"]["last_error"] == "503 Service Unavailable"
 
-    assert data["features"] == {"model_lab": "enabled"}
+    assert data["features"] == {"chat": "enabled"}
     assert data["maintenance"]["enabled"] is False
 
 
@@ -1088,3 +1089,146 @@ async def test_failure_rate_eligible_excludes_processing(test_db, seeded):
     assert outcomes["processing"] == 1  # the running execution
     assert outcomes["eligible"] == outcomes["successful"] + outcomes["failed"]
     assert outcomes["eligible"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Platform / custom endpoint / review workspace admin surfaces
+# ---------------------------------------------------------------------------
+
+
+def test_platform_endpoint_reports_enforced_capabilities(admin_client, seeded):
+    response = admin_client.get("/api/v1/admin/platform")
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["deployment_mode"] in body["allowed_deployment_modes"]
+    assert body["environment"]
+    assert body["database"] == "connected"
+    assert body["repository_sources"].get("github") == 4
+    assert body["custom_endpoints_total"] == 0
+    assert body["review_policies_total"] == 0
+    assert body["feedback_total"] == 0
+
+    capabilities = {item["key"]: item for item in body["capabilities"]}
+    assert {
+        "local_repositories",
+        "openai_compatible",
+        "private_model_endpoints",
+        "github_app",
+        "github_webhook",
+        "reviews",
+        "chat",
+    } <= set(capabilities)
+    for capability in capabilities.values():
+        assert capability["enforced_by"]
+        assert capability["description"]
+
+    serialized = response.text.lower()
+    assert "encrypted-blob" not in serialized
+    assert "password_hash" not in serialized
+    assert "private_key" not in serialized
+
+
+def test_review_workspace_endpoint_is_aggregate_only(admin_client, seeded):
+    response = admin_client.get("/api/v1/admin/review-workspace")
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["reviews_total"] == 5
+    assert body["repositories_with_policies"] == 0
+    assert body["feedback_total"] == 0
+    assert body["review_feature_status"] in {"enabled", "disabled", "coming_soon"}
+    assert body["catalog"]["personas"]
+    assert body["catalog"]["agents"]
+    assert body["catalog"]["skills"]
+
+    serialized = response.text.lower()
+    assert "encrypted-blob" not in serialized
+    assert "password_hash" not in serialized
+    assert "local_path" not in serialized
+    assert "instructions" not in serialized
+
+
+async def test_review_workspace_endpoint_aggregates_policy_and_feedback(
+    test_db, admin_client, seeded
+):
+    ada = seeded["users"]["ada"]
+    repo = seeded["repos"]["one"]
+    review = seeded["reviews"][0]
+    test_db.add(
+        RepositoryReviewPolicy(
+            repo_id=repo.id,
+            persona="security",
+            strictness="strict",
+            enabled_agents=["security", "reviewer"],
+            enabled_skills=["secret-scan"],
+            enabled_categories=["security"],
+            ignore_patterns=["vendor/**"],
+            updated_by=ada.id,
+        )
+    )
+    test_db.add(
+        ReviewFindingFeedback(
+            review_id=review.id,
+            finding_id="finding-private-id",
+            fingerprint="a" * 64,
+            user_id=ada.id,
+            verdict="helpful",
+            note="owner-private-feedback-note",
+        )
+    )
+    await test_db.commit()
+
+    response = admin_client.get("/api/v1/admin/review-workspace")
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["repositories_with_policies"] == 1
+    assert body["policies_by_persona"] == {"security": 1}
+    assert body["policies_by_strictness"] == {"strict": 1}
+    assert body["agent_usage_counts"] == {"security": 1, "reviewer": 1}
+    assert body["skill_usage_counts"] == {"secret-scan": 1}
+    assert body["feedback_total"] == 1
+    assert body["feedback_by_verdict"] == {"helpful": 1}
+
+    serialized = response.text.lower()
+    assert "owner-private-feedback-note" not in serialized
+    assert "finding-private-id" not in serialized
+    assert "vendor/**" not in serialized
+
+
+async def test_custom_endpoint_admin_list_exposes_only_safe_metadata(
+    test_db, admin_client, seeded
+):
+    ada = seeded["users"]["ada"]
+    test_db.add(
+        ApiKey(
+            user_id=ada.id,
+            provider="openai_compatible",
+            encrypted_key="encrypted-blob-custom",
+            label="team-endpoint",
+            is_valid=True,
+            is_enabled=True,
+            endpoint_kind="openai_compatible",
+            base_url="https://llm.example.com/v1",
+            model_hints=["acme-large", "acme-small"],
+        )
+    )
+    await test_db.commit()
+
+    response = admin_client.get("/api/v1/admin/custom-endpoints")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert item["user_email"] == "ada@example.com"
+    assert item["label"] == "team-endpoint"
+    assert item["base_url_origin"] == "https://llm.example.com"
+    assert item["model_hints"] == ["acme-large", "acme-small"]
+    assert "encrypted-blob" not in response.text
+    assert "/v1" not in response.text
+
+    filtered = admin_client.get(
+        "/api/v1/admin/custom-endpoints?q=does-not-exist"
+    ).json()
+    assert filtered["total"] == 0

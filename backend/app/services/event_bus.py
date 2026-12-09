@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.db.session import AsyncSessionLocal
 from app.models.github import Installation, PullRequest, Repository
@@ -44,11 +44,26 @@ async def _poll_review_updates(
 
             stmt = select(Review).where(Review.updated_at > cursor)
             if user_id:
-                stmt = (
-                    stmt.join(PullRequest, PullRequest.id == Review.pr_id)
+                # Two ownership paths: GitHub reviews belong to the user
+                # through PR -> repository -> installation, local reviews
+                # through repository.owner_id. Both are expressed as scalar
+                # subqueries so no row is duplicated (and no local review is
+                # silently dropped from its own progress stream).
+                github_review_ids = (
+                    select(PullRequest.id)
                     .join(Repository, Repository.id == PullRequest.repo_id)
                     .join(Installation, Installation.id == Repository.installation_id)
                     .where(Installation.user_id == user_id)
+                )
+                local_repository_ids = select(Repository.id).where(
+                    Repository.source_kind == "local_fs",
+                    Repository.owner_id == user_id,
+                )
+                stmt = stmt.where(
+                    or_(
+                        Review.pr_id.in_(github_review_ids),
+                        Review.repository_id.in_(local_repository_ids),
+                    )
                 )
 
             stmt = stmt.order_by(Review.updated_at.asc()).limit(BATCH_LIMIT)
@@ -81,7 +96,7 @@ async def _poll_review_updates(
                 {
                     "type": "review.updated",
                     "review_id": str(r.id),
-                    "pr_id": str(r.pr_id),
+                    "pr_id": str(r.pr_id) if r.pr_id else None,
                     "status": r.status,
                     "error_message": (
                         sanitize_error_message(error_map.get(r.id))

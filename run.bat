@@ -1,16 +1,67 @@
 @echo off
-pushd "%~dp0"
-echo Starting Revora Application Services...
-echo Starting the managed private Whisper tunnel supervisor on 127.0.0.1:18010...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\dev-whisper-tunnel.ps1" start
-if errorlevel 1 echo WARNING: the managed Whisper tunnel did not start. Voice input will fail closed until it is started. Run scripts\dev-whisper-tunnel.ps1 status for details.
+REM ---------------------------------------------------------------------------
+REM  Revora - Windows one-command launcher (thin entry point)
+REM
+REM  This file only prepares the console and hands over to run.ps1 in the SAME
+REM  window. It deliberately does not open a second window: Ctrl+C must reach
+REM  the PowerShell supervisor so both child process trees are torn down and
+REM  ports 8000 / 3000 are released.
+REM
+REM  If cmd.exe does print "Terminate batch job (Y/N)?" and kills PowerShell
+REM  anyway (answering Y, or closing the window), cleanup still happens: the
+REM  backend and frontend are assigned to a Win32 Job Object created with
+REM  JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so the kernel terminates both process
+REM  trees the moment the supervisor's handles close.
+REM
+REM  Usage:  run.bat [--no-browser] [--check] [--reload] [--force] [--no-anim]
+REM                  [--no-input] [--storage-url-file PATH]
+REM                  [--help] [-BackendPort N] [-FrontendPort N]
+REM ---------------------------------------------------------------------------
+setlocal EnableExtensions
 
-echo Applying migrations and starting FastAPI Backend (embedded review worker, up to 5 reviews) on port 8000...
-start "Revora Backend" cmd /k powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\dev-backend.ps1"
+REM UTF-8 so the REVORA wordmark and box-drawing glyphs render correctly.
+chcp 65001 >nul 2>&1
 
-echo Starting Next.js Frontend on port 3000...
-start "Revora Frontend" cmd /k "cd frontend && npm run dev"
+pushd "%~dp0" || (
+    echo ERROR: could not enter the Revora repository directory.
+    exit /b 1
+)
 
-echo Services started in separate terminal windows.
-echo Backend (API + embedded review worker, max 5 reviews, same-repo reviews allowed): http://127.0.0.1:8000
-echo Frontend: http://localhost:3000
+if not exist "run.ps1" (
+    echo ERROR: run.ps1 is missing next to run.bat.
+    popd
+    exit /b 1
+)
+
+REM Portable flags are translated to PowerShell switches; anything else (for
+REM example "-BackendPort 8100") is forwarded unchanged.
+set "PS_ARGS="
+:parse
+if "%~1"=="" goto launch
+set "ARG=%~1"
+if /I "%ARG%"=="--help"       ( set "PS_ARGS=%PS_ARGS% -Help"      & shift & goto parse )
+if /I "%ARG%"=="-h"           ( set "PS_ARGS=%PS_ARGS% -Help"      & shift & goto parse )
+if /I "%ARG%"=="--check"      ( set "PS_ARGS=%PS_ARGS% -Check"     & shift & goto parse )
+if /I "%ARG%"=="--no-browser" ( set "PS_ARGS=%PS_ARGS% -NoBrowser" & shift & goto parse )
+if /I "%ARG%"=="--reload"     ( set "PS_ARGS=%PS_ARGS% -Reload"    & shift & goto parse )
+if /I "%ARG%"=="--force"      ( set "PS_ARGS=%PS_ARGS% -Force"     & shift & goto parse )
+if /I "%ARG%"=="--no-anim"    ( set "PS_ARGS=%PS_ARGS% -NoAnim"    & shift & goto parse )
+if /I "%ARG%"=="--no-input"   ( set "PS_ARGS=%PS_ARGS% -NoInput"   & shift & goto parse )
+if /I "%ARG%"=="--storage-url-file" ( set "PS_ARGS=%PS_ARGS% -StorageUrlFile \"%~2\"" & shift & shift & goto parse )
+set "PS_ARGS=%PS_ARGS% %ARG%"
+shift
+goto parse
+
+:launch
+powershell.exe -NoProfile -NoLogo -ExecutionPolicy Bypass -File "%~dp0run.ps1" %PS_ARGS%
+set "REVORA_EXIT=%ERRORLEVEL%"
+
+REM On failure keep the diagnostics on screen; on a clean exit just close.
+if not "%REVORA_EXIT%"=="0" (
+    echo.
+    echo Revora exited with code %REVORA_EXIT%.
+    pause
+)
+
+popd
+endlocal & exit /b %REVORA_EXIT%

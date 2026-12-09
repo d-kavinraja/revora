@@ -156,19 +156,19 @@ function ResponseProcessing({
           ) : null}
           {speed !== null && Number.isFinite(speed) && speed > 0 ? (
             <>
-              <span className="text-muted-foreground/50" aria-hidden>·</span>
+              <span className="text-muted-foreground" aria-hidden>·</span>
               <span>{speed.toFixed(1)} tok/s</span>
             </>
           ) : null}
           {elapsed ? (
             <>
-              <span className="text-muted-foreground/50" aria-hidden>·</span>
+              <span className="text-muted-foreground" aria-hidden>·</span>
               <span>{elapsed}</span>
             </>
           ) : null}
           {contextPct !== null ? (
             <>
-              <span className="text-muted-foreground/50" aria-hidden>·</span>
+              <span className="text-muted-foreground" aria-hidden>·</span>
               <span>Context {contextPct}%</span>
             </>
           ) : null}
@@ -331,7 +331,7 @@ function MessageEditor({
           disabled={!draft.trim()}
           title="Ctrl+Enter or ⌘+Enter"
           onClick={() => onSave(draft.trim())}
-          className="inline-flex h-8 items-center rounded-md bg-brand px-3 text-xs font-medium text-white transition hover:bg-brand/90 disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex h-8 items-center rounded-md bg-brand-solid px-3 text-xs font-medium text-brand-foreground transition hover:bg-brand-solid-hover disabled:cursor-not-allowed disabled:opacity-45"
         >
           Save &amp; Send
         </button>

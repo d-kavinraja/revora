@@ -1,7 +1,6 @@
 <div align="center">
-  <img src="frontend/public/revora-logo.png" alt="Revora logo" width="120" />
+  <img src="docs\assets\images\logo-terminal.gif" alt="Revora logo" width="1200" />
 
-  <h1>Revora</h1>
 
   <p><strong>Self-hosted AI code review that indexes your whole repo before commenting on your PR.</strong></p>
 
@@ -62,7 +61,8 @@ key you configured — there is no Revora-hosted quota and no silent model switc
 
 > [!NOTE]
 > Revora also ships an AI chat workspace (temporary & persistent chat), managed local inference
-> (kLLM), an optional Revora-managed relay (kLLM Cloud), and a full admin console — all described below.
+> with [kLLM](https://github.com/d-kavinraja/kllm), an optional managed relay pool (kLLM Cloud), and
+> a full admin console — all described below.
 
 ## Features
 
@@ -80,29 +80,22 @@ key you configured — there is no Revora-hosted quota and no silent model switc
 - **Temporary Chat** — fully in-memory: prompts, responses and metadata are never persisted.
 - **Persistent Chat** — stored, owner-scoped conversations with rename, edit, regenerate, revisions and per-conversation history (500 messages per conversation, 100 conversations per user, 20 MB stored text per user).
 - Streaming responses with context trimming against the selected model's window, per-provider status banners, and a model picker.
-- Optional **speech-to-text** composer backed by a private Whisper-tiny service (off by default; no audio or transcripts are stored).
 
 ### 🔌 Providers & models
 
 - **Bring your own key** across Gemini, OpenAI, Claude, DeepSeek, Groq, NVIDIA NIM, OpenRouter, Cohere, Mistral, xAI/Grok and Ollama Cloud via LiteLLM routing.
-- **Managed inference**: kLLM (server-owned local inference with model readiness/autoload lifecycle), kLLM Cloud (optional Revora-managed relay with deny-by-default model approval) and Hosted Ollama (chat-only remote models).
+- **Managed inference**: [kLLM](https://github.com/d-kavinraja/kllm) for local inference on your own machine (server-owned provider with model readiness/autoload lifecycle), and kLLM Cloud, an optional Revora-managed relay in front of a pool of kLLM backends with deny-by-default per-model approval. Local kLLM is the primary path; kLLM Cloud is never required.
 - **Model administration** — per-provider model discovery/sync, availability overrides, per-repository review mappings, user routing preferences, API-key CRUD with rotate/enable/disable/health, and per-feature route recommendations.
 
 ### 🛠 Platform
 
 - **Review lifecycle** — cancel running reviews; rerun, retry or restart completed ones; inspect per-review history and stage timelines.
-- **Admin console** (`/admin`) — users, repositories, reviews, providers, keys, models, kLLM, kLLM Cloud, hosted models, speech, chat modes, installations, maintenance, usage analytics, announcements and an audit log.
-- **Feature flags** — live toggles for Chat, Reviews, Model Lab, usage/analytics, guide and more; flips apply immediately with no redeploy and never delete stored data.
+- **Admin console** (`/admin`) — users, repositories, reviews, providers, keys, models, kLLM, kLLM Cloud, chat modes, installations, maintenance, usage analytics, announcements and an audit log.
+- **Feature flags** — live toggles for Chat, Reviews, usage/analytics, guide and more; flips apply immediately with no redeploy and never delete stored data.
+- **Unified repository sources** — GitHub App repositories and host-local filesystem checkouts share one repository model, owner scoping, and review history. Local access is opt-in, path-confined, read-only, and disabled in Cloud.
+- **OpenAI-compatible endpoints** — BYOK credentials can target a custom `base_url` (LAN Ollama, a gateway, or another OpenAI-compatible server) with deployment-aware SSRF and private-network policy.
+- **Interactive review workspace** — filter findings, record acknowledge/false-positive/resolved feedback with notes, follow a story-mode chapter view, and inspect deterministic test-coverage intelligence. Per-repository review policy selects a persona, strictness, specialist agents, skills, categories, ignore patterns, and custom instructions.
 - **Authentication** — GitHub OAuth with single-use login-CSRF state relayed through a same-origin BFF, HttpOnly cookie sessions, local registration/login, and rate limiting on sensitive endpoints.
-
-### 🔬 Model Lab *(experimental)*
-
-An inference-only workbench behind feature flags, backed by private Hugging Face Spaces — the
-React app never calls Hugging Face directly and never sees a Space token:
-
-- **MouthMap** — lip-reading video inference with a seeded test dataset and run history.
-- **BotaniQ** — medicinal-plant identification from leaf/plant images with top-5 results and history.
-
 
 ## Architecture
 
@@ -119,13 +112,11 @@ graph TD
     LLM --> BYOK["BYOK providers via LiteLLM"]
     LLM --> KLLM["kLLM (managed local inference)"]
     LLM --> CLOUD["kLLM Cloud (managed relay)"]
-    LLM --> OLLAMA["Hosted Ollama (chat)"]
     LLM --> VER["Verification engine"]
     VER -->|"summary comment + PR review (upsert)"| GH
     VER -->|SSE progress| UI
     API --> DB[("PostgreSQL")]
     API --> REDIS[("Redis")]
-    STT["Whisper-tunnel (speech-to-text)"] --> API
 ```
 
 ### Review pipeline
@@ -156,20 +147,34 @@ atomic job claiming, so multiple backend processes are safe.
 |---|---|
 | Backend | Python 3.11+ · FastAPI · SQLAlchemy (async) · Alembic · Pydantic |
 | Frontend | Next.js (React) · TypeScript · Tailwind CSS · Zustand |
-| AI | LiteLLM routing · kLLM local inference · kLLM Cloud relay · hosted Ollama |
+| AI | LiteLLM routing · kLLM local inference · kLLM Cloud relay |
 | Data | PostgreSQL 15 · Redis 7 (caching, intelligence cache) |
-| Integrations | GitHub App (webhooks, OAuth, PR reviews) · Hugging Face Spaces (Model Lab) |
+| Integrations | GitHub App (webhooks, OAuth, PR reviews) |
 | Ops | Docker Compose (dev + prod) · PgBouncer (prod) · health checks on `/readyz` |
 
 ## Quick start
 
-**Prerequisites:** Python 3.11+ · Node.js 22.18+ (24 recommended) · Docker & Docker Compose · a [GitHub App](#github-app-setup) (~10 min) · at least one LLM API key.
+**Prerequisites:** Python 3.11+ · Node.js 22.18+ (24 recommended) · Docker & Docker Compose · a [GitHub App](#github-app-setup) (~10 min). AI provider keys are added in the app after launch (Settings → Providers and API keys); you do not need to prepare them before starting.
+
+### Setup guides
+
+Two short animated walkthroughs, one per way of running Revora:
+
+**GitHub App & live PR reviews** — create your own GitHub App, expose the backend with ngrok,
+and review pull requests locally.
+
+![GitHub App and live PR review setup](docs/assets/images/setup-github-pr-guide.gif)
+
+**Local-only mode** — no GitHub App and no GitHub sign-in: connect a local checkout and start
+reviewing.
+
+![Local-only setup without a GitHub App](docs/assets/images/setup-local-guide.gif)
 
 ```bash
 git clone https://github.com/d-kavinraja/revora.git
 cd revora
 
-# 1. Backend secrets (see Configuration)
+# 1. Backend platform config + GitHub App credentials (see Configuration)
 cp backend/.env.example backend/.env
 
 # 2. Frontend config
@@ -182,18 +187,125 @@ export POSTGRES_PASSWORD="pick-a-strong-password"   # PowerShell: $env:POSTGRES_
 docker-compose up --build
 ```
 
+AI provider keys are added once the app is running (**Settings → Providers** and
+**Settings → API keys**) — they are not part of the pre-launch setup above.
+
 Then open `http://localhost:3000`, sign in with GitHub, install the app on a repository, and open
 a pull request — the first review lands as PR comments plus live progress in the dashboard.
 Auto-generated API docs live at `http://localhost:8000/docs`.
 
-**Windows:** `run.bat` starts the stack without Docker — the managed Whisper-tunnel supervisor
-(`scripts/dev-whisper-tunnel.ps1`), migrations + backend on port 8000 (`scripts/dev-backend.ps1`),
-and the Next.js dev server on port 3000, each in its own terminal. `run.command` is the macOS
-counterpart. Voice input fails closed if the tunnel is not running.
+### One-command local stack (no Docker)
+
+No Docker, no database server, no manual steps: one launcher starts everything on
+**`http://localhost:3000`**, streams every stage as it happens, and stops both services
+cleanly on `Ctrl+C` (no orphaned processes, no locked ports).
+
+```bash
+# Linux / macOS
+./run.sh                # preflight + migrations + backend + frontend
+./run.sh --check        # steps 1-3 only: preflight and migrations, then exit
+./run.sh --no-browser   # do not open the web UI automatically
+```
+
+```powershell
+# Windows
+.\run.bat
+.\run.ps1 -Check
+.\run.ps1 -NoBrowser -Reload
+```
+
+Per-OS prerequisites and start commands:
+
+| OS | Prerequisites | Start |
+|---|---|---|
+| **Windows** | Python 3.11+ and Node.js 22.18+ on `PATH` | `run.bat` (or `.\run.ps1`) |
+| **Linux** | Python 3.11+ and Node.js 22.18+ | `./run.sh` |
+| **macOS** | Python 3.11+ and Node.js 22.18+ | `./run.sh`, or double-click `run.command` in Finder |
+
+If the shell refuses to run the script: `chmod +x run.sh run.command` (Linux/macOS) or
+`Set-ExecutionPolicy -Scope Process Bypass` for the current PowerShell window (Windows).
+
+The launcher reports six steps as it runs: environment and runtimes, local workspace and
+storage, database migrations, background workers, the backend API on port `8000`, and the
+web UI on port `3000`. It then prints a ready summary with the web URL, the API docs URL and
+the local workspace path.
+
+* **Zero-config storage** — with `DATABASE_URL` empty, data lives in
+  `~/.revora/local-workspace` (override with `REVORA_LOCAL_DATA_DIR`) on the local filesystem
+  plus an embedded SQLite database. Set `DATABASE_URL` in `backend/.env` to use PostgreSQL.
+* **Self-bootstrapping** — the launcher creates `backend/.env` from `backend/.env.example`
+  and installs `backend/venv` / `frontend/node_modules` only when they are missing.
+* **Ports** — backend `8000`, frontend `3000` (`-BackendPort` / `-FrontendPort`, or
+  `REVORA_BACKEND_PORT` / `REVORA_FRONTEND_PORT`). An occupied port is reported with the
+  owning process instead of being silently reused; add `--force` (`-Force`) to stop it.
+* **Bind address** — `REVORA_BIND_HOST` (default `0.0.0.0`). Use `127.0.0.1` to keep the API
+  reachable only from this machine.
+* **Logs** — `~/.revora/logs` (Windows: `%LOCALAPPDATA%\Revora\logs`), also streamed live
+  in the terminal with `[api]` / `[web]` prefixes.
+* **Banner** — an animated Revora-blue wordmark (~0.7s). It is skipped automatically when the
+  output is piped or `NO_COLOR` is set; pass `--no-anim` (`-NoAnim`) to skip it on a terminal.
+  `REVORA_COLOR_MODE` (`truecolor` / `256` / `16` / `none`) overrides colour detection.
+
+#### Where is my data stored?
+
+Revora starts with **no database server**. With `DATABASE_URL` empty it is local-first:
+
+| | Local-first (default) | PostgreSQL |
+|---|---|---|
+| Location | `REVORA_LOCAL_DATA_DIR` (default `~/.revora/local-workspace`; Windows `C:\Users\<you>\.revora\local-workspace`) | `DATABASE_URL` |
+| Records | Embedded SQLite database plus JSON documents (`repositories.json`, `reviews.json`, `users.json`, `settings.json`, `providers_and_keys.json`, `usage_events.json`) | Same records in PostgreSQL |
+| State | `storage_state.json` records the active backend | `storage_state.json` records the active backend |
+| Backups | `backups/` before every storage migration | `backups/` before every storage migration |
+
+Flow: the backend and worker write through one storage layer, so a review, its
+execution and its findings are persisted regardless of the backend. Setting
+`DATABASE_URL` later copies the local records into PostgreSQL (backup first);
+removing it makes the launcher ask for the previous URL instead of silently
+starting on empty data. See **Switching storage backends** below for the migration flow.
+
+The local workspace also holds the connected-checkout mirror, the usage log and
+`storage_state.json`. Never commit it.
 
 > [!TIP]
-> Local dev against your own PostgreSQL 15 + Redis 7 works too (uvicorn + `npm run dev`);
-> Compose is the supported path. `docker-compose.prod.yml` covers production deploys.
+> The launchers run without Docker, so PostgreSQL 15 + Redis 7 (and `docker-compose.prod.yml`
+> for production) remain optional. Both paths use the same backend and the same migrations.
+
+### Switching storage backends (JSON ⇄ PostgreSQL)
+
+Revora starts with **no database at all** and can move to PostgreSQL (or back) without losing
+data. Which backend is active lives in `~/.revora/local-workspace/storage_state.json`
+(`REVORA_LOCAL_DATA_DIR` overrides the directory) — it records the backend name and a
+**non-secret** fingerprint (`sha256(host:port/database)`), never a connection string.
+
+| Situation | What happens |
+|---|---|
+| No `DATABASE_URL`, never used PostgreSQL | Runs on local storage: JSON documents in `~/.revora/local-workspace` plus the embedded SQLite database. Nothing to install. |
+| `DATABASE_URL` added later | On the next start the launcher reports a pending upgrade, a backup is written to `backups/pre-pg-<timestamp>/`, and every local record (checkouts, model assignments, analysis runs, usage events, provider snapshot, users, repositories, reviews) is copied into PostgreSQL by id. Re-running is safe: writes are upserts. |
+| `DATABASE_URL` removed after using PostgreSQL | **The launcher stops at step 2**, before either server starts, and asks for the previous URL in the terminal (masked input). `/login`, `/local-repositories` and the dashboard show the same prompt if you get past it another way. |
+| Previous URL supplied | A read-only connection exports users, repositories, pull requests, reviews, comments, analysis runs, usage events and settings into local JSON, validates counts and referential integrity, writes `backups/pre-json-<timestamp>/`, then switches the state to `json`. The source database is never written to. |
+| Migration interrupted | Progress is in `migration_checkpoint.json`; re-running resumes from the last completed table with no duplicates. |
+
+**In the terminal** (`run.bat`, `run.ps1`, `./run.sh`, `run.command`) the sequence is:
+
+```
+   Revora will not start: your PostgreSQL data has not been exported yet
+   ...
+   Paste the previous PostgreSQL connection URL (input is hidden).
+   postgresql://user:password@host:5432/db >
+```
+
+Input is masked, the URL is piped to the migration CLI on **stdin** (never argv, never a
+log), and progress streams as each table is exported. `run.sh`/`run.ps1` stop with
+instructions instead of hanging when there is no terminal — under `--check`, in CI, or with
+piped stdin — unless `REVORA_STORAGE_URL` or `--storage-url-file PATH` supplies the URL.
+Run the migration by hand with
+`python -m app.storage.cli migrate-from-postgres --stdin`.
+
+Endpoints: `GET /api/v1/storage/status`, `POST /api/v1/storage/migrate-from-postgres`,
+`POST /api/v1/storage/migrate-to-postgres`. While a migration is outstanding every data route
+returns `503 MIGRATION_REQUIRED` (health, liveness and the storage routes stay reachable).
+Errors are sanitized: a driver message that quotes the DSN never reaches the browser, the logs
+or `storage_state.json`.
 
 ## GitHub App setup
 
@@ -201,15 +313,27 @@ Revora is GitHub-native: PR events arrive at `POST /api/v1/webhooks/github` (HMA
 login uses the app's OAuth credentials.
 
 1. GitHub → **Settings → Developer settings → New GitHub App**. Note the **App ID**, **Client ID**, **Client secret**, generate a **private key**, and set a **webhook secret**.
-2. Permissions: **Contents — Read-only** (clone for indexing) and **Pull requests — Read & write** (reviews + comments).
+2. Permissions: **Contents — Read-only** (clone for indexing), **Pull requests — Read & write** (reviews + comments) and **Checks — Read & write** (check runs). The backend refuses an installation that is missing any of these (`backend/app/services/sync_engine.py`). The **Issues** permission is not required.
 3. Subscribe to events: **Pull request** (opened, synchronize, reopened, closed) and **Installation** / **Installation repositories**.
 4. Webhook URL: `https://<your-host>/api/v1/webhooks/github` (for local trials, expose port 8000 via a tunnel — localhost cannot receive GitHub webhooks). OAuth callback URL: `http://localhost:3000/auth/callback`.
+
+   Local trial with ngrok (only the backend needs exposing, not the frontend):
+
+   ```bash
+   ngrok http 8000
+   # then use: https://<ngrok-host>/api/v1/webhooks/github
+   ```
 5. Install the app on the repositories you want reviewed.
 6. Copy the credentials into `backend/.env` (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`) and the Client ID into `frontend/.env.local` (`NEXT_PUBLIC_GITHUB_CLIENT_ID`), then restart.
 
 ## Configuration
 
 ### Backend — `backend/.env` (never committed)
+
+This file holds **platform-level configuration and infrastructure secrets** (database, session
+signing, encryption, GitHub App/OAuth credentials). Your personal AI provider keys are not a
+required part of it: add them in the running app under **Settings → Providers** and
+**Settings → API keys**, where they are encrypted at rest and can be rotated or disabled.
 
 | Variable | Required | Purpose |
 |---|---|---|
@@ -218,20 +342,25 @@ login uses the app's OAuth credentials.
 | `SECRET_KEY`, `JWT_SECRET_KEY`, `ENCRYPTION_KEY` | Yes | Sessions, JWTs, and Fernet encryption of stored provider keys |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Yes | GitHub OAuth login |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | Yes | Repo access, clone auth, webhook signature verification |
-| `GEMINI_API_KEY` (or another provider key) | At least one | Review/chat inference with your own key |
 | `CORS_ORIGINS` | Production | Explicit frontend origins (localhost ports are allowed automatically in development) |
+| `DEPLOYMENT_MODE` | No | `cloud`, `self_hosted` (default), or `local`; gates deployment-dependent capabilities |
+| `ALLOW_LOCAL_REPOSITORIES`, `LOCAL_REPO_ROOTS` | No | Opt in to host-local checkouts and confine them to comma-separated absolute roots |
+| `LOCAL_REPO_ALLOW_UNC`, `LOCAL_REPO_FOLLOW_SYMLINKS` | No | Additional local-path opt-ins, both off by default |
+| `OPENAI_COMPATIBLE_ENABLED` | No | Allow user-defined OpenAI-compatible model endpoints |
+| `ALLOW_PRIVATE_MODEL_ENDPOINTS`, `MODEL_ENDPOINT_ALLOWLIST` | No | Permit private/LAN model endpoints in self-hosted/local deployments; never in Cloud |
 
 Optional, off by default — enable only what you use:
 
 | Area | Variables | Notes |
 |---|---|---|
-| Model Lab: MouthMap | `MOUTHMAP_HF_ENDPOINT_URL`, `MOUTHMAP_HF_API_TOKEN`, `MOUTHMAP_MAX_UPLOAD_MB`, … | Private HF Space; token is server-side only |
-| kLLM (managed local) | `KLLM_ENABLED`, `KLLM_SERVER_URL`, `KLLM_GATEWAY_API_KEY` | Needs the flag **and** an admin enabling the seeded `kllm` provider |
-| kLLM Cloud (managed relay) | `KLLM_CLOUD_ENABLED`, `KLLM_CLOUD_BASE_URL`, `KLLM_CLOUD_API_KEY`, cost/timeout tuning | HTTPS-only base URL; models are administrator-approved, deny-by-default |
-| Hosted Ollama | `REVORA_HOSTED_OLLAMA_ENABLED`, `REVORA_HOSTED_OLLAMA_BASE_URL`, `REVORA_HOSTED_OLLAMA_TOKEN`, … | Chat-only; only runtime-loaded models are exposed |
-| Speech-to-text | `REVORA_SPEECH_ENABLED`, `REVORA_SPEECH_BASE_URL`, `REVORA_SPEECH_TOKEN` | Private Whisper-tiny behind the tunnel; fails closed when off |
+| kLLM (local inference) | `KLLM_ENABLED`, `KLLM_SERVER_URL`, `KLLM_GATEWAY_API_KEY` | [kLLM](https://github.com/d-kavinraja/kllm) runs on your machine (default `http://127.0.0.1:8080`); needs the flag **and** an admin enabling the seeded `kllm` provider. Loopback needs no gateway key. |
+| kLLM Cloud (managed relay) | `KLLM_CLOUD_ENABLED`, `KLLM_CLOUD_BASE_URL`, `KLLM_CLOUD_API_KEY`, cost/timeout tuning | Optional Revora-managed relay in front of a pool of kLLM backends; HTTPS-only base URL; models are administrator-approved, deny-by-default. Not required for local kLLM. |
 
 `backend/.env.example` is the source of truth for the full list (timeouts, concurrency, rate limits).
+
+Deployment modes, capability gates, local repository ownership, model endpoint
+rules, and review workspace behavior are documented in
+[docs/architecture/unified-deployment.md](docs/architecture/unified-deployment.md).
 
 ### Frontend — `frontend/.env.local`
 
@@ -259,9 +388,10 @@ and have per-key health checks.
 
 | Provider | Scope | Enablement | Notes |
 |---|---|---|---|
-| **kLLM** | Reviews + Chat | `KLLM_ENABLED` **and** admin enables the seeded provider | Server-owned local inference (loopback needs no gateway key); model readiness/autoload lifecycle, telemetry and activity views |
-| **kLLM Cloud** | Reviews + Chat (per approved model) | `KLLM_CLOUD_ENABLED`, admin enables provider **and** approves each model | Revora-managed relay; only `/v1/models`, `/health`, `/v1/chat/completions` are used; Chat and Review eligibility are independent, per-model flags |
-| **Hosted Ollama** | Chat only | `REVORA_HOSTED_OLLAMA_ENABLED` + admin "Hosted models" toggle | Only models already loaded in the remote runtime are listed — Revora never auto-loads a model just to show it |
+| **kLLM** | Reviews + Chat | `KLLM_ENABLED` **and** admin enables the seeded provider | Local inference via [kLLM](https://github.com/d-kavinraja/kllm) on your own machine (loopback needs no gateway key); model readiness/autoload lifecycle, telemetry and activity views. Primary managed-inference path. |
+| **kLLM Cloud** | Reviews + Chat (per approved model) | `KLLM_CLOUD_ENABLED`, admin enables provider **and** approves each model | Optional Revora-managed relay in front of a pool of kLLM backends, not a single model provider. Only `/v1/models`, `/health`, `/v1/chat/completions` are used; readiness is pool-wide ("some backend warm") and requests may queue. Chat and Review eligibility are independent, per-model flags. |
+
+kLLM is an independent project: **https://github.com/d-kavinraja/kllm**.
 
 ### Routing & execution semantics
 
@@ -273,8 +403,8 @@ and have per-key health checks.
 
 > [!IMPORTANT]
 > **Data flow:** review and chat content is sent to whichever provider executes the request —
-> your own provider account (BYOK), your own kLLM host, or the kLLM Cloud relay / hosted Ollama
-> when you explicitly enable them. Revora does not claim zero retention or encryption beyond
+> your own provider account (BYOK), your own kLLM host, or the kLLM Cloud relay when you
+> explicitly enable it. Revora does not claim zero retention or encryption beyond
 > what each upstream provider documents; check your provider's policy before enabling it.
 
 ## Chat
@@ -285,7 +415,7 @@ and have per-key health checks.
 | History | Session only | Conversations with rename, edit, regenerate, revisions |
 | Limits | Context trimmed to the model window | 500 messages/conversation · 100 conversations/user · 20 MB text/user |
 | Availability | Feature flag `chat` | Feature flag `chat` + admin chat-mode toggle (can be read-only) |
-| Providers | kLLM, kLLM Cloud, hosted Ollama, BYOK | Same |
+| Providers | kLLM, kLLM Cloud, BYOK | Same |
 
 ## Review lifecycle & history
 
@@ -301,8 +431,8 @@ The admin console at `/admin` (separate admin sign-in) manages:
 - **Users & installations** — accounts (including disable/enable), GitHub installations.
 - **Repositories & reviews** — sync runs, per-repo review configuration, review oversight.
 - **Providers, keys & models** — provider registry (enable/disable, model sync), key management, model approvals and availability overrides.
-- **kLLM / kLLM Cloud / hosted models / speech** — lifecycle, readiness and per-surface gating of managed inference.
-- **Feature flags** — canonical flags (`chat`, `reviews`, `review_initiation`, `model_lab`, `mouthmap`, `botaniq`, `api_keys_add`, `routing_mapping`, `usage`, `analytics`, `guide`, `kllm_page`, `kllm_cloud_page`) with live status/messages; a missing flag row means *enabled*.
+- **kLLM / kLLM Cloud** — lifecycle, readiness and per-surface gating of managed inference.
+- **Feature flags** — canonical flags (`chat`, `reviews`, `review_initiation`, `api_keys_add`, `routing_mapping`, `usage`, `analytics`, `guide`, `kllm_page`, `kllm_cloud_page`) with live status/messages; a missing flag row means *enabled*.
 - **Operations** — maintenance mode (admin routes stay operable), announcements (draft/published, scheduled), usage analytics, and an audit log of admin actions.
 
 ## Deployment
@@ -311,13 +441,13 @@ Two Compose files ship in the repo:
 
 | File | Use | Characteristics |
 |---|---|---|
-| `docker-compose.yml` | Development | `db`, `redis`, `whisper-tunnel`, `backend`, `frontend`; source bind mounts, exposed DB/Redis ports |
+| `docker-compose.yml` | Development | `db`, `redis`, `backend`, `frontend`; source bind mounts, exposed DB/Redis ports |
 | `docker-compose.prod.yml` | Production | Pinned images, no reload/bind mounts, PgBouncer in front of Postgres, no exposed DB/Redis ports, resource limits, health checks on `/readyz` |
 
 Key deployment facts (both verified in the compose/Docker files):
 
 - **Migrations run on start** — the backend container runs `alembic upgrade head` before serving.
-- **Services:** PostgreSQL 15, Redis 7, backend (FastAPI, non-root user, embedded review worker), frontend (Next.js production build). PgBouncer and the whisper tunnel are prod-stack extras.
+- **Services:** PostgreSQL 15, Redis 7, backend (FastAPI, non-root user, embedded review worker), frontend (Next.js production build). PgBouncer is a prod-stack extra.
 - **Health checks** gate dependent services (`pg_isready`, `redis-cli ping`, `curl /readyz`).
 - **Frontend networking:** the browser calls same-origin `/api/v1`; the Next.js server reaches the backend over the Docker network — internal hostnames are never exposed to the browser.
 - **Resource limits** are set per service (512 MB–1 GB) and `start.sh` is tuned for small hosts.
@@ -347,7 +477,7 @@ revora/
 │   └── src/app/          # (home), (auth), (dashboard), admin console, auth/callback
 ├── docs/                 # deep dives: architecture/, features/, providers/, plans/, operations/ (index in docs/README.md)
 ├── tests/e2e/            # end-to-end scenario tests
-├── scripts/              # dev helpers (backend, whisper tunnel)
+├── scripts/              # dev helpers (migrations, backend, frontend)
 └── docker-compose[.prod].yml
 ```
 
@@ -357,14 +487,14 @@ revora/
 - Frontend: `tsc --noEmit` clean, `eslint` clean, `next build` succeeds; unit tests run with `npm test` (node's test runner, Node 22.18+).
 - Conventional Commits; keep PRs scoped.
 
-**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [context retrieval](docs/architecture/context-retrieval.md) · [ranking](docs/architecture/ranking.md) · [token budget](docs/architecture/token-budget.md) · [compression](docs/architecture/compression.md) · [cache strategy](docs/architecture/cache-strategy.md) · [prompt builder](docs/architecture/prompt_builder_engine_plan.md) · [BYOK orchestration](docs/plans/byok-orchestrator-plan.md) · [kLLM Cloud review routing](docs/features/kllm-cloud-review-routing.md) · [Groq provider](docs/providers/groq-provider.md) · [MouthMap](docs/features/mouthmap.md) · [worker concurrency](docs/operations/WORKER_CONCURRENCY.md) · [whisper tunnel](docs/operations/dev-whisper-tunnel.md) · [frontend notes](frontend/README.md)
+**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [context retrieval](docs/architecture/context-retrieval.md) · [ranking](docs/architecture/ranking.md) · [token budget](docs/architecture/token-budget.md) · [compression](docs/architecture/compression.md) · [cache strategy](docs/architecture/cache-strategy.md) · [prompt builder](docs/architecture/prompt_builder_engine_plan.md) · [BYOK orchestration](docs/plans/byok-orchestrator-plan.md) · [kLLM Cloud review routing](docs/features/kllm-cloud-review-routing.md) · [Groq provider](docs/providers/groq-provider.md) · [worker concurrency](docs/operations/WORKER_CONCURRENCY.md) · [frontend notes](frontend/README.md)
 
 ## Security & privacy
 
-- **Credential handling** — provider API keys are encrypted at rest (Fernet, `ENCRYPTION_KEY`) and never returned by any API; managed-service URLs/tokens (`KLLM_*`, `REVORA_*`, `MOUTHMAP_*`) stay server-side.
+- **Credential handling** — provider API keys are encrypted at rest (Fernet, `ENCRYPTION_KEY`) and never returned by any API; managed-service URLs/tokens (`KLLM_*`, `REVORA_*`) stay server-side.
 - **Webhook authenticity** — every GitHub webhook is HMAC-verified against `GITHUB_WEBHOOK_SECRET` (mandatory in non-development environments).
 - **Auth** — GitHub OAuth uses a single-use login-CSRF state minted through the same-origin BFF; sessions are HttpOnly cookies; sensitive endpoints are rate-limited.
-- **Least privilege** — containers run as non-root with dropped capabilities (whisper tunnel is read-only with `no-new-privileges`); the whisper tunnel publishes no host port.
+- **Least privilege** — containers run as non-root with dropped capabilities; only the services the app needs publish ports.
 - **AI data flow** — review/chat content goes to the provider that executes the request (your BYOK provider, your kLLM host, or an enabled managed relay). No blanket privacy or zero-retention claims are made on behalf of upstream providers.
 - **Reporting** — please use [private vulnerability reporting](SECURITY.md); do not open public issues for security-sensitive findings.
 
@@ -377,9 +507,8 @@ what is complete today versus emerging:
 |---|---|
 | Review pipeline, verification, PR publishing, lifecycle | ✅ Implemented |
 | Chat (temporary + persistent), BYOK providers, admin console | ✅ Implemented |
-| kLLM & Hosted Ollama managed inference | ✅ Implemented (disabled by default) |
-| kLLM Cloud relay | 🧪 Implemented behind flags; automatic Review routing behavior is documented in [docs/features/kllm-cloud-review-routing.md](docs/features/kllm-cloud-review-routing.md) pending a product decision |
-| Model Lab (MouthMap, BotaniQ) | 🔬 Experimental, feature-flag gated |
+| kLLM local inference | ✅ Implemented (disabled by default; enable the flag and the seeded provider) |
+| kLLM Cloud relay | 🧪 Implemented behind flags; pool-wide readiness and per-model approval. Automatic Review routing is documented in [docs/features/kllm-cloud-review-routing.md](docs/features/kllm-cloud-review-routing.md) pending a product decision |
 | Tree-Sitter semantic indexing | 🚧 In development (current indexing is regex-based; the module ships with placeholder graphs) |
 
 ---

@@ -69,7 +69,7 @@ export function SignInProgress({
       : STEPS[stageIndex].title;
 
   return (
-    <div className="auth-rise auth-panel overflow-hidden p-6 sm:p-7">
+    <div className="auth-rise auth-panel overflow-hidden p-6 sm:p-8">
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <Image
@@ -207,7 +207,7 @@ export function SignInProgress({
             onClick={onRetry}
             disabled={starting}
             aria-busy={starting}
-            className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg border border-transparent bg-brand text-[13px] font-semibold text-background shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-[background-color,box-shadow] duration-150 hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-1)] disabled:cursor-wait"
+            className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg border border-transparent bg-brand-solid text-[13px] font-semibold text-brand-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-[background-color,box-shadow] duration-150 hover:bg-brand-solid-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--card)] disabled:cursor-wait"
           >
             {starting ? <LoaderIcon size={16} animate /> : null}
             {accountDisabled
@@ -219,7 +219,7 @@ export function SignInProgress({
           <button
             type="button"
             onClick={onBack}
-            className="flex h-10 w-full items-center justify-center rounded-lg border border-transparent text-[13px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-1)]"
+            className="flex h-10 w-full items-center justify-center rounded-lg border border-transparent text-[13px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--card)]"
           >
             Back to sign in
           </button>

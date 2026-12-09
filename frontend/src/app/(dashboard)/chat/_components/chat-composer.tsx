@@ -6,10 +6,7 @@ import {
   BrainIcon,
   ChevronDownIcon,
   CheckIcon,
-  LoaderCircleIcon,
-  MicIcon,
   SquareIcon,
-  XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Select } from "@base-ui/react/select";
@@ -19,21 +16,8 @@ import type { ChatCatalog } from "@/lib/api";
 import type { ReasoningEffort } from "@/lib/chat-api";
 import { CHAT_MAX_MESSAGE_CHARS } from "@/lib/chat-state";
 import { useChatKeyboard } from "@/lib/use-chat-keyboard";
-import type { SpeechPhase } from "@/lib/speech";
 
 import { ModelPicker } from "./model-picker";
-
-export interface ComposerSpeechControls {
-  enabled: boolean;
-  phase: SpeechPhase;
-  error: string | null;
-  readiness: 'disabled' | 'ready' | 'unavailable' | 'recovering' | 'authentication_error' | 'configuration_error' | 'error';
-  elapsedMs: number;
-  maxSeconds: number;
-  onStart: () => void;
-  onStop: () => void;
-  onCancel: () => void;
-}
 
 interface ChatComposerProps {
   value: string;
@@ -52,46 +36,7 @@ interface ChatComposerProps {
   generationPhase?: 'preparing' | 'thinking' | 'generating' | null;
   openMenu?: 'context' | 'model' | 'effort' | null;
   onOpenMenuChange?: (menu: 'context' | 'model' | 'effort' | null) => void;
-  speech?: ComposerSpeechControls;
   caretRequest?: number;
-}
-
-const SPEECH_ACTIVE: SpeechPhase[] = [
-  'requesting',
-  'recording',
-  'uploading',
-  'queued',
-  'processing',
-];
-
-function formatClock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-
-function speechStatus(phase: SpeechPhase, elapsedMs: number, maxSeconds: number): string | null {
-  if (phase === 'requesting') return 'Waiting for microphone permission…';
-  if (phase === 'recording') {
-    return `Recording ${formatClock(elapsedMs)} of ${formatClock(maxSeconds * 1000)}`;
-  }
-  if (phase === 'uploading') return 'Sending recording…';
-  if (phase === 'queued') return 'Waiting for the transcriber…';
-  if (phase === 'processing') return 'Transcribing…';
-  if (phase === 'done') return 'Transcript added. Review it, then send when ready.';
-  return null;
-}
-
-// The visible recording timer changes four times a second. Keep it out of the
-// live region so a screen reader is not interrupted on every tick; announce
-// only the phase change itself.
-function speechAnnouncement(phase: SpeechPhase): string {
-  if (phase === 'requesting') return 'Waiting for microphone permission.';
-  if (phase === 'recording') return 'Recording. Use Stop recording and transcribe when finished.';
-  if (phase === 'uploading') return 'Sending recording.';
-  if (phase === 'queued') return 'Waiting for the transcriber.';
-  if (phase === 'processing') return 'Transcribing.';
-  if (phase === 'done') return 'Transcript added. Review it, then send when ready.';
-  return '';
 }
 
 const EFFORT_ITEMS: {
@@ -171,7 +116,6 @@ export function ChatComposer({
   generationPhase,
   openMenu,
   onOpenMenuChange,
-  speech,
   caretRequest = 0,
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -202,26 +146,6 @@ export function ChatComposer({
     el.setSelectionRange(end, end);
   }, [caretRequest]);
 
-  const speechActive = speech ? SPEECH_ACTIVE.includes(speech.phase) : false;
-  const speechRecording = speech?.phase === 'recording';
-  const speechStatusText = speech
-    ? speechStatus(speech.phase, speech.elapsedMs, speech.maxSeconds)
-    : null;
-  const voiceNotice = speech?.error
-    ? { text: speech.error, alert: true }
-    : speech?.enabled && speech.readiness !== 'ready'
-      ? {
-          alert: false,
-          text: speech.readiness === 'recovering'
-            ? 'Voice input is recovering. Try again shortly.'
-            : speech.readiness === 'disabled'
-              ? 'Voice input is turned off by an administrator.'
-              : speech.readiness === 'authentication_error'
-                ? 'Voice input could not authenticate.'
-                : 'Voice input is temporarily unavailable. Retrying automatically.',
-        }
-      : null;
-
   const phase: BeamPhase = sending
     ? generationPhase === "generating"
       ? "speaking"
@@ -236,21 +160,7 @@ export function ChatComposer({
   return (
     <div className="shrink-0 px-4 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:px-6 md:pt-2 md:pb-3">
       <div className="mx-auto w-full max-w-3xl">
-        {voiceNotice ? (
-          <>
-            <div
-              role={voiceNotice.alert ? 'alert' : 'status'}
-              className={cn(
-                'mb-1.5 flex max-w-full items-center gap-2 self-start rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-[11px] text-muted-foreground',
-                keyboardOpen && 'max-md:hidden',
-              )}
-            >
-              <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-              <span className="truncate">{voiceNotice.text}</span>
-            </div>
-            {keyboardOpen ? <span className="sr-only" role="status">{voiceNotice.text}</span> : null}
-          </>
-        ) : helperText ? (
+        {helperText ? (
           <p className="chat-ink mb-2 px-2 text-xs">{helperText}</p>
         ) : null}
 
@@ -283,27 +193,9 @@ export function ChatComposer({
               }}
               rows={1}
               placeholder="Type a message..."
-              className="max-h-[min(220px,32dvh)] min-h-[52px] w-full resize-none bg-transparent px-0 py-1 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/70"
+              className="max-h-[min(220px,32dvh)] min-h-[52px] w-full resize-none bg-transparent px-0 py-1 text-[15px] leading-6 text-foreground outline-none placeholder:text-muted-foreground"
               aria-label="Chat message"
             />
-
-            {speechStatusText ? (
-              <div
-                role="status"
-                aria-live="polite"
-                className="mt-1 flex min-w-0 items-center gap-2 px-0.5 text-[11px] text-muted-foreground"
-              >
-                <span className="sr-only">{speechAnnouncement(speech?.phase ?? 'idle')}</span>
-                <span
-                  aria-hidden
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    speechRecording ? "bg-brand motion-safe:animate-pulse" : "bg-muted-foreground/60",
-                  )}
-                />
-                <span aria-hidden className="truncate">{speechStatusText}</span>
-              </div>
-            ) : null}
 
             <div className="mt-1 flex items-center justify-between gap-2 pt-1">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -367,69 +259,6 @@ export function ChatComposer({
               </div>
 
               <div className="flex items-center gap-2">
-                {speech?.enabled ? (
-                  <>
-                    {speechRecording ? (
-                      <button
-                        type="button"
-                        onClick={speech.onStop}
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-9 md:w-9 bg-brand text-brand-foreground transition hover:bg-brand/90"
-                        aria-label="Stop recording and transcribe"
-                        title="Stop recording and transcribe"
-                      >
-                        <MicIcon size={16} />
-                      </button>
-                    ) : speechActive ? (
-                      <button
-                        type="button"
-                        disabled
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-9 md:w-9 border border-border/70 text-muted-foreground"
-                        aria-label={
-                          speech.phase === 'requesting'
-                            ? 'Waiting for microphone permission'
-                            : 'Transcribing voice input'
-                        }
-                        title={
-                          speech.phase === 'requesting'
-                            ? 'Waiting for microphone permission'
-                            : 'Transcribing voice input'
-                        }
-                      >
-                        <LoaderCircleIcon size={16} className="animate-spin" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={speech.onStart}
-                        disabled={disabled || sending || speech.readiness !== 'ready'}
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-9 md:w-9 border border-border/70 text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                        aria-label="Start voice input"
-                        title={
-                          speech.readiness === 'ready'
-                            ? 'Start voice input'
-                            : speech.readiness === 'disabled'
-                              ? 'Voice input is turned off by an administrator.'
-                              : speech.readiness === 'authentication_error'
-                                ? 'Voice input could not authenticate.'
-                                : 'Voice input is temporarily unavailable. Retrying automatically.'
-                        }
-                      >
-                        <MicIcon size={16} />
-                      </button>
-                    )}
-                    {speechActive ? (
-                      <button
-                        type="button"
-                        onClick={speech.onCancel}
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-9 md:w-9 text-muted-foreground transition hover:bg-muted hover:text-foreground"
-                        aria-label="Cancel voice input"
-                        title="Cancel voice input"
-                      >
-                        <XIcon size={15} />
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
                 {showCount ? (
                   <span className={`hidden text-[11px] tabular-nums md:inline ${nearLimit ? "text-warning" : "chat-ink"}`} title="Message length / safety ceiling">
                     {value.length.toLocaleString()}

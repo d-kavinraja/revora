@@ -73,7 +73,7 @@ export default function ProfilePage() {
                 <HomeIcon size={16} aria-hidden="true" />
               </Link>
             </li>
-            <li aria-hidden="true" className="text-muted-foreground/50">
+            <li aria-hidden="true" className="text-muted-foreground">
               <ChevronRightIcon size={14} />
             </li>
             <li aria-current="page" className="font-semibold text-foreground">

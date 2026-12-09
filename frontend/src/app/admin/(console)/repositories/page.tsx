@@ -11,6 +11,10 @@ import { DataTable, type DataTableColumn } from '@/components/shared/data-table'
 import { Pagination } from '@/components/shared/pagination';
 import { EmptyState } from '@/components/shared/empty-state';
 import { Pill, toneForStatus } from '@/components/shared/pill';
+import {
+  repositoryVisibility,
+  visibilityLabel,
+} from '@/lib/repository-visibility';
 import { TextFilter } from '@/components/shared/text-filter';
 import { ProviderBadge } from '@/components/ui/provider-brand';
 import { formatDateTime } from '@/components/shared/time-ago';
@@ -21,6 +25,15 @@ import { QueryError } from '@/components/admin/states';
 const PAGE_SIZE = 25;
 
 type MappingFilter = '' | 'ok' | 'stale' | 'missing';
+type SourceFilter = '' | 'github' | 'local_fs';
+
+function formatBytes(value: number | null): string | null {
+  if (value === null) return null;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 function humanize(value: string): string {
   return value
@@ -63,15 +76,30 @@ function RepoIdentity({ repo }: { repo: AdminRepositoryItem }) {
       <p className="max-w-[260px] truncate font-medium text-foreground" title={repo.full_name}>
         {repo.full_name}
       </p>
-      <p className="text-xs text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        <Pill tone={repo.source_kind === 'local_fs' ? 'info' : 'muted'}>
+          {repo.source_kind === 'local_fs' ? 'Local' : 'GitHub'}
+        </Pill>
         {[
-          repo.is_private ? 'Private' : 'Public',
+          visibilityLabel(repositoryVisibility(repo)),
           repo.is_archived ? 'Archived' : null,
           repo.removed_at ? 'Removed' : null,
         ]
           .filter(Boolean)
           .join(', ')}
       </p>
+      {repo.source_kind === 'local_fs' && (
+        <p className="mt-1 truncate text-xs text-muted-foreground" title={repo.local_root_label ?? undefined}>
+          {[
+            repo.local_root_label ? `Root: ${repo.local_root_label}` : 'Root not recorded',
+            repo.file_count !== null ? `${repo.file_count.toLocaleString()} files` : null,
+            formatBytes(repo.total_bytes),
+            repo.is_git ? 'git' : 'non-git',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      )}
     </div>
   );
 }
@@ -80,15 +108,17 @@ export default function AdminRepositoriesPage() {
   const [user, setUser] = useState('');
   const [provider, setProvider] = useState('');
   const [mapping, setMapping] = useState<MappingFilter>('');
+  const [source, setSource] = useState<SourceFilter>('');
   const [offset, setOffset] = useState(0);
 
   const { data, isPending, isError, refetch } = useQuery({
-    queryKey: ['admin', 'repositories', { user, provider, mapping, offset }],
+    queryKey: ['admin', 'repositories', { user, provider, mapping, source, offset }],
     queryFn: () =>
       adminApi.repositories({
         user: user || undefined,
         provider: provider || undefined,
         mapping: mapping || undefined,
+        source: source || undefined,
         limit: PAGE_SIZE,
         offset,
       }),
@@ -230,6 +260,19 @@ export default function AdminRepositoriesPage() {
           <option value="stale">Stale</option>
           <option value="missing">Missing</option>
         </SelectFilter>
+        <SelectFilter
+          value={source}
+          onChange={(event) => {
+            setSource(event.target.value as SourceFilter);
+            setOffset(0);
+          }}
+          aria-label="Filter by repository source"
+          className="w-full sm:w-40"
+        >
+          <option value="">All sources</option>
+          <option value="github">GitHub</option>
+          <option value="local_fs">Local filesystem</option>
+        </SelectFilter>
       </FilterBar>
 
       {isError && !isPending && (
@@ -249,18 +292,19 @@ export default function AdminRepositoriesPage() {
             icon={<FolderGit2 size={22} />}
             title="No repositories found"
             description={
-              user || provider || mapping
+              user || provider || mapping || source
                 ? 'No repositories match the current filters.'
                 : 'No repositories have been connected yet.'
             }
             action={
-              user || provider || mapping ? (
+              user || provider || mapping || source ? (
                 <AdminButton
                   size="sm"
                   onClick={() => {
                     setUser('');
                     setProvider('');
                     setMapping('');
+                    setSource('');
                     setOffset(0);
                   }}
                 >

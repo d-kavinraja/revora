@@ -14,7 +14,7 @@ export default function DashboardNotFound() {
         </p>
         <Link
           href="/dashboard"
-          className="inline-block mt-4 px-5 py-2.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-semibold transition-colors"
+          className="inline-block mt-4 px-5 py-2.5 bg-brand-solid hover:bg-brand-solid-hover text-brand-foreground rounded-lg text-sm font-semibold transition-colors"
         >
           Back to Dashboard
         </Link>

@@ -20,6 +20,10 @@ import {
 import { DataTable, type DataTableColumn } from '@/components/shared/data-table';
 import { Pagination } from '@/components/shared/pagination';
 import { Pill, toneForStatus } from '@/components/shared/pill';
+import {
+  repositoryVisibility,
+  visibilityLabel,
+} from '@/lib/repository-visibility';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SkeletonList, SkeletonText } from '@/components/shared/skeleton';
@@ -239,7 +243,7 @@ export default function AdminUserDetailPage({
           </p>
           <p className="text-xs text-muted-foreground">
             {[
-              repo.is_private ? 'Private' : 'Public',
+              visibilityLabel(repositoryVisibility(repo)),
               repo.is_archived ? 'Archived' : null,
               repo.removed_at ? 'Removed' : null,
             ]
@@ -658,7 +662,7 @@ export default function AdminUserDetailPage({
                 <p className="break-words font-medium text-foreground">{repo.full_name}</p>
                 <p className="text-xs text-muted-foreground">
                   {[
-                    repo.is_private ? 'Private' : 'Public',
+                    visibilityLabel(repositoryVisibility(repo)),
                     repo.is_archived ? 'Archived' : null,
                     repo.removed_at ? 'Removed' : null,
                   ]

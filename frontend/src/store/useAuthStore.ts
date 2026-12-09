@@ -80,7 +80,13 @@ interface AuthState {
    *  Lets guards route `unauthorized` to /login and `unreachable`
    *  (backend asleep/down) to the waking-up flow instead of signing out. */
   restoreReason: null | 'unauthorized' | 'unreachable' | 'disabled';
-  setAuth: (token: string, user: User) => void;
+  /**
+   * True while the session belongs to the zero-sign-in local workspace
+   * (`POST /auth/local-session`). Drives the filtered navigation and the
+   * GitHub-only route guard; it is never inferred from the account's email.
+   */
+  isLocalMode: boolean;
+  setAuth: (token: string, user: User, opts?: { isLocalMode?: boolean }) => void;
   markSessionChecked: () => void;
   markOnboardingComplete: () => void;
   logout: (opts?: { revoke?: boolean }) => Promise<void>;
@@ -98,8 +104,14 @@ export const useAuthStore = create<AuthState>()(
       isAuthenticated: false,
       sessionChecked: false,
       restoreReason: null,
-      setAuth: (token, user) =>
-        set({ token, user: normalizeUserProfile(user), isAuthenticated: true }),
+      isLocalMode: false,
+      setAuth: (token, user, opts) =>
+        set({
+          token,
+          user: normalizeUserProfile(user),
+          isAuthenticated: true,
+          isLocalMode: opts?.isLocalMode === true,
+        }),
       markSessionChecked: () => set({ sessionChecked: true }),
       markOnboardingComplete: () =>
         set((state) => ({
@@ -134,6 +146,7 @@ export const useAuthStore = create<AuthState>()(
             token: null,
             user: null,
             isAuthenticated: false,
+            isLocalMode: false,
             restoreReason: null,
           });
         })().finally(() => {
@@ -149,7 +162,7 @@ export const useAuthStore = create<AuthState>()(
       // Only the non-secret profile survives reloads; the live credential is
       // the backend-set HttpOnly cookie, restored via /auth/me below.
       // sessionChecked is intentionally NOT persisted — it is a per-load flag.
-      partialize: (state) => ({ user: state.user }),
+      partialize: (state) => ({ user: state.user, isLocalMode: state.isLocalMode }),
       // Force rehydration to the current shape: any token/isAuthenticated
       // values left in localStorage by OLDER builds are discarded, so a
       // stale JS-readable credential can never come back from the dead.
@@ -160,6 +173,10 @@ export const useAuthStore = create<AuthState>()(
         sessionChecked: false,
         restoreReason: null,
         user: (persisted as { user?: User | null } | null)?.user ?? null,
+        // Persisted so the first paint already renders the local-only
+        // navigation; /auth/me confirms (and can correct) it afterwards.
+        isLocalMode:
+          (persisted as { isLocalMode?: boolean } | null)?.isLocalMode === true,
       }),
     }
   )

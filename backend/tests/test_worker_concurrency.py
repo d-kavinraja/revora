@@ -166,7 +166,7 @@ def _make_tracked_process_job(block_on: dict[int, asyncio.Event] | None = None):
         if ev is not None:
             await ev.wait()
         else:
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(1.0)
         state["active"] -= 1
         return True
 

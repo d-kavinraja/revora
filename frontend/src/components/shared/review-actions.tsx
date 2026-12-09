@@ -6,7 +6,10 @@ import { usePlatformFeatures, featureState } from '@/lib/use-platform-features';
 import type { Review, ReviewStatus } from '@/lib/api';
 
 interface ReviewActionsProps {
-  review: Pick<Review, 'id' | 'status' | 'github_pr_state' | 'pr_has_active_review'>;
+  review: Pick<
+    Review,
+    'id' | 'status' | 'source' | 'github_pr_state' | 'pr_has_active_review'
+  >;
   onAction: (reviewId: string, action: string) => void;
   isActioning?: boolean;
   actioningAction?: string | null;
@@ -74,9 +77,21 @@ export function ReviewActions({ review, onAction, isActioning = false, actioning
   const actions = getApplicableActions(review.status).filter(
     (action) => initiationEnabled || action.action === 'cancel'
   );
-  const prBlocked = review.github_pr_state !== 'open' && review.github_pr_state !== 'unknown';
+  // A Local Review has no pull request, so pull-request state can never
+  // block it: only an already-active review for the same repository can.
+  const isLocal = review.source === 'local';
+  const prBlocked =
+    !isLocal &&
+    review.github_pr_state !== 'open' &&
+    review.github_pr_state !== 'unknown';
   const prBlockedByActive = review.pr_has_active_review === true;
-  const tooltip = prBlocked ? prBlockedTooltip(review.github_pr_state) : prBlockedByActive ? activeReviewTooltip : null;
+  const tooltip = prBlocked
+    ? prBlockedTooltip(review.github_pr_state)
+    : prBlockedByActive
+      ? isLocal
+        ? 'A local review is already running for this repository.'
+        : activeReviewTooltip
+      : null;
 
   if (actions.length === 0) return null;
 

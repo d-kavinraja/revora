@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.endpoints.reviews import _ensure_review_ownership
+from app.api.v1.endpoints.reviews import _ensure_review_access
 from app.core.deps import get_current_user
 from app.core.deps_flags import require_feature
 from app.db.session import get_db
@@ -72,7 +72,7 @@ async def rerun_review(
     review = review_result.scalars().first()
     if not review:
         raise HTTPException(status_code=404, detail="Review not found")
-    await _ensure_review_ownership(db, review, current_user.id)
+    await _ensure_review_access(db, review.id, current_user.id)
 
     ip, ua = _get_client_info(request)
 
@@ -102,7 +102,7 @@ async def retry_review(
     review = review_result.scalars().first()
     if not review:
         raise HTTPException(status_code=404, detail="Review not found")
-    await _ensure_review_ownership(db, review, current_user.id)
+    await _ensure_review_access(db, review.id, current_user.id)
 
     ip, ua = _get_client_info(request)
 
@@ -132,7 +132,7 @@ async def restart_review(
     review = review_result.scalars().first()
     if not review:
         raise HTTPException(status_code=404, detail="Review not found")
-    await _ensure_review_ownership(db, review, current_user.id)
+    await _ensure_review_access(db, review.id, current_user.id)
 
     ip, ua = _get_client_info(request)
 
@@ -160,10 +160,14 @@ async def get_review_history(
     review = review_result.scalars().first()
     if not review:
         raise HTTPException(status_code=404, detail="Review not found")
-    await _ensure_review_ownership(db, review, current_user.id)
+    await _ensure_review_access(db, review.id, current_user.id)
 
     history = await review_lifecycle_service.get_review_history(
-        db, review.pr_id, review.id
+        db,
+        review.pr_id,
+        review.id,
+        source=review.source,
+        repository_id=review.repository_id,
     )
 
     return {
@@ -189,7 +193,7 @@ async def get_review_timeline(
     review = review_result.scalars().first()
     if not review:
         raise HTTPException(status_code=404, detail="Review not found")
-    await _ensure_review_ownership(db, review, current_user.id)
+    await _ensure_review_access(db, review.id, current_user.id)
 
     timeline = await review_lifecycle_service.get_review_timeline(db, rid)
 

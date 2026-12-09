@@ -40,6 +40,10 @@ class ReviewExecution(Base):
     )
     execution_number: Mapped[int] = mapped_column(Integer, nullable=False)
     trigger: Mapped[str] = mapped_column(String(20), nullable=False, default="webhook")
+    #: Explicit execution source: "github" or "local".
+    source: Mapped[str] = mapped_column(
+        String(16), default="github", server_default="github", nullable=False
+    )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.github.visibility import repository_privacy_payload
 from app.models.audit import AuditLog
 from app.models.github import Installation, PullRequest, Repository
 from app.models.review import Review
@@ -337,6 +338,34 @@ class ReviewLifecycleService:
         if not review:
             raise ValueError("Review not found.")
 
+        # Local review: no pull request, no installation and no GitHub state to
+        # validate. rerun/retry/restart all mean "collect the current local
+        # changes again and run the same review row", which the local review
+        # service owns. This branch must run before any PR lookup.
+        if review.source == "local":
+            if action == "cancel":
+                raise ValueError("Cancel is handled by the review cancel endpoint.")
+            from app.models.user import User
+            from app.services.local_review_service import (
+                LocalReviewError,
+                local_review_service,
+            )
+
+            user = await db.get(User, user_id)
+            if user is None:
+                raise ValueError("Review not found.")
+            try:
+                result = await local_review_service.rerun(
+                    db, user, review, ip_address, user_agent
+                )
+            except LocalReviewError as exc:
+                raise ValueError(exc.message) from exc
+            return {
+                "status": "success",
+                "message": f"Review {action} initiated.",
+                "new_review_id": result["review_id"],
+            }
+
         # Pre-check PR state via GitHub BEFORE taking the DB row lock, so the
         # external HTTP call never holds a PostgreSQL transaction/lock open.
         if action != "cancel":
@@ -430,7 +459,7 @@ class ReviewLifecycleService:
                 "owner": {"login": repo.full_name.split("/")[0]},
                 "name": repo.name,
                 "full_name": repo.full_name,
-                "private": repo.is_private,
+                **(repository_privacy_payload(repo.visibility)),
                 "id": repo.github_id,
             },
             "pull_request": {
@@ -519,8 +548,11 @@ class ReviewLifecycleService:
     async def get_review_history(
         self,
         db: AsyncSession,
-        pr_id: UUID,
+        pr_id: UUID | None,
         current_review_id: UUID,
+        *,
+        source: str | None = None,
+        repository_id: UUID | None = None,
     ) -> dict[str, Any]:
         """Return all review lifecycles for the PR plus the current review's executions.
 
@@ -528,25 +560,46 @@ class ReviewLifecycleService:
         reuse the same row and append a ReviewExecution. Older rows can still
         exist from before the reuse fix — all of them remain visible here as
         history. Execution history lives in review_executions.
+
+        Local reviews have no PR (``pr_id is None``); they must never be
+        scoped by ``pr_id IS NULL``, which would leak every user's local
+        reviews. A local review's lifecycle history is exactly its own row
+        (reruns append executions to that same row).
         """
         from sqlalchemy.orm import joinedload
 
         from app.models.execution import ReviewExecution
         from app.services.review_selection import selection_api_fields
 
-        reviews_result = await db.execute(
-            select(Review)
-            .options(joinedload(Review.pull_request))
-            .where(Review.pr_id == pr_id)
-            .order_by(Review.created_at.desc())
-        )
-        reviews = reviews_result.scalars().all()
+        if source == "local" or pr_id is None:
+            reviews_stmt = (
+                select(Review)
+                .options(joinedload(Review.pull_request))
+                .where(Review.id == current_review_id)
+            )
+            if repository_id is not None:
+                reviews_stmt = reviews_stmt.where(
+                    Review.repository_id == repository_id
+                )
+            reviews_result = await db.execute(reviews_stmt)
+        else:
+            reviews_result = await db.execute(
+                select(Review)
+                .options(joinedload(Review.pull_request))
+                .where(Review.pr_id == pr_id)
+                .order_by(Review.created_at.desc())
+            )
+        reviews = reviews_result.scalars().unique().all()
 
         lifecycles = []
         for r in reviews:
             lifecycles.append(
                 {
                     "id": str(r.id),
+                    "source": r.source or "github",
+                    "repository_id": (
+                        str(r.repository_id) if r.repository_id else None
+                    ),
                     "status": r.status,
                     "started_at": r.started_at.isoformat() if r.started_at else None,
                     "completed_at": (

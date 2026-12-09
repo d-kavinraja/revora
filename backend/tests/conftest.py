@@ -10,7 +10,6 @@ from app.core.auth import create_access_token, get_password_hash
 from app.core.deps import (
     get_current_user,
     get_current_user_for_stream,
-    get_current_user_readonly,
 )
 from app.core.deps_admin import ADMIN_SESSION_COOKIE
 from app.db.base import Base
@@ -91,6 +90,18 @@ def _disable_operation_worker(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_local_workspace(tmp_path_factory, monkeypatch):
+    # The local-first store writes real files under ~/.revora/local-workspace by
+    # default. Tests must never touch the developer's own workspace, so every
+    # test gets a throwaway directory.
+    from app.core import config as _cfg
+
+    workspace = tmp_path_factory.mktemp("local-workspace")
+    monkeypatch.setattr(_cfg.settings, "REVORA_LOCAL_DATA_DIR", str(workspace), raising=False)
+    yield workspace
+
+
+@pytest.fixture(autouse=True)
 def _isolated_github_app_id(monkeypatch):
     # Keep the suite hermetic from the developer's .env: an unset GITHUB_APP_ID
     # lets app-id checks pass for test seeds (fail-open on unconfigured
@@ -130,9 +141,6 @@ def client(test_db, mock_user) -> TestClient:
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = override_get_current_user
-    # Speech uses a strictly read-only auth dependency; tests that use the
-    # authenticated client should not have to reproduce token plumbing.
-    app.dependency_overrides[get_current_user_readonly] = override_get_current_user
     # The SSE endpoints authenticate via a short-lived helper dependency
     # (get_current_user_for_stream) so the DB session is not pinned for the
     # lifetime of the stream. Override it the same way in tests.

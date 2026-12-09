@@ -66,7 +66,7 @@ export function CalendarPicker({
         className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
           value
             ? 'bg-brand/10 border-brand/30 text-brand'
-            : 'bg-surface-1 border-border text-muted-foreground hover:text-foreground hover:bg-white/[0.04]'
+            : 'bg-surface-1 border-border text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07]'
         }`}
       >
         <CalendarIcon size={12} />
@@ -77,9 +77,9 @@ export function CalendarPicker({
         <div className="absolute top-full mt-2 left-0 z-50 w-64 bg-surface-1 border border-border rounded-xl shadow-2xl p-3 animate-in fade-in-0 slide-in-from-top-2 duration-150">
           {/* Month nav */}
           <div className="flex items-center justify-between mb-3">
-            <button onClick={prevMonth} className="p-1 rounded hover:bg-white/[0.06] text-muted-foreground hover:text-foreground transition-colors text-sm">‹</button>
+            <button onClick={prevMonth} className="p-1 rounded hover:bg-foreground/[0.09] text-muted-foreground hover:text-foreground transition-colors text-sm">‹</button>
             <span className="text-sm font-semibold text-foreground">{monthName} {viewYear}</span>
-            <button onClick={nextMonth} className="p-1 rounded hover:bg-white/[0.06] text-muted-foreground hover:text-foreground transition-colors text-sm">›</button>
+            <button onClick={nextMonth} className="p-1 rounded hover:bg-foreground/[0.09] text-muted-foreground hover:text-foreground transition-colors text-sm">›</button>
           </div>
 
           {/* Weekday headers */}
@@ -117,7 +117,7 @@ export function CalendarPicker({
                       ? 'bg-brand text-brand-foreground shadow-sm'
                       : isToday
                       ? 'border border-brand/40 text-brand hover:bg-brand/10'
-                      : 'text-foreground hover:bg-white/[0.06]'
+                      : 'text-foreground hover:bg-foreground/[0.09]'
                   }`}
                 >
                   {day}
@@ -248,7 +248,7 @@ export function DateRangeFilter({
 
         {fromDate && (
           <>
-            <span className="text-muted-foreground/50 text-sm">→</span>
+            <span className="text-muted-foreground text-sm">→</span>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs text-muted-foreground font-medium">To</span>
               <CalendarPicker value={toDate} onChange={onToDate} label="End date" minDate={fromDate} />

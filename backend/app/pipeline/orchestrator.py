@@ -19,7 +19,6 @@ import httpx
 from sqlalchemy import select, update
 
 from app.ai.git_utils import GitService
-from app.services.platform_settings import platform_settings_service
 from app.db.session import AsyncSessionLocal
 from app.github.client import github_client
 from app.github_review.generator import github_review_generator
@@ -38,6 +37,11 @@ from app.retrieval.models import RetrievalConfig
 from app.security.content_guard import neutralize_untrusted, sanitize_input
 from app.security.error_sanitizer import sanitize_error_message
 from app.services.analytics_shared import SURFACE_REVIEW
+from app.services.platform_settings import platform_settings_service
+from app.services.review_policy_service import (
+    build_policy_rules,
+    get_policy,
+)
 from app.services.review_selection import KLLM_READINESS_KEY
 from app.services.usage_recorder import (
     EVIDENCE_ESTIMATED,
@@ -81,10 +85,10 @@ class ReviewPipeline:
     async def execute(
         self,
         review_id: uuid.UUID,
-        installation_id: int,
+        installation_id: int | None,
         owner: str,
         repo_name: str,
-        pr_number: int,
+        pr_number: int | None,
         pr_title: str,
         pr_description: str,
         head_sha: str,
@@ -98,6 +102,12 @@ class ReviewPipeline:
         config_source: str = CONFIG_SOURCE_ROUTING,
         fallback_routes: list | None = None,
         cancel_check=None,
+        *,
+        workspace_path: str | None = None,
+        changed_files: list[str] | None = None,
+        review_source: str = "github",
+        repository_id: uuid.UUID | None = None,
+        repository_full_name: str | None = None,
     ) -> dict:
         """Execute the full review pipeline.
 
@@ -121,6 +131,20 @@ class ReviewPipeline:
                 repository mapping is never changed.
             cancel_check: Optional async callable returning True when the review
                 has been cancelled; checked before each LLM attempt.
+            workspace_path: Local workspace to review instead of cloning a
+                GitHub repository. Local Review passes the resolved checkout;
+                indexing, retrieval, file inspection and verification all read
+                from it.
+            changed_files: Authoritative changed-file list from the change
+                collector. When provided it replaces diff-header scraping, so
+                renames and synthetic untracked-file blocks are attributed to
+                the correct path.
+            review_source: "github" (default) or "local". GitHub-only stages
+                (check run, PR diff, PR publication) run only for "github".
+            repository_id: Repository row for local reviews, used to resolve
+                knowledge/policy without a GitHub full name.
+            repository_full_name: Optional explicit full name for knowledge
+                lookup (GitHub path keeps deriving it from owner/repo_name).
 
         Returns:
             Dict with status and metrics.
@@ -129,6 +153,7 @@ class ReviewPipeline:
         emitter = SSEEmitter(str(review_id))
         metrics = {}
         repo_path = None
+        cloned_repo = False
         check_run_id = None
 
         # Helper to record timeline events
@@ -198,42 +223,68 @@ class ReviewPipeline:
             # Only reached if validation passed
             await emitter.emit("preparing_review", "running", EventType.STAGE_START)
             await emitter.emit_log(
-                "preparing_review", f"Starting review for PR #{pr_number}"
+                "preparing_review",
+                (
+                    f"Starting local review of {head_sha[:8]}"
+                    if review_source != "github"
+                    else f"Starting review for PR #{pr_number}"
+                ),
             )
 
-            try:
-                from app.github.client import GitHubClient
+            if review_source == "github" and installation_id is not None:
+                try:
+                    from app.github.client import GitHubClient
 
-                check_run = await GitHubClient().create_check_run(
-                    installation_id=installation_id,
-                    owner=owner,
-                    repo=repo_name,
-                    name="Revora AI Review",
-                    head_sha=head_sha,
-                    status="in_progress",
+                    check_run = await GitHubClient().create_check_run(
+                        installation_id=installation_id,
+                        owner=owner,
+                        repo=repo_name,
+                        name="Revora AI Review",
+                        head_sha=head_sha,
+                        status="in_progress",
+                    )
+                    check_run_id = check_run.get("id")
+                    # Persist the check_run_id to DB immediately so the cancel endpoint can retrieve it
+                    if check_run_id:
+                        async with AsyncSessionLocal() as db:
+                            from sqlalchemy import update as sa_update
+
+                            await db.execute(
+                                sa_update(Review)
+                                .where(Review.id == review_id)
+                                .values(github_check_run_id=check_run_id)
+                            )
+                            await db.commit()
+                            logger.info(
+                                f"Saved check_run_id={check_run_id} to review {review_id}"
+                            )
+                except Exception as e:
+                    logger.warning(f"Failed to create GitHub check run: {e}")
+            else:
+                # Local reviews never call GitHub. The stage completes so the
+                # progress view stays truthful instead of showing a stuck step.
+                await emitter.emit(
+                    "preparing_review",
+                    "completed",
+                    EventType.STAGE_COMPLETE,
+                    metrics={"source": review_source},
                 )
-                check_run_id = check_run.get("id")
-                # Persist the check_run_id to DB immediately so the cancel endpoint can retrieve it
-                if check_run_id:
-                    async with AsyncSessionLocal() as db:
-                        from sqlalchemy import update as sa_update
 
-                        await db.execute(
-                            sa_update(Review)
-                            .where(Review.id == review_id)
-                            .values(github_check_run_id=check_run_id)
-                        )
-                        await db.commit()
-                        logger.info(
-                            f"Saved check_run_id={check_run_id} to review {review_id}"
-                        )
-            except Exception as e:
-                logger.warning(f"Failed to create GitHub check run: {e}")
-
-            # Stage 2: Clone repository
-            repo_path = await self._stage_clone(
-                emitter, clone_url, token, head_sha, pr_number=pr_number
-            )
+            # Stage 2: Clone repository (GitHub) or adopt the local workspace.
+            # The local workspace is never cloned and never deleted.
+            if workspace_path:
+                repo_path = workspace_path
+                await emitter.emit(
+                    "cloning_repository",
+                    "completed",
+                    EventType.STAGE_COMPLETE,
+                    metrics={"source": "local_workspace"},
+                )
+            else:
+                repo_path = await self._stage_clone(
+                    emitter, clone_url, token, head_sha, pr_number=pr_number
+                )
+                cloned_repo = bool(repo_path)
 
             # Stage 3: Intelligence analysis (if cloned)
             intelligence_data = await self._stage_intelligence(emitter, repo_path)
@@ -249,12 +300,22 @@ class ReviewPipeline:
 
             # Stage 5: Knowledge retrieval
             conventions, rules, repo_id = await self._stage_knowledge(
-                emitter, owner, repo_name
+                emitter,
+                owner,
+                repo_name,
+                repository_id=repository_id,
+                repo_path=repo_path,
+                repository_full_name=repository_full_name,
             )
 
-            # Stage 6: Context retrieval
+            # Stage 6: Context retrieval (reads the same workspace as indexing)
             retrieval_result = await self._stage_retrieval(
-                emitter, index, diff_content, repo_id=repo_id
+                emitter,
+                index,
+                diff_content,
+                repo_id=repo_id,
+                repo_path=repo_path,
+                changed_files=changed_files,
             )
 
             # Stage 7: Build prompt
@@ -266,6 +327,10 @@ class ReviewPipeline:
                 diff_content,
                 retrieval_result,
                 provider,
+                repo_path=repo_path,
+                diff_label=(
+                    "local_diff" if review_source != "github" else "pull_request_diff"
+                ),
             )
 
             # Model quality check — warn when a model is too weak for code review
@@ -316,6 +381,7 @@ class ReviewPipeline:
                 repo_path or ".",
                 diff_content,
                 str(review_id),
+                changed_files=changed_files,
             )
 
             # Stage 10: Generate and publish review.
@@ -334,6 +400,7 @@ class ReviewPipeline:
                 start,
                 review_id=review_id,
                 cancel_check=cancel_check,
+                publish=review_source == "github" and installation_id is not None,
             )
 
             # Save to DB
@@ -423,8 +490,9 @@ class ReviewPipeline:
             return {"status": "failed", "error": safe_error}
 
         finally:
-            # Ensure repo cleanup
-            if repo_path:
+            # Only a pipeline-owned clone is cleaned up. A local workspace
+            # belongs to the developer and must never be deleted.
+            if repo_path and cloned_repo:
                 try:
                     await GitService.cleanup_repository(repo_path)
                 except Exception as e:
@@ -556,7 +624,16 @@ class ReviewPipeline:
             )
             return None
 
-    async def _stage_knowledge(self, emitter, owner, repo_name):
+    async def _stage_knowledge(
+        self,
+        emitter,
+        owner,
+        repo_name,
+        *,
+        repository_id=None,
+        repo_path=None,
+        repository_full_name=None,
+    ):
         """Stage: Knowledge retrieval."""
         await emitter.emit(
             "retrieving_repository_knowledge", "running", EventType.STAGE_START
@@ -564,20 +641,34 @@ class ReviewPipeline:
 
         conventions = ""
         rules = []
+        repo = None
+        # Knowledge and review policy are read from the workspace being
+        # reviewed, which is the clone for GitHub PRs and the developer's
+        # checkout for Local Reviews.
+        knowledge_path = repo_path or "."
+        full_name = repository_full_name or f"{owner}/{repo_name}"
 
         try:
             async with AsyncSessionLocal() as db:
-                repo_result = await db.execute(
-                    select(Repository).where(
-                        Repository.full_name == f"{owner}/{repo_name}"
+                if repository_id is not None:
+                    repo = await db.get(Repository, repository_id)
+                else:
+                    repo_result = await db.execute(
+                        select(Repository).where(Repository.full_name == full_name)
                     )
-                )
-                repo = repo_result.scalars().first()
+                    repo = repo_result.scalars().first()
                 if repo:
                     conventions = await knowledge_store.load_or_generate_conventions(
-                        repo.id, "."
+                        repo.id, knowledge_path
                     )
                     rules = await knowledge_store.load_rules(repo.id)
+                    try:
+                        policy = await get_policy(db, repo.id)
+                        rules = list(rules or []) + build_policy_rules(policy)
+                    except Exception as policy_exc:
+                        logger.warning(
+                            f"Review policy could not be applied for repo {repo.id}: {policy_exc}"
+                        )
 
             await emitter.emit("retrieving_repository_knowledge", "completed")
             await emitter.emit("loading_repository_rules", "completed")
@@ -593,7 +684,15 @@ class ReviewPipeline:
         return conventions, rules, repo.id if repo else None
 
     async def _stage_retrieval(
-        self, emitter, index, diff_content, repo_id=None, budget=16000
+        self,
+        emitter,
+        index,
+        diff_content,
+        repo_id=None,
+        budget=16000,
+        *,
+        repo_path=None,
+        changed_files=None,
     ):
         """Stage: Context retrieval."""
         await emitter.emit("finding_related_files", "running", EventType.STAGE_START)
@@ -607,15 +706,19 @@ class ReviewPipeline:
         try:
             import re
 
-            changed_files = list(
-                set(re.findall(r"diff --git a/(.*?) b/", diff_content))
-            )
+            if not changed_files:
+                changed_files = list(
+                    set(re.findall(r"diff --git a/(.*?) b/", diff_content))
+                )
 
             config = RetrievalConfig(budget=budget)
             retrieval_engine.configure(config)
 
+            # Read from the workspace actually under review. The GitHub path
+            # used to pass "." (the process CWD); the clone path is now
+            # explicit, and Local Review reads the developer's checkout.
             retrieval_result = await retrieval_engine.retrieve(
-                changed_files, ".", index, diff_content
+                list(changed_files), repo_path or ".", index, diff_content
             )
 
             await emitter.emit(
@@ -648,6 +751,9 @@ class ReviewPipeline:
         diff_content,
         retrieval_result,
         provider="gemini",
+        *,
+        repo_path=None,
+        diff_label="pull_request_diff",
     ):
         """Stage: Prompt building."""
         await emitter.emit("building_prompt", "running", EventType.STAGE_START)
@@ -663,16 +769,21 @@ class ReviewPipeline:
                     "warning",
                     message=(
                         "Prompt-injection instructions were removed from the "
-                        "pull request diff before review."
+                        "change diff before review."
                     ),
                 )
+            safe_label = (
+                "untrusted_local_diff"
+                if diff_label == "local_diff"
+                else "untrusted_pull_request_diff"
+            )
             prompt = await prompt_builder.compile(
                 review_type=ReviewType.PR_REVIEW,
-                repo_path=".",
+                repo_path=repo_path or ".",
                 diff_content=(
-                    "<untrusted_pull_request_diff>\n"
+                    f"<{safe_label}>\n"
                     f"{safe_diff}\n"
-                    "</untrusted_pull_request_diff>"
+                    f"</{safe_label}>"
                 ),
                 retrieval_result=retrieval_result,
                 intelligence_data=intelligence_data or {},
@@ -740,7 +851,14 @@ class ReviewPipeline:
             raise  # This is critical - cannot proceed without LLM response
 
     async def _stage_verification(
-        self, emitter, ai_response, repo_path, diff_content, review_id=None
+        self,
+        emitter,
+        ai_response,
+        repo_path,
+        diff_content,
+        review_id=None,
+        *,
+        changed_files=None,
     ):
         """Stage: Verification."""
         await emitter.emit(
@@ -769,13 +887,14 @@ class ReviewPipeline:
                     f"Could not resolve execution id for verification of {review_id}: {exc}"
                 )
 
-            changed_files = list(
-                set(re.findall(r"diff --git a/(.*?) b/", diff_content))
-            )
+            if not changed_files:
+                changed_files = list(
+                    set(re.findall(r"diff --git a/(.*?) b/", diff_content))
+                )
             verified = await verification_engine.verify(
                 ai_response,
                 repo_path,
-                changed_files,
+                list(changed_files),
                 context={"review_id": review_id, "execution_id": execution_id},
             )
             await emitter.emit("removing_hallucinations", "completed")
@@ -886,6 +1005,7 @@ class ReviewPipeline:
         start,
         review_id=None,
         cancel_check=None,
+        publish=True,
     ):
         """Stage: Generate and publish review.
 
@@ -923,6 +1043,20 @@ class ReviewPipeline:
             return None
 
         body = review_summary.body
+
+        if not publish:
+            # Local Review: the summary is still generated and persisted on the
+            # execution, but nothing is published to GitHub.
+            await emitter.emit(
+                "publishing_review",
+                "completed",
+                EventType.STAGE_COMPLETE,
+                message=(
+                    "Local review — findings are available in Revora only. "
+                    "Nothing was published to GitHub."
+                ),
+            )
+            return body
 
         github_comments = [
             {"path": c.path, "body": c.body, "line": c.line}

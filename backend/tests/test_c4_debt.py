@@ -148,6 +148,19 @@ async def test_b32_oauth_smoke(test_db, anon_client, monkeypatch):
     from app.models.user import User as UserModel
     import uuid
 
+    # The successful exchange schedules `_login_reconciliation`, which opens its
+    # own `AsyncSessionLocal` against the REAL configured database instead of the
+    # overridden test session (same neutralisation used by
+    # test_oauth_callback_recovery). This test covers the OAuth exchange only.
+    async def _noop_reconciliation(user_id):  # pragma: no cover - background task
+        return None
+
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.auth._login_reconciliation",
+        _noop_reconciliation,
+        raising=True,
+    )
+
     # Pre-seed so the flow resolves an existing user (no registration commit).
     seeded = UserModel(
         id=uuid.uuid4(),

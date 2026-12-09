@@ -481,7 +481,11 @@ class TestSelectionSnapshots:
         assert detail["current_execution"]["selected_model"] == (
             "cohere/north-mini-code:free"
         )
-        assert "source" not in detail  # never leak raw snapshot
+        # The top-level "source" is the review's origin (github|local), not the
+        # execution's configuration snapshot. Guard the snapshot sentinel keys
+        # instead of the now-legitimate "source" field.
+        assert detail["source"] == "github"
+        assert "snapshot_version" not in detail  # never leak raw snapshot
 
 
     async def test_retry_and_restart_snapshot_selection(self, session_factory):

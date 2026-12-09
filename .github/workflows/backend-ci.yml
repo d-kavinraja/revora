@@ -27,9 +27,6 @@ jobs:
       # File-backed so the app's own session (used by background work during
       # tests) sees the same schema; the suite itself uses in-memory SQLite.
       DATABASE_URL: "sqlite+aiosqlite:///./ci-test.db"
-      # Tests patch the hosted-Ollama HTTP layer; this only satisfies the
-      # "provider configured" check so no real endpoint is contacted.
-      REVORA_HOSTED_OLLAMA_BASE_URL: "http://127.0.0.1:11434"
       # Reserved TLD and never contacted: tests stub the relay client, but
       # readiness checks only need a valid relay URL to consider it configured.
       KLLM_CLOUD_BASE_URL: "https://kllm.invalid"

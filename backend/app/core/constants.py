@@ -4,46 +4,133 @@ All shared constants (skip directories, file patterns, limits) are defined here
 to avoid duplication across modules.
 """
 
-# Directories to skip during filesystem traversal
+# Directories to skip during filesystem traversal.
+#
+# This is the single directory-exclusion policy for the whole codebase: the
+# intelligence walker (``app.intelligence.repo_walker``), every code-graph
+# builder (``app.indexing.*``) and metadata generation all consult it through
+# :func:`should_skip_dir`, so an inventory and the graphs built from it can
+# never disagree about which directories exist.
+#
+# Entries are matched case-insensitively (see :func:`should_skip_dir`).
 SKIP_DIRS: frozenset[str] = frozenset(
     {
+        # Version control
         ".git",
         ".hg",
         ".svn",
+        # Python bytecode / virtual environments / installed packages
         "__pycache__",
-        "node_modules",
-        ".next",
-        ".nuxt",
         "venv",
         ".venv",
+        "virtualenv",
+        ".virtualenv",
         "env",
         ".env",
+        "site-packages",
+        "dist-packages",
+        "__pypackages__",
+        "pypackages",
+        ".pypackages",
+        ".eggs",
+        "eggs",
+        "develop-eggs",
+        ".nox",
+        ".direnv",
+        "pip-wheel-metadata",
+        # JavaScript / TypeScript dependencies and build output
+        "node_modules",
+        "bower_components",
+        "jspm_packages",
+        ".yarn",
+        ".pnpm-store",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".sass-cache",
+        # Generic build output and vendored trees
         "build",
         "dist",
         "target",
         "vendor",
+        "third_party",
+        "third-party",
+        "thirdparty",
+        "parts",
+        "downloads",
+        "sdist",
+        "wheels",
+        # Tool caches and scratch space
         ".idea",
         ".vscode",
         "coverage",
         ".pytest_cache",
         ".mypy_cache",
+        ".ruff_cache",
+        ".hypothesis",
         ".tox",
-        ".eggs",
-        "*.egg-info",
-        "eggs",
-        "parts",
-        "develop-eggs",
-        "downloads",
-        "sdist",
-        "wheels",
-        ".sass-cache",
         ".cache",
-        ".parcel-cache",
-        ".turbo",
         "tmp",
         "temp",
     }
 )
+
+#: Directory-name suffixes that are always dependency metadata, never source.
+#: Matched as a plain ``str.endswith`` after lower-casing, which is how
+#: ``….egg-info`` directories are recognised (they cannot be listed literally
+#: because the name varies per project).
+SKIP_DIR_SUFFIXES: tuple[str, ...] = ("egg-info",)
+
+_SKIP_DIRS_LOWER: frozenset[str] = frozenset(name.lower() for name in SKIP_DIRS)
+
+
+def should_skip_dir(name: str) -> bool:
+    """True when a directory name must not be traversed by any scanner.
+
+    The single predicate shared by the repository walker, the eight code-graph
+    builders and metadata generation. Matching is case-insensitive so a
+    Windows checkout of the same repository yields the same inventory as a
+    POSIX one, and ``*.egg-info`` is handled as a suffix because its name is
+    project-specific.
+
+    Only the *directory name* is inspected, never the path, so a first-party
+    directory is never excluded for the contents of its parents alone.
+    """
+    if not name:
+        return True
+    lowered = name.lower()
+    if lowered in _SKIP_DIRS_LOWER:
+        return True
+    return any(lowered.endswith(suffix) for suffix in SKIP_DIR_SUFFIXES)
+
+
+def filter_skip_dirs(dir_names: list[str]) -> list[str]:
+    """Filter an ``os.walk`` ``dirs`` list in place-safe fashion.
+
+    Used as ``dirs[:] = filter_skip_dirs(dirs)`` so every traversal applies the
+    identical policy. Keeping the call identical in each builder is what makes
+    the inventory and the graphs agree.
+    """
+    return [name for name in dir_names if not should_skip_dir(name)]
+
+
+def is_vendored_path(path: str | None) -> bool:
+    """True when a relative path lives inside a conventional vendor tree.
+
+    Used to rank first-party evidence ahead of vendored evidence without
+    discarding it, so a report can still say what was found. Purely
+    path-based: no file is read and no import is resolved.
+    """
+    if not path:
+        return False
+    segments = str(path).replace("\\", "/").split("/")
+    # Only directory segments are inspected: a first-party file that happens to
+    # be named like an excluded directory (".env") is not vendored code.
+    directories = [segment for segment in segments[:-1] if segment]
+    return any(should_skip_dir(segment) for segment in directories)
+
 
 # File extensions to skip (binary, compiled, etc.)
 SKIP_EXTENSIONS: frozenset[str] = frozenset(

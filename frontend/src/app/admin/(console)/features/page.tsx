@@ -459,11 +459,7 @@ export default function AdminFeaturesPage() {
                     type="text"
                     value={draft.message}
                     maxLength={300}
-                    placeholder={
-                      flag.key === 'model_lab'
-                        ? 'Model Lab is temporarily unavailable while we update the service.'
-                        : 'This feature is temporarily unavailable. Please try again later.'
-                    }
+                    placeholder="This feature is temporarily unavailable. Please try again later."
                     onChange={(event) =>
                       setDraft(flag, { message: event.target.value })
                     }

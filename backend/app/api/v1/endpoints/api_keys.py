@@ -5,6 +5,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import get_current_user
 from app.core.deps_flags import require_feature
 from app.core.security import encryption_service
@@ -12,18 +13,134 @@ from app.db.session import get_db
 from app.models.github import Installation, Repository
 from app.models.user import User
 from app.schemas.api_key import ApiKey as ApiKeySchema
-from app.schemas.api_key import ApiKeyCreate, ApiKeyUpdate
+from app.schemas.api_key import (
+    ApiKeyCreate,
+    ApiKeyProbeRequest,
+    ApiKeyProbeResponse,
+    ApiKeyUpdate,
+)
 from app.schemas.operation import OperationJobRead
 from app.schemas.usage import (
     ApiKeyHealthRead,
     ApiKeyRotate,
 )
 from app.services.api_key_service import api_key_service
+from app.services.model_endpoints import (
+    ENDPOINT_KIND_OPENAI_COMPATIBLE,
+    ENDPOINT_KIND_PROVIDER,
+    EndpointValidationError,
+    normalize_base_url,
+    normalize_endpoint_kind,
+    normalize_model_hints,
+    probe_openai_compatible,
+)
 from app.services.provider_registry import provider_registry_service
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_SUPPORTED_PROVIDERS = {
+    "openai",
+    "anthropic",
+    "gemini",
+    "groq",
+    "deepseek",
+    "grok",
+    "openrouter",
+    "ollama_cloud",
+    "cohere",
+    "mistral",
+    "nvidia",
+    ENDPOINT_KIND_OPENAI_COMPATIBLE,
+}
+
+_PROVIDER_PREFIXES = {
+    "openai": ("sk-", "OpenAI keys must start with sk-"),
+    "anthropic": ("sk-ant-", "Anthropic keys must start with sk-ant-"),
+    "groq": ("gsk_", "Groq keys must start with gsk_"),
+    "grok": ("xai-", "Grok keys must start with xai-"),
+    "nvidia": ("nvapi-", "NVIDIA NIM keys must start with nvapi-"),
+}
+
+
+def _ensure_supported_provider(provider: str) -> None:
+    if provider not in _SUPPORTED_PROVIDERS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid LLM provider",
+        )
+
+
+def _validate_provider_credential(
+    provider: str,
+    *,
+    endpoint_kind: str,
+    raw_key: str | None,
+    base_url: str | None,
+    model_hints: list[str] | None,
+    require_key: bool,
+) -> tuple[str, str, str | None, list[str]]:
+    """Validate endpoint/credential fields without ever touching plaintext logs."""
+    try:
+        resolved_kind = normalize_endpoint_kind(endpoint_kind)
+    except EndpointValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.message,
+        ) from exc
+
+    if provider == ENDPOINT_KIND_OPENAI_COMPATIBLE:
+        if not settings.OPENAI_COMPATIBLE_ENABLED:
+            raise HTTPException(
+                status_code=403,
+                detail="Custom OpenAI-compatible endpoints are disabled.",
+            )
+        if resolved_kind != ENDPOINT_KIND_OPENAI_COMPATIBLE:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="OpenAI-compatible providers require endpoint_kind='openai_compatible'.",
+            )
+        try:
+            normalized_base = normalize_base_url(base_url)
+            hints = normalize_model_hints(model_hints)
+        except EndpointValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=exc.message,
+            ) from exc
+        key = (raw_key or "").strip() or None
+        return ENDPOINT_KIND_OPENAI_COMPATIBLE, resolved_kind, normalized_base, hints
+
+    if resolved_kind != ENDPOINT_KIND_PROVIDER:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A custom endpoint must use provider='openai_compatible'.",
+        )
+    if base_url or model_hints:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="base_url and model_hints are only valid for OpenAI-compatible endpoints.",
+        )
+    key = (raw_key or "").strip()
+    if not key and require_key:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="API Key is required for this provider",
+        )
+    if key:
+        prefix = _PROVIDER_PREFIXES.get(provider)
+        if prefix and not key.startswith(prefix[0]):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=prefix[1],
+            )
+        if len(key) < 15:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="API Key is too short",
+            )
+    return provider, ENDPOINT_KIND_PROVIDER, None, []
 
 # Bounded per-key validation budget for bulk validation. Each credential may
 # trigger a provider model-list fetch (httpx 10s) plus N concurrent 5s quota
@@ -153,25 +270,18 @@ async def create_api_key(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_feature("api_keys_add")),
 ):
-    """Add a new encrypted API key for the current user."""
+    """Add a new encrypted API key or OpenAI-compatible endpoint."""
     provider = key_in.provider.lower()
-    if provider not in [
-        "openai",
-        "anthropic",
-        "gemini",
-        "groq",
-        "deepseek",
-        "grok",
-        "openrouter",
-        "ollama_cloud",
-        "cohere",
-        "mistral",
-        "nvidia",
-    ]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid LLM provider",
-        )
+    _ensure_supported_provider(provider)
+    provider, endpoint_kind, base_url, model_hints = _validate_provider_credential(
+        provider,
+        endpoint_kind=key_in.endpoint_kind,
+        raw_key=key_in.api_key,
+        base_url=key_in.base_url,
+        model_hints=key_in.model_hints,
+        require_key=True,
+    )
+    raw_key = (key_in.api_key or "").strip() or None
 
     # Phase 4 key-addition policy (§10): blocked providers and providers
     # with `allow_key_addition=false` reject NEW credentials. Existing
@@ -195,49 +305,23 @@ async def create_api_key(
                 detail=detail,
             )
 
-    if provider == "openai" and not key_in.api_key.startswith("sk-"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="OpenAI keys must start with sk-",
-        )
+    payload = key_in.model_copy(
+        update={
+            "provider": provider,
+            "endpoint_kind": endpoint_kind,
+            "base_url": base_url,
+            "model_hints": model_hints,
+            "api_key": raw_key,
+        }
+    )
+    db_key = await api_key_service.create(db, current_user.id, payload)
 
-    if provider == "anthropic" and not key_in.api_key.startswith("sk-ant-"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Anthropic keys must start with sk-ant-",
-        )
+    if provider != ENDPOINT_KIND_OPENAI_COMPATIBLE and raw_key:
+        from app.services.model_discovery import warm_model_cache
 
-    if provider == "groq" and not key_in.api_key.startswith("gsk_"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Groq keys must start with gsk_",
-        )
+        background_tasks.add_task(warm_model_cache, provider, raw_key)
 
-    if provider == "grok" and not key_in.api_key.startswith("xai-"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Grok keys must start with xai-",
-        )
-
-    if provider == "nvidia" and not key_in.api_key.startswith("nvapi-"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="NVIDIA NIM keys must start with nvapi-",
-        )
-
-    if len(key_in.api_key) < 15:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="API Key is too short",
-        )
-
-    db_key = await api_key_service.create(db, current_user.id, key_in)
-
-    from app.services.model_discovery import warm_model_cache
-
-    background_tasks.add_task(warm_model_cache, provider, key_in.api_key)
-
-    return ApiKeySchema.from_orm_with_mask(db_key, key_in.api_key)
+    return ApiKeySchema.from_orm_with_mask(db_key, raw_key)
 
 
 @router.put("/{key_id}", response_model=ApiKeySchema)
@@ -249,7 +333,7 @@ async def update_api_key(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_feature("api_keys_add")),
 ):
-    """Update an API key configuration."""
+    """Update an API key configuration or endpoint metadata."""
     db_key = await api_key_service.get_by_id(db, key_id)
     if not db_key or db_key.user_id != current_user.id:
         raise HTTPException(
@@ -257,78 +341,78 @@ async def update_api_key(
             detail="API key not found or not owned by user",
         )
 
-    if key_in.api_key:
-        provider = db_key.provider.lower()
-        if provider not in [
-            "openai",
-            "anthropic",
-            "gemini",
-            "groq",
-            "deepseek",
-            "grok",
-            "openrouter",
-            "ollama_cloud",
-            "cohere",
-            "mistral",
-            "nvidia",
-        ]:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid LLM provider",
-            )
+    if key_in.api_key is not None and not key_in.api_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="API Key cannot be blank",
+        )
 
-        if provider == "openai" and not key_in.api_key.startswith("sk-"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="OpenAI keys must start with sk-",
-            )
+    provider = db_key.provider.lower()
+    _ensure_supported_provider(provider)
+    endpoint_kind = db_key.endpoint_kind or ENDPOINT_KIND_PROVIDER
+    effective_base_url = (
+        key_in.base_url if key_in.base_url is not None else db_key.base_url
+    )
+    effective_hints = (
+        key_in.model_hints if key_in.model_hints is not None else list(db_key.model_hints or [])
+    )
+    provider, endpoint_kind, base_url, model_hints = _validate_provider_credential(
+        provider,
+        endpoint_kind=endpoint_kind,
+        raw_key=key_in.api_key,
+        base_url=effective_base_url,
+        model_hints=effective_hints,
+        require_key=False,
+    )
 
-        if provider == "anthropic" and not key_in.api_key.startswith("sk-ant-"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Anthropic keys must start with sk-ant-",
-            )
+    updates: dict[str, object] = {}
+    if provider == ENDPOINT_KIND_OPENAI_COMPATIBLE:
+        if key_in.base_url is not None:
+            updates["base_url"] = base_url
+        if key_in.model_hints is not None:
+            updates["model_hints"] = model_hints
+    payload = ApiKeyUpdate(
+        **{
+            **key_in.model_dump(exclude_unset=True),
+            **updates,
+        }
+    )
+    db_key = await api_key_service.update(db, db_key, payload)
 
-        if provider == "groq" and not key_in.api_key.startswith("gsk_"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Groq keys must start with gsk_",
-            )
-
-        if provider == "grok" and not key_in.api_key.startswith("xai-"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Grok keys must start with xai-",
-            )
-
-        if provider == "nvidia" and not key_in.api_key.startswith("nvapi-"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="NVIDIA NIM keys must start with nvapi-",
-            )
-
-        if len(key_in.api_key) < 15:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="API Key is too short",
-            )
-
-    db_key = await api_key_service.update(db, db_key, key_in)
-
-    if key_in.api_key:
-        raw_key = key_in.api_key
+    raw_key: str | None = key_in.api_key
+    if raw_key:
+        raw_key = raw_key.strip()
     else:
         try:
-            raw_key = encryption_service.decrypt(db_key.encrypted_key)
+            raw_key = encryption_service.decrypt(db_key.encrypted_key) or None
         except Exception:
-            raw_key = "***"
+            raw_key = None
 
-    if raw_key != "***":
+    if provider != ENDPOINT_KIND_OPENAI_COMPATIBLE and key_in.api_key:
         from app.services.model_discovery import warm_model_cache
 
-        background_tasks.add_task(warm_model_cache, db_key.provider, raw_key)
+        background_tasks.add_task(warm_model_cache, provider, raw_key)
 
     return ApiKeySchema.from_orm_with_mask(db_key, raw_key)
+
+
+@router.post("/probe", response_model=ApiKeyProbeResponse)
+async def probe_model_endpoint(
+    probe_in: ApiKeyProbeRequest,
+    _: None = Depends(require_feature("api_keys_add")),
+):
+    """Probe an OpenAI-compatible model catalogue without storing credentials."""
+    result = await probe_openai_compatible(
+        probe_in.base_url,
+        (probe_in.api_key or "").strip() or None,
+    )
+    return ApiKeyProbeResponse(
+        valid=result.valid,
+        status=result.status,
+        message=result.message,
+        models=result.models,
+        error_type=result.error_type,
+    )
 
 
 @router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT)

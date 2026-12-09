@@ -20,9 +20,7 @@ import {
   visibleChatModels,
   CLOUD_PROVIDER,
   CLOUD_PROVIDER_LABEL,
-  HOSTED_PROVIDER,
   KLLM_PROVIDER,
-  HOSTED_PROVIDER_LABEL,
   KLLM_PROVIDER_LABEL,
   type ChatProviderId,
 } from "@/lib/chat-state";
@@ -217,12 +215,11 @@ export function ModelPicker({
   const providerFor = (id: string) => providers.find((p) => p.provider === id);
 
   // Selection is gated per item and per provider: a ready kLLM model stays
-  // selectable even when the hosted provider is stale, and vice versa.
+  // selectable even when the other managed provider is stale, and vice versa.
   const canInteract =
     !disabled &&
     !!catalog?.enabled &&
-    (providerFor(HOSTED_PROVIDER)?.enabled === true ||
-      providerFor(KLLM_PROVIDER)?.enabled === true ||
+    (providerFor(KLLM_PROVIDER)?.enabled === true ||
       providerFor(CLOUD_PROVIDER)?.enabled === true);
 
   const items = models.map((m) => ({ value: m.key, label: modelDisplayName(m) }));
@@ -234,14 +231,8 @@ export function ModelPicker({
     groups: groups.kllm,
     notice: providerNotice(providerFor(KLLM_PROVIDER)),
   };
-  const hostedSection: ProviderSection = {
-    provider: HOSTED_PROVIDER,
-    label: HOSTED_PROVIDER_LABEL,
-    groups: groups.hosted,
-    notice: providerNotice(providerFor(HOSTED_PROVIDER)),
-  };
-  // Cloud gets its own section between the two existing providers, and only
-  // when the backend reports the provider at all.
+  // Cloud gets its own section after kLLM, and only when the backend reports
+  // the provider at all.
   const sections: ProviderSection[] = cloudProvider
     ? [
         kllmSection,
@@ -251,9 +242,8 @@ export function ModelPicker({
           groups: groups.cloud,
           notice: providerNotice(cloudProvider),
         },
-        hostedSection,
       ]
-    : [kllmSection, hostedSection];
+    : [kllmSection];
 
   const renderGroup = (label: string, list: KllmModelLike[]) => {
     if (list.length === 0) return null;
@@ -310,9 +300,7 @@ export function ModelPicker({
             No{" "}
             {section.provider === CLOUD_PROVIDER
               ? "kLLM Cloud"
-              : section.provider === HOSTED_PROVIDER
-                ? "hosted"
-                : "kLLM"}{" "}
+              : "kLLM"}{" "}
             models reported.
           </div>
         )}

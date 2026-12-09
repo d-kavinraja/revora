@@ -21,6 +21,19 @@ logger = logging.getLogger(__name__)
 
 
 def initialize_retrieval_engine() -> None:
+    """Register every production retriever exactly once.
+
+    Idempotent by contract: registration is keyed by retriever name
+    (``RetrievalEngine.register_retriever``), so calling this from an
+    application lifespan *and* from a worker entry point yields the same
+    registry as calling it once. It used to append unconditionally, which is why
+    a second call produced 26 retrievers and every context was fetched twice.
+
+    This function is the only supported way to populate the engine. Relying on
+    an unrelated import to register production functionality is what left local
+    analysis without retrievers in processes that never imported the review
+    pipeline.
+    """
     retrieval_engine.register_retriever(ChangedFileRetriever())
     retrieval_engine.register_retriever(ImportRetriever())
     retrieval_engine.register_retriever(DependencyRetriever())

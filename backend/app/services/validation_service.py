@@ -9,13 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import encryption_service
 from app.models.api_key import ApiKey
+from app.security.error_sanitizer import sanitize_error_message
 from app.services.api_key_service import api_key_service
 from app.services.health_monitor import health_monitor
 from app.services.model_discovery import (
     model_discovery_engine,
 )
 from app.services.provider_registry import provider_registry_service
-from app.security.error_sanitizer import sanitize_error_message
 
 PER_KEY_VALIDATION_TIMEOUT_SECONDS = 22.0
 
@@ -193,8 +193,9 @@ async def validate_key_record(
         return outcome
 
     provider = (key.provider or "").lower()
+    is_custom_endpoint = provider == "openai_compatible"
     litellm_provider = model_discovery_engine.LITELLM_PROVIDER_MAP.get(provider)
-    if not litellm_provider:
+    if not litellm_provider and not is_custom_endpoint:
         outcome = ValidationOutcome(
             status="failed",
             error_type="unknown_provider",
@@ -212,10 +213,14 @@ async def validate_key_record(
             pass
         return outcome
 
+    endpoint_kwargs = {"base_url": key.base_url} if key.base_url else {}
     try:
         models = await asyncio.wait_for(
             model_discovery_engine.get_available_models(
-                key.provider, raw_key, force_refresh=force_refresh
+                key.provider,
+                raw_key,
+                force_refresh=force_refresh,
+                **endpoint_kwargs,
             ),
             timeout=PER_KEY_VALIDATION_TIMEOUT_SECONDS,
         )

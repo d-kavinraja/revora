@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.ai.llm import llm_service
 from app.core import config as config_module
 from app.models.observability import LLMRequestLog
-from app.services import hosted_ollama_service as hosted
+from app.services import kllm_service
 from app.services import usage_recorder as recorder_module
 from app.services.analytics_shared import (
     SURFACE_CHAT,
@@ -21,38 +21,23 @@ from app.services.analytics_shared import (
     USAGE_SOURCE_UNKNOWN,
 )
 from app.services.chat_service import reset_chat_runtime_state
-from app.services.hosted_ollama_service import HostedModel, hosted_key
 from app.services.platform_settings import platform_settings_service
 from app.services.usage_recorder import UsageRecorder
 
 MODEL = "qwen3:1.7b-q4_K_M"
-KEY = hosted_key(MODEL)
-BASE = "http://hosted.test:11434"
+KEY = MODEL
 
 
 @pytest.fixture(autouse=True)
 def _reset():
     reset_chat_runtime_state()
-    hosted.reset_runtime_state()
     yield
     reset_chat_runtime_state()
-    hosted.reset_runtime_state()
 
 
 @pytest.fixture(autouse=True)
 def _configure(monkeypatch):
-    monkeypatch.setattr(
-        config_module.settings, "REVORA_HOSTED_OLLAMA_ENABLED", True, raising=False
-    )
-    monkeypatch.setattr(
-        config_module.settings, "REVORA_HOSTED_OLLAMA_BASE_URL", BASE, raising=False
-    )
-    monkeypatch.setattr(
-        config_module.settings, "REVORA_HOSTED_OLLAMA_URL_TOKEN", None, raising=False
-    )
-    monkeypatch.setattr(
-        config_module.settings, "REVORA_HOSTED_WAKE_ENABLED", False, raising=False
-    )
+    monkeypatch.setattr(config_module.settings, "KLLM_ENABLED", True, raising=False)
     monkeypatch.setattr(config_module.settings, "REDIS_URL", None, raising=False)
 
 
@@ -79,11 +64,22 @@ def recorder_on_test_db(test_db, monkeypatch):
 
 
 @pytest.fixture
-def ready_hosted(monkeypatch):
-    async def fake_ensure(_db, _key):
-        return HostedModel(key=KEY, model=MODEL, context_window=40960)
+def ready_kllm(monkeypatch):
+    async def fake_enabled(_db):
+        return True
 
-    monkeypatch.setattr(hosted, "ensure_model_ready", fake_ensure)
+    async def fake_ensure(_db, model, **_kwargs):
+        return kllm_service.KllmModel(
+            key=str(model),
+            status="loaded",
+            loaded=True,
+            ready=True,
+            context_window=40960,
+            vision=False,
+        )
+
+    monkeypatch.setattr(kllm_service, "is_enabled", fake_enabled)
+    monkeypatch.setattr(kllm_service, "ensure_model_ready", fake_ensure)
 
 
 def _payload(**overrides):
@@ -102,12 +98,12 @@ async def _rows(test_db):
 
 
 async def test_temporary_chat_non_streaming_records_usage_once(
-    client, test_db, monkeypatch, analytics_enabled, recorder_on_test_db, ready_hosted
+    client, test_db, monkeypatch, analytics_enabled, recorder_on_test_db, ready_kllm
 ):
     async def fake_complete(model, messages, **kwargs):
-        return "hosted reply", 10, 20
+        return "kllm reply", 10, 20
 
-    monkeypatch.setattr(llm_service, "complete_hosted", fake_complete)
+    monkeypatch.setattr(llm_service, "complete_managed", fake_complete)
 
     response = client.post("/api/v1/chat/completions", json=_payload())
     assert response.status_code == 200, response.text
@@ -117,7 +113,7 @@ async def test_temporary_chat_non_streaming_records_usage_once(
     row = rows[0]
     assert row.surface == SURFACE_CHAT
     assert row.feature == "chat"
-    assert row.provider == hosted.HOSTED_PROVIDER_SLUG
+    assert row.provider == "kllm"
     assert row.status == "success"
     assert (row.input_tokens, row.output_tokens) == (10, 20)
     # Provider figures came from the provider's own completion report.
@@ -128,13 +124,13 @@ async def test_temporary_chat_non_streaming_records_usage_once(
 
 
 async def test_temporary_chat_streaming_records_once_on_close(
-    client, test_db, monkeypatch, analytics_enabled, recorder_on_test_db, ready_hosted
+    client, test_db, monkeypatch, analytics_enabled, recorder_on_test_db, ready_kllm
 ):
     async def fake_stream(model, messages, **kwargs):
         yield "Hel"
         yield "lo"
 
-    monkeypatch.setattr(llm_service, "stream_hosted_completion", fake_stream)
+    monkeypatch.setattr(llm_service, "stream_managed_completion", fake_stream)
 
     with client.stream(
         "POST", "/api/v1/chat/completions", json=_payload(stream=True)
@@ -154,7 +150,7 @@ async def test_temporary_chat_streaming_records_once_on_close(
 
 
 async def test_chat_records_nothing_when_analytics_is_disabled(
-    client, test_db, monkeypatch, recorder_on_test_db, ready_hosted
+    client, test_db, monkeypatch, recorder_on_test_db, ready_kllm
 ):
     async def _disabled(*_a, **_k):
         return False
@@ -164,9 +160,9 @@ async def test_chat_records_nothing_when_analytics_is_disabled(
     )
 
     async def fake_complete(model, messages, **kwargs):
-        return "hosted reply", 10, 20
+        return "kllm reply", 10, 20
 
-    monkeypatch.setattr(llm_service, "complete_hosted", fake_complete)
+    monkeypatch.setattr(llm_service, "complete_managed", fake_complete)
 
     response = client.post("/api/v1/chat/completions", json=_payload())
     assert response.status_code == 200

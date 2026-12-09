@@ -34,7 +34,6 @@ from app.core.stream_diagnostics import (
 )
 from app.core.stream_diagnostics import emit as emit_stream_diagnostic
 from app.security.content_guard import sanitize_input
-from app.services.hosted_ollama_service import HostedError
 from app.services.kllm_service import KllmError
 from app.services.usage_recorder import StreamUsageSnapshot
 
@@ -168,7 +167,7 @@ def resolve_max_tokens(
     input_tokens = estimate_input_tokens(messages)
     headroom = output_safety_headroom(context_window)
     remaining = context_window - input_tokens - headroom
-    reserve = hosted_output_reserve(requested, context_window)
+    reserve = output_reserve_for_window(requested, context_window)
     target = requested if requested is not None else min(DEFAULT_OUTPUT_TOKENS, reserve)
     allowed = min(target, reserve, max(1, remaining))
     return max(1, min(allowed, MAX_OUTPUT_TOKENS))
@@ -183,8 +182,6 @@ def safe_chat_error(
     if isinstance(exc, HTTPException):
         detail = exc.detail if isinstance(exc.detail, str) else "Chat request failed."
         return "chat_error", detail
-    if isinstance(exc, HostedError):
-        return exc.reason_code or "hosted_error", exc.message
     if isinstance(exc, KllmError):
         return exc.reason_code or "kllm_error", exc.message
     if isinstance(exc, asyncio.TimeoutError):
@@ -410,7 +407,7 @@ def context_fit_budget(
     """
     if not context_window or context_window <= 0:
         return MAX_MESSAGES, MAX_CONTEXT_CHARS
-    reserve = hosted_output_reserve(requested_max_tokens, context_window)
+    reserve = output_reserve_for_window(requested_max_tokens, context_window)
     input_tokens = max(0, int(context_window) - reserve - output_safety_headroom(context_window))
     max_chars = min(MAX_CONTEXT_CHARS_GLOBAL, input_tokens * CHARS_PER_TOKEN_FIT)
     return MAX_CONTEXT_MESSAGES_GLOBAL, max(1, max_chars)
@@ -433,9 +430,9 @@ def trim_chat_context(
     window is unknown the fixed legacy caps apply.
 
     The kLLM path keeps ``strict_alternation=False``: consecutive same-role
-    turns survive, which the relay accepts. The hosted Ollama path opts into
-    strict alternation because some model chat templates are rendered from an
-    alternating turn list.
+    turns survive, which the relay accepts. The kLLM Cloud relay behaves the
+    same way; ``strict_alternation`` stays available for providers whose model
+    chat templates are rendered from an alternating turn list.
     """
     max_messages, max_chars = context_fit_budget(context_window, requested_max_tokens)
     prepared: list[dict[str, str]] = []
@@ -505,8 +502,10 @@ def _enforce_alternation(
     return merged
 
 
-def hosted_output_reserve(requested: int | None, context_window: int | None) -> int:
-    """Output budget to reserve before fitting a hosted prompt to the window.
+def output_reserve_for_window(
+    requested: int | None, context_window: int | None
+) -> int:
+    """Output budget to reserve before fitting a prompt to the window.
 
     Fitting the prompt first and only then deriving the generation budget would
     re-expand the budget into space the prompt already occupies, so the reserve is

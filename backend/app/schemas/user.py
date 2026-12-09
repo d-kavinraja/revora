@@ -39,3 +39,13 @@ class UserInDBBase(UserBase):
 
 class User(UserInDBBase):
     pass
+
+
+class AuthMe(User):
+    """Session identity plus how the session was established.
+
+    ``is_local_mode`` lets the client render the local-only workspace without
+    guessing from the account's email.
+    """
+
+    is_local_mode: bool = False

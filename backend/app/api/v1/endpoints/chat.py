@@ -1,4 +1,4 @@
-"""Temporary in-memory Chat API (kLLM + Revora-managed hosted Ollama).
+"""Temporary in-memory Chat API (kLLM + kLLM Cloud).
 
 No prompts, responses, conversation metadata, or message content are
 persisted. Aggregate usage metadata (provider, model, token counts, timing)
@@ -24,7 +24,7 @@ from app.core.deps import get_current_user, get_current_user_for_stream
 from app.core.deps_flags import FeatureDisabledError, feature_message, require_feature
 from app.db.session import AsyncSessionLocal, get_db
 from app.models.user import User
-from app.services import hosted_ollama_service, kllm_cloud_service, kllm_service
+from app.services import kllm_cloud_service, kllm_service
 from app.services.chat_service import (
     FIRST_TOKEN_TIMEOUT_SECONDS,
     IDLE_TIMEOUT_SECONDS,
@@ -42,7 +42,6 @@ from app.services.chat_service import (
     stream_chat_sse,
     trim_chat_context,
 )
-from app.services.hosted_ollama_service import HostedError
 from app.services.kllm_cloud_service import KllmCloudError
 from app.services.kllm_service import KllmError
 from app.services.platform_settings import platform_settings_service
@@ -81,7 +80,7 @@ def _unpack_completion(result: Any) -> tuple[str, int, int, str | None]:
     return content, input_tokens, output_tokens, reason
 
 
-# --- unified model catalog (kLLM + hosted) ----------------------------------
+# --- unified model catalog (kLLM + kLLM Cloud) ------------------------------
 
 
 class ChatModelRead(BaseModel):
@@ -157,13 +156,9 @@ async def get_chat_models(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_feature("chat")),
 ):
-    """Unified selectable-model catalog for Chat: kLLM, kLLM Cloud, hosted Ollama.
+    """Unified selectable-model catalog for Chat: kLLM and kLLM Cloud.
 
-    Hosted entries include the installed inventory reported by ``/api/tags`` and
-    the runtime-loaded set reported by ``/api/ps``. Installed-but-unloaded
-    models are listed so they are visible, but only an ``/api/ps``-confirmed
-    model has ``ready=True`` and is selectable. Revora never auto-loads a model
-    to satisfy a catalog refresh or a selection. The kLLM surface is unchanged.
+    The kLLM surface is unchanged.
     kLLM Cloud contributes only administrator-approved canonical chat models;
     its catalogue (not a health probe) is the availability source, and no
     endpoint URL, token or machine identifier is ever returned.
@@ -186,7 +181,6 @@ async def get_chat_models(
 
     kllm_snapshot = await kllm_service.get_snapshot(db)
     cloud_snapshot = await kllm_cloud_service.get_snapshot(db)
-    hosted_snapshot = await hosted_ollama_service.get_snapshot(db)
     kllm_state, kllm_reason = _kllm_provider_state(kllm_snapshot)
 
     models: list[dict[str, Any]] = []
@@ -201,8 +195,6 @@ async def get_chat_models(
         # Only an approved chat model for an enabled Chat surface is listed.
         if m.kind != "chat" or not m.approved or m.disabled or not m.chat_enabled:
             continue
-        models.append(m.as_dict())
-    for m in hosted_snapshot.models:
         models.append(m.as_dict())
 
     providers = [
@@ -264,33 +256,7 @@ async def get_chat_models(
                 ),
             )
         )
-    providers.append(
-        ChatProviderRead(
-            provider=hosted_ollama_service.HOSTED_PROVIDER_SLUG,
-            enabled=hosted_snapshot.enabled,
-            configured=hosted_snapshot.configured,
-            reachable=hosted_snapshot.reachable,
-            stale=hosted_snapshot.stale,
-            error=hosted_snapshot.error,
-            wake_enabled=hosted_snapshot.wake_enabled,
-            waking=hosted_snapshot.waking,
-            installed_count=hosted_snapshot.installed_count,
-            loaded_count=hosted_snapshot.loaded_count,
-            last_verified_at=hosted_snapshot.generated_at.isoformat(),
-            discovery_partial=hosted_snapshot.partial,
-            state=hosted_snapshot.state,
-            reason=hosted_snapshot.reason,
-            discovery_ok=hosted_snapshot.discovery_ok,
-            last_success_at=hosted_snapshot.last_success_at,
-            cooldown_until=hosted_snapshot.cooldown_until,
-        )
-    )
-
-    enabled = (
-        kllm_snapshot.enabled
-        or cloud_snapshot.enabled
-        or hosted_snapshot.enabled
-    )
+    enabled = kllm_snapshot.enabled or cloud_snapshot.enabled
     kllm_fresh = (
         kllm_snapshot.enabled and kllm_snapshot.reachable and not kllm_snapshot.stale
     )
@@ -299,12 +265,7 @@ async def get_chat_models(
         and cloud_snapshot.reachable
         and not cloud_snapshot.stale
     )
-    hosted_fresh = (
-        hosted_snapshot.enabled
-        and hosted_snapshot.reachable
-        and not hosted_snapshot.stale
-    )
-    reachable = kllm_fresh or cloud_fresh or hosted_fresh
+    reachable = kllm_fresh or cloud_fresh
     return ChatCatalogResponse(
         enabled=enabled,
         reachable=reachable,
@@ -329,7 +290,7 @@ class ChatCompletionRequest(BaseModel):
     reasoning_effort: Literal["low", "medium", "high", "max"] | None = None
     #: Optional client assertion of the provider. The model key prefix stays
     #: authoritative; a mismatching value is rejected instead of being trusted.
-    provider: Literal["kllm", "kllm-cloud", "hosted-ollama"] | None = None
+    provider: Literal["kllm", "kllm-cloud"] | None = None
     #: Optional client chat identifier. Additive and backward compatible: it
     #: is never persisted or authenticated against, it only makes one chat
     #: single-flight so a duplicate request cannot start a second generation.
@@ -351,19 +312,41 @@ class ChatCompletionRequest(BaseModel):
         return self
 
 
+#: Keys written by a provider this build no longer ships. A stored chat (or a
+#: queued client retry) can still carry one, so the API rejects it by name
+#: instead of silently treating it as a kLLM model.
+RETIRED_MODEL_PREFIXES = ("hosted-ollama:", "hosted_ollama:")
+
+RETIRED_MODEL_ERROR = {
+    "code": "model_unavailable",
+    "message": (
+        "This model is no longer available. Choose another model to continue."
+    ),
+}
+
+
+def is_retired_model_key(model: str | None) -> bool:
+    """True for a key whose provider was removed from the product."""
+    text = (model or "").strip().lower()
+    return any(text.startswith(prefix) for prefix in RETIRED_MODEL_PREFIXES)
+
+
 async def _validate_request(
     request: ChatCompletionRequest, current_user: User
 ) -> tuple[str, str, list[dict[str, str]], int, str | None, int | None]:
     """Return ``(model_key, provider, context, max_tokens, effort, context_window)``.
 
     kLLM Cloud keys (``kllm-cloud:``) route to the independent cloud provider
-    through its approval gate. Hosted (namespaced) keys route to the
-    Revora-managed Ollama provider; every other key keeps the existing kLLM
-    pathway unchanged. No path ever substitutes a model or auto-loads one just
-    to serve a selection.
+    through its approval gate; every other key keeps the existing kLLM pathway
+    unchanged. No path ever substitutes a model or auto-loads one just to serve
+    a selection.
     """
     async with AsyncSessionLocal() as db:
         await require_mode(db, "temporary")
+
+        if is_retired_model_key(request.model):
+            # A retired provider key never reaches a live provider.
+            raise HTTPException(status_code=400, detail=RETIRED_MODEL_ERROR)
 
         if kllm_cloud_service.is_cloud_key(request.model):
             if (
@@ -393,23 +376,6 @@ async def _validate_request(
             # The response and every client-visible identity keep the requested
             # namespaced key; only the upstream call receives the bare model id.
             model_key = request.model
-        elif hosted_ollama_service.is_hosted_key(request.model):
-            if request.provider is not None and request.provider != hosted_ollama_service.HOSTED_PROVIDER_SLUG:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "code": "provider_mismatch",
-                        "message": "The selected model belongs to a different provider.",
-                    },
-                )
-            try:
-                ready_model = await hosted_ollama_service.ensure_model_ready(
-                    db, request.model
-                )
-            except HostedError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-            provider = hosted_ollama_service.HOSTED_PROVIDER_SLUG
-            model_key = request.model
         else:
             if request.provider is not None and request.provider != "kllm":
                 raise HTTPException(
@@ -429,7 +395,6 @@ async def _validate_request(
             provider = "kllm"
             model_key = canonical
 
-    is_hosted = provider == hosted_ollama_service.HOSTED_PROVIDER_SLUG
     # One fitting pass for both providers. The ready model's own window is the
     # authority, so a long conversation is fitted locally instead of being
     # rejected upstream, and the same history is never cut to 20 turns.
@@ -449,7 +414,7 @@ async def _validate_request(
     requested_max_tokens = clamp_requested_max_tokens(request.max_tokens, context_window)
     context = trim_chat_context(
         request.messages,
-        strict_alternation=is_hosted,
+        strict_alternation=False,
         context_window=context_window,
         requested_max_tokens=requested_max_tokens,
     )
@@ -488,7 +453,7 @@ async def create_chat_completion(
     # LeaseStreamingResponse, which releases it after the response has really
     # finished (including a client disconnect); release_on_exit is only cleared
     # once that response is about to be returned. Validation, readiness, provider
-    # mismatch and hosted-key failures release in the finally below, so one
+    # mismatch and readiness failures release in the finally below, so one
     # failed attempt cannot lock the chat for the lease TTL.
     lease = await enforce_chat_limits(user_id, request.chat_id)
     started_at = datetime.now(UTC)
@@ -504,11 +469,7 @@ async def create_chat_completion(
             reasoning_effort,
             context_window,
         ) = await _validate_request(request, current_user)
-        is_hosted = provider == hosted_ollama_service.HOSTED_PROVIDER_SLUG
         is_cloud = provider == kllm_cloud_service.PROVIDER_SLUG
-        hosted_model = (
-            hosted_ollama_service.parse_hosted_key(model) if is_hosted else None
-        )
         cloud_model = (
             kllm_cloud_service.model_id_from_key(model) if is_cloud else None
         )
@@ -519,16 +480,7 @@ async def create_chat_completion(
             # diagnostic, the upstream kLLM Cloud diagnostic and the usage
             # record to the same request.
             request_id = uuid.uuid4().hex
-            if is_hosted:
-                def stream_factory():
-                    return llm_service.stream_hosted_completion(
-                        hosted_model,
-                        messages,
-                        max_tokens=max_tokens,
-                        temperature=request.temperature,
-                        context_window=context_window,
-                    )
-            elif is_cloud:
+            if is_cloud:
                 def stream_factory():
                     return llm_service.stream_cloud_completion(
                         cloud_model,
@@ -609,17 +561,6 @@ async def create_chat_completion(
                     timeout=FIRST_TOKEN_TIMEOUT_SECONDS,
                 )
             )
-        elif is_hosted:
-            content, input_tokens, output_tokens, finish_reason = _unpack_completion(
-                await llm_service.complete_hosted(
-                    hosted_model,
-                    messages,
-                    max_tokens=max_tokens,
-                    temperature=request.temperature,
-                    timeout=FIRST_TOKEN_TIMEOUT_SECONDS,
-                    context_window=context_window,
-                )
-            )
         else:
             content, input_tokens, output_tokens, finish_reason = _unpack_completion(
                 await llm_service.complete_managed(
@@ -681,26 +622,6 @@ async def create_chat_completion(
         ) from exc
     except HTTPException:
         raise
-    except HostedError as exc:
-        if getattr(exc, "structured", False):
-            # The upstream rejection was classified. Log redacted request shape
-            # only (counts, reason code) and return a stable machine-readable code.
-            logger.warning(
-                "hosted_chat_rejected model=%s reason=%s path=%s messages=%s chars=%s "
-                "max_tokens=%s context_window=%s",
-                request.model,
-                exc.reason_code,
-                "stream" if request.stream else "complete",
-                len(request.messages),
-                sum(len(m.content) for m in request.messages),
-                request.max_tokens,
-                context_window if context_window is not None else "unknown",
-            )
-            raise HTTPException(
-                status_code=exc.status_code,
-                detail={"code": exc.reason_code, "message": exc.message},
-            ) from exc
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     except KllmCloudError as exc:
         raise HTTPException(
             status_code=exc.status_code,

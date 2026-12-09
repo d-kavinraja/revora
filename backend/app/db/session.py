@@ -442,8 +442,12 @@ async def get_engine_and_sessionmaker():
                     "DATABASE_URL is required in production; refusing SQLite fallback."
                 )
             is_sqlite = True
-            db_url = "sqlite+aiosqlite:///revora.db"
-            logger.warning("DATABASE_URL is missing. Falling back to local SQLite database.")
+            # Local-first: the embedded database lives with the rest of the
+            # workspace data (gitignored), never in the checkout.
+            from app.storage.local_workspace_store import local_database_url
+
+            db_url = local_database_url()
+            logger.warning("DATABASE_URL is missing. Using local SQLite workspace database.")
         else:
             loop = asyncio.get_running_loop()
             connectable = await loop.run_in_executor(None, is_db_connectable, db_url)
@@ -454,8 +458,12 @@ async def get_engine_and_sessionmaker():
                         "refusing SQLite fallback."
                     )
                 is_sqlite = True
-                db_url = "sqlite+aiosqlite:///revora.db"
-                logger.warning("Configured database is unreachable. Falling back to local SQLite database.")
+                from app.storage.local_workspace_store import local_database_url
+
+                db_url = local_database_url()
+                logger.warning(
+                    "Configured database is unreachable. Falling back to the local SQLite workspace database."
+                )
 
         if is_sqlite:
             engine = create_async_engine(

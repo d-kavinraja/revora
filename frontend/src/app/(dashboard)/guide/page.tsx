@@ -206,7 +206,7 @@ function CtaLink({
           // Solid, saturated brand fill with a pure white label and a crisp
           // edge, so the primary action stays legible in both themes.
           'inline-flex items-center justify-center gap-1.5 rounded-lg',
-          'border border-brand bg-brand font-medium text-brand-foreground',
+          'border border-brand-solid bg-brand-solid font-medium text-brand-foreground',
           'shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_10px_24px_-12px_color-mix(in_oklch,var(--brand)_70%,transparent)]',
           'transition-[background-color,border-color,box-shadow] duration-150',
           'hover:border-brand-hover hover:bg-brand-hover',

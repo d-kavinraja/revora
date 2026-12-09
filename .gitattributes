@@ -9,7 +9,7 @@
 *.ps1 text eol=crlf
 
 # POSIX shell scripts MUST stay LF — CRLF breaks bash/WSL execution
-# (covers backend/start.sh, docker/whisper-tunnel/entrypoint.sh, run.command)
+# (covers backend/start.sh, run.sh, run.command)
 *.sh text eol=lf
 *.command text eol=lf
 

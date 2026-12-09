@@ -90,66 +90,61 @@ def _as_user(anon_client, token):
 # ---------------------------------------------------------------------------
 
 
-async def test_b34_llm_execute_blocked_provider(test_db, anon_client, user_auth_token, mock_user):
-    await _seed_provider(test_db, status="disabled", is_enabled=False, status_message="Provider disabled by admin.")
+async def test_b34_repo_mapping_refuses_blocked_provider(
+    test_db, anon_client, user_auth_token, mock_user
+):
+    """A blocked provider cannot be mapped to a repository."""
+    await _seed_provider(
+        test_db,
+        status="disabled",
+        is_enabled=False,
+        status_message="Provider disabled by admin.",
+    )
     await _seed_key(test_db, mock_user)
+    repo = await _seed_repo(test_db, mock_user)
 
     client = _as_user(anon_client, user_auth_token)
-    response = client.post(
-        "/api/v1/llm/execute",
-        json={
-            "messages": [{"role": "user", "content": "hi"}],
-            "preferred_provider": "openai",
-            "preferred_model": "gpt-4o-mini",
-        },
+    before = dict(repo.settings or {})
+    response = client.patch(
+        f"/api/v1/repositories/{repo.id}/config",
+        json={"assigned_provider": "openai", "assigned_model": "gpt-4o-mini"},
     )
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "Provider disabled by admin."
 
+    # Nothing was written.
+    await test_db.refresh(repo)
+    assert dict(repo.settings or {}) == before
+
 
 # ---------------------------------------------------------------------------
-# B35 — /llm/execute refuses disabled credential (explicit api_key_id)
+# B35 — a disabled credential cannot be mapped
 # ---------------------------------------------------------------------------
 
 
-async def test_b35_llm_execute_disabled_credential(test_db, anon_client, user_auth_token, mock_user):
+async def test_b35_repo_mapping_refuses_disabled_credential(
+    test_db, anon_client, user_auth_token, mock_user
+):
     await _seed_provider(test_db)
     key = await _seed_key(test_db, mock_user, is_enabled=False)
+    repo = await _seed_repo(test_db, mock_user)
 
     client = _as_user(anon_client, user_auth_token)
-    response = client.post(
-        "/api/v1/llm/execute",
+    response = client.patch(
+        f"/api/v1/repositories/{repo.id}/config",
         json={
-            "messages": [{"role": "user", "content": "hi"}],
-            "preferred_provider": "openai",
-            "preferred_model": "gpt-4o-mini",
-            "api_key_id": str(key.id),
+            "assigned_provider": "openai",
+            "assigned_model": "gpt-4o-mini",
+            "assigned_key_id": str(key.id),
         },
     )
     assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "Invalid API key selected."
+    assert "Invalid API key" in response.json()["detail"]
 
 
 # ---------------------------------------------------------------------------
 # B36 — restricted listings exclude blocked providers/credentials
 # ---------------------------------------------------------------------------
-
-
-async def test_b36_models_listing_excludes_blocked(test_db, anon_client, user_auth_token, mock_user, monkeypatch):
-    await _seed_provider(test_db, status="disabled", is_enabled=False)
-    await _seed_key(test_db, mock_user)
-
-    from app.services import model_discovery as md
-
-    async def fake_models(provider_name, raw_key):
-        return ["gpt-4o-mini"]
-
-    monkeypatch.setattr(md.model_discovery_engine, "get_available_models", fake_models)
-
-    client = _as_user(anon_client, user_auth_token)
-    response = client.get("/api/v1/models")
-    assert response.status_code == 200, response.text
-    assert "openai" not in response.json()
 
 
 async def test_b36_models_per_provider_excludes_blocked(test_db, anon_client, user_auth_token, mock_user, monkeypatch):

@@ -20,17 +20,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import (
     SESSION_COOKIE_NAME,
+    decode_access_token,
     create_access_token,
     session_cookie_kwargs,
     verify_password,
 )
 from app.core.config import settings
-from app.core.deps import get_current_user
+from app.core.deps import _token_from_request, get_current_user
 from app.db.session import get_db
 from app.middleware.rate_limit import limiter
 from app.models.user import User as UserModel
-from app.schemas.user import User, UserCreate
+from app.schemas.user import AuthMe, User, UserCreate
 from app.services import user_presence
+from app.services.local_workspace import (
+    LOCAL_SESSION_SCOPE,
+    LOCAL_WORKSPACE_ID,
+    ensure_local_workspace_user,
+    local_workspace_enabled,
+)
 from app.services.kllm_autoload import schedule_login_preload
 from app.services.sync_engine import _login_reconciliation
 from app.services.user_service import user_service
@@ -185,6 +192,46 @@ async def login(
             "github_username": user.github_username,
             "onboarding_completed": bool(getattr(user, "onboarding_completed", False)),
         },
+    }
+
+
+@router.post("/local-session", response_model=dict)
+@limiter.limit("20/minute")
+async def local_session(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Start the zero-sign-in local workspace session.
+
+    Only available on self-hosted installs that enable both local repositories
+    and ``LOCAL_NO_AUTH_MODE``. The issued token carries the ``local`` scope, so
+    GitHub-backed routes reject it instead of failing further down.
+    """
+    if not local_workspace_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Local workspace sign-in is not available on this deployment. "
+                "Sign in with GitHub instead."
+            ),
+        )
+
+    user = await ensure_local_workspace_user(db)
+    expires = timedelta(minutes=60 * 24)
+    token = create_access_token(
+        subject=user.id,
+        expires_delta=expires,
+        token_version=int(getattr(user, "token_version", 0) or 0),
+        scope=LOCAL_SESSION_SCOPE,
+    )
+    _set_session_cookie(response, token)
+
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "is_local_mode": True,
+        "user": User.model_validate(user).model_dump(mode="json"),
     }
 
 
@@ -464,10 +511,23 @@ async def oauth_start(request: Request, response: Response):
     return {"state": state}
 
 
-@router.get("/me", response_model=User)
-async def get_me(current_user: UserModel = Depends(get_current_user)):
+@router.get("/me", response_model=AuthMe)
+async def get_me(
+    request: Request,
+    current_user: UserModel = Depends(get_current_user),
+):
     """Current session identity (drives cookie-session restore after reload)."""
-    return User.model_validate(current_user, from_attributes=True)
+    payload: dict = {}
+    token = await _token_from_request(request, None)
+    if token:
+        try:
+            payload = decode_access_token(token)
+        except Exception:
+            payload = {}
+    return AuthMe(
+        **User.model_validate(current_user, from_attributes=True).model_dump(),
+        is_local_mode=payload.get("scope") == LOCAL_SESSION_SCOPE,
+    )
 
 
 @router.post("/logout", response_model=dict)

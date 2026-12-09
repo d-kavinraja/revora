@@ -23,12 +23,16 @@ class ApiKeyService:
     async def create(
         self, db: AsyncSession, user_id: uuid.UUID, key_in: ApiKeyCreate
     ) -> ApiKey:
-        encrypted_key = encryption_service.encrypt(key_in.api_key)
+        raw_key = (key_in.api_key or "").strip()
+        encrypted_key = encryption_service.encrypt(raw_key) if raw_key else ""
         db_obj = ApiKey(
             user_id=user_id,
             provider=key_in.provider,
             label=key_in.label,
             encrypted_key=encrypted_key,
+            endpoint_kind=key_in.endpoint_kind,
+            base_url=key_in.base_url,
+            model_hints=list(key_in.model_hints or []),
         )
         db.add(db_obj)
         await db.commit()
@@ -39,12 +43,17 @@ class ApiKeyService:
         self, db: AsyncSession, db_obj: ApiKey, obj_in: ApiKeyUpdate
     ) -> ApiKey:
         update_data = obj_in.model_dump(exclude_unset=True)
-        if update_data.get("api_key"):
-            db_obj.encrypted_key = encryption_service.encrypt(
-                update_data.pop("api_key")
-            )
+        if "api_key" in update_data:
+            raw_key = (update_data.pop("api_key") or "").strip()
+            if raw_key:
+                db_obj.encrypted_key = encryption_service.encrypt(raw_key)
+            elif db_obj.endpoint_kind == "openai_compatible":
+                db_obj.encrypted_key = ""
+        if "model_hints" in update_data:
+            db_obj.model_hints = list(update_data.pop("model_hints") or [])
         for field, value in update_data.items():
-            setattr(db_obj, field, value)
+            if field in {"label", "base_url", "is_valid", "is_enabled"}:
+                setattr(db_obj, field, value)
         db.add(db_obj)
         await db.commit()
         await db.refresh(db_obj)

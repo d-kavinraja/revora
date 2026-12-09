@@ -16,6 +16,7 @@ const SETTINGS_TABS: { href: string; label: string; feature?: string }[] = [
   { href: '/settings/providers', label: 'Providers' },
   { href: '/settings/kllm', label: 'kLLM', feature: 'kllm_page' },
   { href: '/settings/routing', label: 'Routing' },
+  { href: '/settings/review-policy', label: 'Review policy' },
   { href: '/settings/health', label: 'Health' },
   { href: '/settings/usage', label: 'Usage', feature: 'usage' },
   { href: '/settings/analytics', label: 'Analytics', feature: 'analytics' },
@@ -48,7 +49,7 @@ export function SettingsShell() {
                   active
                     ? 'border-brand text-brand'
                     : disabled
-                      ? 'cursor-not-allowed border-transparent text-muted-foreground/50'
+                      ? 'cursor-not-allowed border-transparent text-muted-foreground'
                       : 'border-transparent text-muted-foreground hover:text-foreground'
                 }`}
               >

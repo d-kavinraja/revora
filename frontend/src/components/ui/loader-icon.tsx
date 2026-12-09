@@ -22,7 +22,7 @@ export interface LoaderIconHandle {
 }
 
 interface LoaderIconProps extends Omit<
- HTMLAttributes<HTMLDivElement>,
+ HTMLAttributes<HTMLSpanElement>,
  | "color"
  | "onDrag"
  | "onDragStart"
@@ -67,7 +67,7 @@ const LoaderIcon = forwardRef<LoaderIconHandle, LoaderIconProps>(
   });
 
   const handleEnter = useCallback(
-   (e: React.MouseEvent<HTMLDivElement>) => {
+   (e: React.MouseEvent<HTMLSpanElement>) => {
     if (!isAnimated || reduced || animate) return;
     if (!isControlled.current) controls.start("animate");
     else onMouseEnter?.(e);
@@ -76,7 +76,7 @@ const LoaderIcon = forwardRef<LoaderIconHandle, LoaderIconProps>(
   );
 
   const handleLeave = useCallback(
-   (e: React.MouseEvent<HTMLDivElement>) => {
+   (e: React.MouseEvent<HTMLSpanElement>) => {
     if (animate) return;
     if (!isControlled.current) controls.start("normal");
     else onMouseLeave?.(e);
@@ -102,7 +102,7 @@ const LoaderIcon = forwardRef<LoaderIconHandle, LoaderIconProps>(
 
   return (
    <LazyMotion features={domMin} strict>
-    <m.div
+    <m.span
      className={cn("inline-flex items-center justify-center", className)}
      onMouseEnter={handleEnter}
      onMouseLeave={handleLeave}
@@ -132,7 +132,7 @@ const LoaderIcon = forwardRef<LoaderIconHandle, LoaderIconProps>(
       <m.path d="M2 12h4" />
       <m.path d="m4.9 4.9 2.9 2.9" />
      </m.svg>
-    </m.div>
+    </m.span>
    </LazyMotion>
   );
  },

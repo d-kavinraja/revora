@@ -2,8 +2,7 @@
  * Feature-flag to dashboard-page routing.
  *
  * A feature message belongs on the page for its own feature only. Keep the
- * more specific prefixes before their parents (`/model-lab/mouthmap` before
- * `/model-lab`) so the first match always wins.
+ * more specific prefixes before their parents so the first match always wins.
  *
  * Keep this list in sync with FEATURE_META when a new feature page is added.
  */
@@ -49,29 +48,9 @@ export const FEATURE_PAGE_ROUTES: readonly FeaturePageRoute[] = [
     features: ['routing_mapping'],
   },
   {
-    prefix: '/model-lab/mouthmap',
-    features: ['mouthmap'],
-    gateFeature: 'mouthmap',
-  },
-  {
-    prefix: '/model-lab/botaniq',
-    features: ['botaniq'],
-    gateFeature: 'botaniq',
-  },
-  {
-    prefix: '/model-lab',
-    features: ['model_lab'],
-    gateFeature: 'model_lab',
-  },
-  {
     prefix: '/reviews',
     features: ['reviews', 'review_initiation'],
     gateFeature: 'reviews',
-  },
-  {
-    prefix: '/settings/kllm-cloud',
-    features: ['kllm_cloud_page'],
-    gateFeature: 'kllm_cloud_page',
   },
   {
     prefix: '/settings/kllm',

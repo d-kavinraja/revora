@@ -114,6 +114,86 @@ class GitHubService:
             )
         return result
 
+    async def get_pull_request_files(
+        self,
+        repo_full_name: str,
+        pr_number: int,
+        installation_id: int,
+        limit: int = 300,
+    ) -> list[dict[str, Any]]:
+        """Fetch bounded changed-file metadata for a pull request.
+
+        Returns only display-safe fields. Patches and file contents are not
+        retained, and tokens never leave this module.
+        """
+        limit = max(1, min(int(limit or 300), 300))
+        cache_key = f"github:pr-files:{repo_full_name}:{pr_number}:{limit}"
+
+        cached = await memory_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        files: list[dict[str, Any]] = []
+        try:
+            token = await github_app_auth.get_installation_token(installation_id)
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                page = 1
+                while len(files) < limit and page <= 3:
+                    url = (
+                        f"https://api.github.com/repos/{repo_full_name}"
+                        f"/pulls/{pr_number}/files"
+                    )
+                    response = await client.get(
+                        url,
+                        headers=headers,
+                        params={"per_page": 100, "page": page},
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    if not isinstance(payload, list) or not payload:
+                        break
+                    for item in payload:
+                        if len(files) >= limit:
+                            break
+                        if not isinstance(item, dict):
+                            continue
+                        filename = str(item.get("filename") or "")
+                        if not filename:
+                            continue
+                        files.append(
+                            {
+                                "filename": filename[:500],
+                                "status": str(item.get("status") or "modified")[:30],
+                                "additions": int(item.get("additions") or 0),
+                                "deletions": int(item.get("deletions") or 0),
+                                "changes": int(item.get("changes") or 0),
+                                "previous_filename": (
+                                    str(item.get("previous_filename"))[:500]
+                                    if item.get("previous_filename")
+                                    else None
+                                ),
+                            }
+                        )
+                    if len(payload) < 100:
+                        break
+                    page += 1
+
+            await memory_cache.set(cache_key, files, ttl_seconds=PR_CACHE_TTL)
+            return files
+        except Exception as e:
+            logger.warning(
+                "Failed to fetch files for PR %s#%s: %s",
+                repo_full_name,
+                pr_number,
+                sanitize_error_message(e),
+            )
+            return []
+
     async def invalidate_pr_cache(self, repo_full_name: str, pr_number: int) -> None:
         """Drop the cached PR state so the next request fetches fresh data.
 
@@ -123,6 +203,9 @@ class GitHubService:
         """
         cache_key = f"github:pr:{repo_full_name}:{pr_number}"
         await memory_cache.delete(cache_key)
+        await memory_cache.delete(
+            f"github:pr-files:{repo_full_name}:{pr_number}:300"
+        )
 
 
 github_service = GitHubService()

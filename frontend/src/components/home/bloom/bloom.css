@@ -555,7 +555,7 @@ body.bloom-page {
 }
 
 /* --------------------------------------------------------------------------
-   Repository preview + hosted models showcases
+   Repository preview + managed model showcases
    -------------------------------------------------------------------------- */
 
 .bloom .preview,
@@ -875,7 +875,7 @@ body.bloom-page {
   font-size: 11px;
 }
 
-/* Hosted model cards */
+/* Managed model cards */
 .bloom .model-card {
   overflow: hidden;
 }

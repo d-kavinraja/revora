@@ -31,8 +31,14 @@ async def create_execution(
     base_branch: str | None = None,
     head_branch: str | None = None,
     pr_number: int | None = None,
+    source: str = "github",
 ) -> ReviewExecution:
-    """Create a new execution for a review with the next execution number."""
+    """Create a new execution for a review with the next execution number.
+
+    source is explicit ("github" or "local") so execution history and
+    analytics never have to infer where a run came from by looking at a
+    nullable PR number.
+    """
     next_number = await db.scalar(
         select(func.coalesce(func.max(ReviewExecution.execution_number), 0)).where(
             ReviewExecution.review_id == review_id
@@ -53,6 +59,7 @@ async def create_execution(
         base_branch=base_branch,
         head_branch=head_branch,
         pr_number=pr_number,
+        source=source,
     )
     db.add(execution)
     await db.flush()

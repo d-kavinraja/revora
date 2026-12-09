@@ -18,7 +18,13 @@ import pytest
 # We inject a mock before any app.* import triggers app.ai.llm -> litellm.
 _mock_litellm = MagicMock()
 _mock_litellm.completion = AsyncMock()
-sys.modules["litellm"] = _mock_litellm
+# ``app.services.model_discovery`` may already hold the real (imported) module,
+# so the catalogue it reads must be answerable from this mock as well. Without
+# a real mapping here, `litellm.model_cost.get(...)` returns a Mock, which is
+# truthy and would be read as a hit with no token limits.
+_mock_litellm.model_cost = {}
+if "litellm" not in sys.modules:
+    sys.modules["litellm"] = _mock_litellm
 
 # Also pre-load app.pipeline so patch.object() can resolve its attributes
 # ---------------------------------------------------------------------------

@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Sidebar } from '@/components/layout/sidebar';
+import { LocalModeGuard } from '@/components/layout/local-mode-guard';
+import { LocalModeSwitchGuard } from '@/components/layout/local-mode-switch-guard';
 import { DotGrid } from '@/components/ui/DotGrid';
 import TargetCursor from '@/components/ui/TargetCursor';
 import { useThemeStore } from '@/store/useThemeStore';
@@ -10,6 +12,7 @@ import { useAuthStore } from '@/store/useAuthStore';
 import { checkHealth } from '@/lib/api';
 import { claimWakeRedirect } from '@/lib/wake-guard';
 import { MaintenanceBanner } from '@/components/shared/maintenance-banner';
+import { StorageMigrationGate } from '@/components/shared/storage-migration-gate';
 import { FeatureNoticeBanner } from '@/components/shared/feature-notice-banner';
 import { usePlatformFeatures } from '@/lib/use-platform-features';
 import { useOnboarding } from '@/hooks/use-onboarding';
@@ -23,6 +26,29 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const { theme } = useThemeStore();
   const isLight = theme === 'light';
+
+  // The background dot grid is tinted from the theme tokens declared in
+  // globals.css (--app-dot-base / --app-dot-active), so the light pattern stays
+  // a faint texture instead of heavy specks behind the cards. Re-read whenever
+  // the theme class on <html> changes.
+  const [dotColors, setDotColors] = useState({
+    base: 'rgba(15, 23, 42, 0.06)',
+    active: 'rgba(99, 102, 241, 0.45)',
+  });
+  useEffect(() => {
+    const read = () => {
+      const styles = getComputedStyle(document.documentElement);
+      setDotColors({
+        base: styles.getPropertyValue('--app-dot-base').trim() || 'rgba(15, 23, 42, 0.06)',
+        active:
+          styles.getPropertyValue('--app-dot-active').trim() || 'rgba(99, 102, 241, 0.45)',
+      });
+    };
+    read();
+    // The class swap happens after the store change; one frame later is enough.
+    const frame = window.requestAnimationFrame(read);
+    return () => window.cancelAnimationFrame(frame);
+  }, [isLight]);
   const router = useRouter();
   const pathname = usePathname();
   const { isAuthenticated, sessionChecked, restoreReason, logout, user } = useAuthStore();
@@ -88,10 +114,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     })();
   }, [sessionChecked, isAuthenticated, restoreReason, logout, router, pathname]);
 
-  const isModelLab = pathname.startsWith('/model-lab');
-  // The chat page has its own full-bleed background. The shared dotted canvas
-  // is hidden there only; every other dashboard route keeps it unchanged.
+  // The chat page has its own full-bleed background. Settings pages are quiet
+  // config surfaces where the dot canvas competes with form copy, so both
+  // routes skip it; every other dashboard route keeps it unchanged.
   const isChat = pathname === '/chat';
+  const isSettings = pathname.startsWith('/settings');
 
   return (
     <div
@@ -101,23 +128,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           : "min-h-[calc(100dvh-var(--revora-announcement-height,0px))] bg-background text-foreground flex w-full relative"
       }
     >
-      {!isModelLab && (
-        <TargetCursor
-          spinDuration={2}
-          hideDefaultCursor={true}
-          parallaxOn={true}
-          cursorColor={isLight ? '#6366f1' : '#a855f7'}
-          cursorColorOnTarget={isLight ? '#4338ca' : '#d8b4fe'}
-        />
-      )}
-      {/* Background DotGrid — hidden on /chat only */}
-      {!isChat && (
+      <TargetCursor
+        spinDuration={2}
+        hideDefaultCursor={true}
+        parallaxOn={true}
+        cursorColor={isLight ? '#6366f1' : '#a855f7'}
+        cursorColorOnTarget={isLight ? '#4338ca' : '#d8b4fe'}
+      />
+      {/* Background DotGrid — hidden on /chat and settings routes */}
+      {!isChat && !isSettings && (
         <div className="fixed inset-0 z-0 pointer-events-none">
           <DotGrid
             dotSize={8}
             gap={24}
-            baseColor={isLight ? '#e2e8f0' : '#1e293b'}
-            activeColor={isLight ? '#6366f1' : '#8b5cf6'}
+            baseColor={dotColors.base}
+            activeColor={dotColors.active}
             proximity={120}
             shockRadius={200}
             shockStrength={5}
@@ -142,7 +167,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <FeatureNoticeBanner />
           </>
         )}
-        {children}
+        {/* Blocks /local-repositories and every other data route while a
+            PostgreSQL -> JSON export is outstanding; renders nothing otherwise. */}
+        <div className="px-4 pt-3 sm:px-6">
+          <StorageMigrationGate />
+        </div>
+        <LocalModeGuard>
+          <LocalModeSwitchGuard>{children}</LocalModeSwitchGuard>
+        </LocalModeGuard>
       </main>
       {!isChat && <OnboardingHelpButton onClick={openTour} isChat={false} />}
       <OnboardingTour open={tourOpen} onClose={closeTour} mode="modal" />

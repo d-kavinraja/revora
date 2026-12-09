@@ -5,11 +5,12 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useRouter } from 'next/navigation';
-import { LayoutGridIcon, FolderIcon, ClipboardIcon, KeyIcon, GlobeIcon, ChartBarIcon, ActivityIcon, GitBranchIcon, LogoutIcon, MenuIcon, XIcon, TrendingUpIcon, BookOpenIcon, BrainIcon, ZapIcon, MessageCircleIcon } from '@animateicons/react/lucide';
-import { CloudLightning } from 'lucide-react';
+import { LayoutGridIcon, FolderIcon, ClipboardIcon, KeyIcon, GlobeIcon, ChartBarIcon, ActivityIcon, GitBranchIcon, LogoutIcon, MenuIcon, XIcon, TrendingUpIcon, BookOpenIcon, ZapIcon, MessageCircleIcon, ShieldCheckIcon, BoxIcon } from '@animateicons/react/lucide';
+import { ArrowRight, HardDrive } from 'lucide-react';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { useEffect, useRef, useState } from 'react';
 import { useChatModes } from '@/lib/use-chat-modes';
+import { LOCAL_MODE_ROUTES } from '@/components/layout/local-mode-guard';
 import { usePlatformFeatures, isFeatureEnabled } from '@/lib/use-platform-features';
 
 // `feature` links a nav entry to a platform flag (§11.1); entries without one
@@ -21,21 +22,14 @@ type NavLink = {
   feature?: string;
 };
 
-// lucide's CloudLightning has no animation handle; the nav item still passes
-// `isAnimated` and a ref, so a thin wrapper drops the unsupported prop before
-// it can reach the DOM.
-function CloudNavIcon({ size }: { size?: number; isAnimated?: boolean }) {
-  return <CloudLightning size={size} />;
-}
-
 const navLinks: NavLink[] = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutGridIcon },
   { href: '/repositories', label: 'Repositories', icon: FolderIcon },
+  { href: '/local-repositories', label: 'Local Repositories', icon: BoxIcon },
   { href: '/reviews', label: 'Reviews', icon: ClipboardIcon },
   { href: '/usage', label: 'Usage', icon: ChartBarIcon, feature: 'usage' },
   { href: '/analytics', label: 'Analytics', icon: TrendingUpIcon, feature: 'analytics' },
   { href: '/chat', label: 'Chat', icon: MessageCircleIcon, feature: 'chat' },
-  { href: '/model-lab', label: 'Model lab', icon: BrainIcon, feature: 'model_lab' },
   { href: '/guide', label: 'Setup guide', icon: BookOpenIcon, feature: 'guide' },
 ];
 
@@ -43,8 +37,8 @@ const bottomLinks: NavLink[] = [
   { href: '/settings/api-keys', label: 'API keys', icon: KeyIcon },
   { href: '/settings/providers', label: 'Providers', icon: GlobeIcon },
   { href: '/settings/kllm', label: 'kLLM', icon: ZapIcon, feature: 'kllm_page' },
-  { href: '/settings/kllm-cloud', label: 'kLLM Cloud', icon: CloudNavIcon as unknown as typeof LayoutGridIcon, feature: 'kllm_cloud_page' },
   { href: '/settings/routing', label: 'Routing', icon: GitBranchIcon },
+  { href: '/settings/review-policy', label: 'Review policy', icon: ShieldCheckIcon },
   { href: '/settings/health', label: 'Health', icon: ActivityIcon },
 ];
 
@@ -57,6 +51,7 @@ function NavLinkItem({ href, label, icon: Icon, isActive, collapsed, isNew, isDi
       href={href}
       onMouseEnter={() => iconRef.current?.startAnimation()}
       onMouseLeave={() => iconRef.current?.stopAnimation()}
+      aria-current={isActive ? 'page' : undefined}
       title={
         isDisabled
           ? `${label} — unavailable`
@@ -67,14 +62,14 @@ function NavLinkItem({ href, label, icon: Icon, isActive, collapsed, isNew, isDi
             : undefined
       }
       aria-label={isNew ? `${label} — New` : isDisabled ? `${label} — unavailable` : undefined}
-      className={`cursor-target${isNew ? ' relative group/modellab model-lab-card' : ''} flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 ${
+      className={`cursor-target group/nav${isNew ? ' relative group/navnew nav-new-card' : ''} flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 ${
         collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
       } ${
         isDisabled && !isActive
-          ? 'text-foreground/45 hover:text-foreground/70 hover:bg-white/[0.03]'
+          ? 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05]'
           : isActive
-            ? 'bg-brand/15 text-brand shadow-[inset_0_0_0_1px_rgba(99,102,241,0.2)]'
-            : 'text-foreground/70 hover:text-foreground hover:bg-white/[0.04]'
+            ? 'bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
+            : 'text-foreground/70 hover:text-foreground hover:bg-foreground/[0.06]'
       }`}
     >
       <span className={isActive ? 'text-brand' : 'text-foreground/70'}>
@@ -82,13 +77,13 @@ function NavLinkItem({ href, label, icon: Icon, isActive, collapsed, isNew, isDi
       </span>
       {!collapsed && <span className="truncate">{label}</span>}
       {isNew && !collapsed && (
-        <span className="model-lab-new-badge" aria-hidden="true">
-          <span className="model-lab-new-label">New</span>
-          <span className="model-lab-new-sparkle">✦</span>
+        <span className="nav-new-badge" aria-hidden="true">
+          <span className="nav-new-label">New</span>
+          <span className="nav-new-sparkle">✦</span>
         </span>
       )}
       {isNew && collapsed && (
-        <span className="model-lab-new-badge model-lab-new-badge--dot" aria-hidden="true" />
+        <span className="nav-new-badge nav-new-badge--dot" aria-hidden="true" />
       )}
       {isActive && !collapsed && (
         <div className="ml-auto w-1.5 h-1.5 rounded-full bg-brand" />
@@ -104,6 +99,7 @@ function BottomLinkItem({ href, label, icon: Icon, isActive, collapsed, isDisabl
       href={href}
       onMouseEnter={() => iconRef.current?.startAnimation()}
       onMouseLeave={() => iconRef.current?.stopAnimation()}
+      aria-current={isActive ? 'page' : undefined}
       title={
         isDisabled
           ? `${label} — unavailable`
@@ -114,14 +110,14 @@ function BottomLinkItem({ href, label, icon: Icon, isActive, collapsed, isDisabl
             : undefined
       }
       aria-label={isNew ? `${label} — New` : isDisabled ? `${label} — unavailable` : undefined}
-      className={`cursor-target${isNew ? ' relative group/modellab model-lab-card' : ''} flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 ${
+      className={`cursor-target group/nav${isNew ? ' relative group/navnew nav-new-card' : ''} flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 ${
         collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
       } ${
         isDisabled && !isActive
-          ? 'text-foreground/45 hover:text-foreground/70 hover:bg-white/[0.03]'
+          ? 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05]'
           : isActive
-            ? 'bg-brand/15 text-brand shadow-[inset_0_0_0_1px_rgba(99,102,241,0.2)]'
-            : 'text-foreground/70 hover:text-foreground hover:bg-white/[0.04]'
+            ? 'bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
+            : 'text-foreground/70 hover:text-foreground hover:bg-foreground/[0.06]'
       }`}
     >
       <span className={isActive ? 'text-brand' : 'text-foreground/70'}>
@@ -129,13 +125,13 @@ function BottomLinkItem({ href, label, icon: Icon, isActive, collapsed, isDisabl
       </span>
       {!collapsed && <span className="truncate">{label}</span>}
       {isNew && !collapsed && (
-        <span className="model-lab-new-badge" aria-hidden="true">
-          <span className="model-lab-new-label">New</span>
-          <span className="model-lab-new-sparkle">✦</span>
+        <span className="nav-new-badge" aria-hidden="true">
+          <span className="nav-new-label">New</span>
+          <span className="nav-new-sparkle">✦</span>
         </span>
       )}
       {isNew && collapsed && (
-        <span className="model-lab-new-badge model-lab-new-badge--dot" aria-hidden="true" />
+        <span className="nav-new-badge nav-new-badge--dot" aria-hidden="true" />
       )}
     </Link>
   );
@@ -143,7 +139,7 @@ function BottomLinkItem({ href, label, icon: Icon, isActive, collapsed, isDisabl
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { user, logout } = useAuthStore();
+  const { user, logout, isLocalMode } = useAuthStore();
   const router = useRouter();
   const logoutIconRef = useRef<IconHandle>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -181,8 +177,16 @@ export function Sidebar() {
     router.replace('/login');
   };
 
+  // A local review opens on the shared review page, whose canonical URL starts
+  // with /reviews. A local session therefore keeps Local Repositories
+  // highlighted while it reads its own review, so the rail never ends up with
+  // no selected item after "Review changes".
+  const sectionPath =
+    isLocalMode && /^\/reviews\/[^/]+\/?$/.test(pathname)
+      ? '/local-repositories'
+      : pathname;
   const isActive = (href: string) =>
-    pathname === href || pathname.startsWith(href + '/');
+    sectionPath === href || sectionPath.startsWith(href + '/');
 
   const { data: features } = usePlatformFeatures();
   const { data: chatModes } = useChatModes();
@@ -190,9 +194,21 @@ export function Sidebar() {
     feature === 'chat'
       ? !chatModes?.temporary_enabled && !chatModes?.persistent_enabled
       : !!feature && !isFeatureEnabled(features, feature);
-  // All links stay visible; feature availability only affects styling/state.
-  const visibleNavLinks = navLinks;
-  const visibleBottomLinks = bottomLinks;
+  // The local workspace only offers routes that work without GitHub (local
+  // checkouts, chat/Model lab on BYOK providers, settings). Cloud surfaces are
+  // hidden rather than shown disabled: a local user must never hit a dead end.
+  const allowedInLocalMode = (href: string) =>
+    LOCAL_MODE_ROUTES.some(
+      (route) => href === route || href.startsWith(`${route}/`),
+    );
+  const visibleNavLinks = isLocalMode
+    ? navLinks.filter((link) => allowedInLocalMode(link.href))
+    : // GitHub mode is a GitHub workspace: local checkouts live in their own
+      // mode, which has its own session and its own navigation.
+      navLinks.filter((link) => link.href !== '/local-repositories');
+  const visibleBottomLinks = isLocalMode
+    ? bottomLinks.filter((link) => allowedInLocalMode(link.href))
+    : bottomLinks;
 
   const sidebarWidth = collapsed ? 'w-[68px]' : 'w-[240px]';
 
@@ -252,7 +268,7 @@ export function Sidebar() {
             </button>
             <button
               onClick={() => setCollapsed(!collapsed)}
-              className="hidden md:flex p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-white/[0.04] transition-colors"
+              className="hidden md:flex p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] transition-colors"
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             >
               <MenuIcon size={14} />
@@ -269,7 +285,7 @@ export function Sidebar() {
           {visibleNavLinks.map((link) => (
             <NavLinkItem
               key={link.href}
-              isNew={link.href === '/model-lab' || link.href === '/chat'}
+              isNew={link.href === '/chat'}
               href={link.href}
               label={link.label}
               icon={link.icon}
@@ -294,36 +310,71 @@ export function Sidebar() {
               isActive={isActive(link.href)}
               collapsed={collapsed}
               isDisabled={isDisabled(link.feature)}
-              isNew={link.href === '/settings/kllm' || link.href === '/settings/kllm-cloud'}
+              isNew={link.href === '/settings/kllm'}
             />
           ))}
         </nav>
 
         <div className="p-3 border-t border-sidebar-border">
-          <Link
-            href="/profile"
-            className={`cursor-target flex items-center gap-3 rounded-lg px-2 py-2 mb-2 transition-colors hover:bg-white/[0.04] ${collapsed ? 'justify-center' : ''}`}
-          >
-            {avatarSrc ? (
-              // eslint-disable-next-line @next/next/no-img-element -- external avatar URLs may not be in next/image remotePatterns
-              <img
-                src={avatarSrc}
-                alt={user?.name ?? 'User'}
-                onError={() => setBrokenAvatarSrc(avatarSrc)}
-                className="w-8 h-8 rounded-full object-cover shrink-0"
-              />
-            ) : (
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand to-brand-hover flex items-center justify-center uppercase font-bold text-xs text-white shrink-0">
-                {user?.name?.charAt(0) ?? '?'}
+          {isLocalMode ? (
+            // Local workspace: identity is the machine, not an account. The
+            // upgrade path to GitHub stays one click away.
+            <div data-local-workspace-badge className="mb-2 rounded-lg border border-border bg-surface-2/60 px-2.5 py-2">
+              <div className={`flex items-center gap-2 ${collapsed ? 'justify-center' : ''}`}>
+                <span
+                  aria-hidden="true"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand"
+                >
+                  <HardDrive size={14} />
+                </span>
+                {!collapsed && (
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-foreground truncate">
+                      Local Workspace
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-muted-foreground">
+                      this machine only
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-            {!collapsed && (
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-foreground truncate">{user?.name}</div>
-                <div className="text-xs text-foreground/70 truncate">{user?.email}</div>
-              </div>
-            )}
-          </Link>
+              {!collapsed && (
+                <Link
+                  href="/login"
+                  data-upgrade-github
+                  className="mt-2 flex items-center gap-1.5 rounded-md px-1 py-1 text-[11px] font-medium text-brand transition-colors hover:text-brand-hover hover:underline"
+                >
+                  <ArrowRight size={11} aria-hidden="true" />
+                  Sign in with GitHub
+                </Link>
+              )}
+            </div>
+          ) : (
+            <Link
+              href="/profile"
+              className={`cursor-target flex items-center gap-3 rounded-lg px-2 py-2 mb-2 transition-colors hover:bg-foreground/[0.07] ${collapsed ? 'justify-center' : ''}`}
+            >
+              {avatarSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element -- external avatar URLs may not be in next/image remotePatterns
+                <img
+                  src={avatarSrc}
+                  alt={user?.name ?? 'User'}
+                  onError={() => setBrokenAvatarSrc(avatarSrc)}
+                  className="w-8 h-8 rounded-full object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-brand to-brand-hover flex items-center justify-center uppercase font-bold text-xs text-white shrink-0">
+                  {user?.name?.charAt(0) ?? '?'}
+                </div>
+              )}
+              {!collapsed && (
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-foreground truncate">{user?.name}</div>
+                  <div className="text-xs text-muted-foreground truncate">{user?.email}</div>
+                </div>
+              )}
+            </Link>
+          )}
           <button
             onClick={handleLogoutClick}
             onMouseEnter={() => logoutIconRef.current?.startAnimation()}
@@ -346,7 +397,7 @@ export function Sidebar() {
             <div className="flex justify-end gap-3 mt-4">
               <button
                 onClick={() => setIsLogoutModalOpen(false)}
-                className="cursor-target px-4 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-white/[0.04] transition-colors"
+                className="cursor-target px-4 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] transition-colors"
               >
                 Cancel
               </button>

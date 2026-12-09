@@ -1,15 +1,34 @@
 import logging
-import os
 
+from app.core.constants import is_vendored_path
 from app.indexing.models import RepositoryIndex
-from app.retrieval.graph_traversal import graph_traversal
 from app.retrieval.models import RetrievalConfig, RetrievalResult, RetrievedContext
+from app.retrieval.module_resolver import (
+    build_module_index,
+    importing_files,
+    strip_prefix,
+    transitive_neighbours,
+)
 from app.retrieval.retrievers.base_retriever import BaseRetriever
+from app.retrieval.retrievers.file_reader import read_repo_file
 
 logger = logging.getLogger(__name__)
 
+#: Score for a file that imports a seed directly (the blast radius).
+_IMPACT_SCORE = 0.8
+_DEPTH_PENALTY = 0.15
+
 
 class ImpactRetriever(BaseRetriever):
+    """Files that would be affected by a change to a seed file.
+
+    The reverse view of the import graph: not "what does this file use" but
+    "who uses this file". It used to walk ``import_graph`` backwards and keep
+    only ``file:`` neighbours, which the graph never produces, so it reported
+    nothing; the reverse relation is now derived from the same lexical
+    resolution the import retriever uses, so both directions always agree.
+    """
+
     @property
     def name(self) -> str:
         return "impact_retriever"
@@ -21,66 +40,50 @@ class ImpactRetriever(BaseRetriever):
     ) -> list[RetrievedContext]:
         index: RepositoryIndex | None = getattr(result, "_index", None)
         repo_path = getattr(result, "_repo_path", ".")
-        changed_files = getattr(result, "_changed_file_paths", [])
+        changed_files = [
+            strip_prefix(str(path), "file")
+            for path in (getattr(result, "_changed_file_paths", []) or [])
+        ]
 
-        if index is None:
+        if index is None or not changed_files:
             return []
 
-        contexts = []
-        visited: set[str] = set()
+        module_index = build_module_index(
+            index.import_graph, getattr(index, "file_graph", None), repo_path
+        )
+        adjacency = importing_files(module_index, index.import_graph)
 
-        for changed_file in changed_files:
-            file_id = f"file:{changed_file}"
-
-            dependents = graph_traversal.reachable_nodes(
-                index.import_graph,
-                file_id,
-                edge_type_filter="imports",
-                reverse=True,
-            )
-
-            for dep_id in dependents:
-                if dep_id in visited or not dep_id.startswith("file:"):
-                    continue
-                visited.add(dep_id)
-
-                dep_file = dep_id.replace("file:", "", 1)
-                if dep_file in changed_files:
-                    continue
-
-                content = self._read_file(repo_path, dep_file, max_lines=100)
-                if content:
-                    contexts.append(
-                        RetrievedContext(
-                            file_path=dep_file,
-                            content=content,
-                            relevance_score=0.5,
-                            source="impact",
-                            metadata={
-                                "impact_type": "dependent",
-                                "triggered_by": changed_file,
-                            },
-                        )
-                    )
-
-        logger.info(
-            f"ImpactRetriever: {len(contexts)} dependents found for {len(changed_files)} changed files"
+        limit = max(0, int(config.max_related_files))
+        dependents = transitive_neighbours(
+            changed_files,
+            adjacency,
+            max_depth=max(1, int(config.max_depth)),
+            limit=limit,
         )
 
-        return contexts[: config.max_related_files]
-
-    def _read_file(
-        self, repo_path: str, file_path: str, max_lines: int = 100
-    ) -> str | None:
-        full_path = os.path.join(repo_path, file_path)
-        try:
-            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()
-            if len(lines) > max_lines:
-                return (
-                    "".join(lines[:max_lines])
-                    + f"\n... [{len(lines) - max_lines} more lines]"
+        contexts: list[RetrievedContext] = []
+        for dependent, hop in dependents:
+            content = read_repo_file(repo_path, dependent, max_lines=100)
+            if not content:
+                continue
+            contexts.append(
+                RetrievedContext(
+                    file_path=dependent,
+                    content=content,
+                    relevance_score=max(0.2, _IMPACT_SCORE - (hop * _DEPTH_PENALTY)),
+                    source="impact",
+                    metadata={
+                        "impact_type": "dependent",
+                        "impact_depth": hop,
+                        "triggered_by": sorted(changed_files)[:20],
+                        "vendored": is_vendored_path(dependent),
+                    },
                 )
-            return "".join(lines)
-        except OSError:
-            return None
+            )
+
+        logger.debug(
+            "ImpactRetriever: %d dependents for %d seeds",
+            len(contexts),
+            len(changed_files),
+        )
+        return contexts

@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from app.retrieval.compression.base_strategy import BaseCompressionStrategy
 from app.retrieval.compression.budget_allocator import budget_allocator
@@ -19,11 +21,31 @@ class CompressionEngine:
         self._strategies.append(strategy)
         logger.info(f"Registered compression strategy: {strategy.name}")
 
+    @contextmanager
+    def _invocation_scope(
+        self, strategies: list[BaseCompressionStrategy]
+    ) -> Iterator[None]:
+        """Enter every per-invocation scope a strategy offers, then leave again."""
+        entered = []
+        try:
+            for strategy in strategies:
+                scope = getattr(strategy, "run", None)
+                if scope is None:
+                    continue
+                manager = scope()
+                manager.__enter__()
+                entered.append(manager)
+            yield
+        finally:
+            for manager in reversed(entered):
+                manager.__exit__(None, None, None)
+
     async def compress(
         self,
         result: RetrievalResult,
         total_budget: int,
     ) -> None:
+        """Compress one retrieval result. Derives no state from earlier calls."""
         if not self._strategies:
             logger.warning("No compression strategies registered")
             return
@@ -36,15 +58,19 @@ class CompressionEngine:
 
         compressed: list = []
 
-        for ctx in all_contexts:
-            current = ctx
-            for strategy in dedup_strategies:
-                deduped = await strategy.safe_compress(current, total_budget)
-                if deduped is None:
-                    break
-                current = deduped
-            else:
-                compressed.append(current)
+        # One private scope per invocation: a strategy that needs per-call state
+        # (dedup) starts empty here and is discarded at the end of the call, so
+        # two retrievals can never deduplicate against each other.
+        with self._invocation_scope(dedup_strategies):
+            for ctx in all_contexts:
+                current = ctx
+                for strategy in dedup_strategies:
+                    deduped = await strategy.safe_compress(current, total_budget)
+                    if deduped is None:
+                        break
+                    current = deduped
+                else:
+                    compressed.append(current)
 
         max_tokens_per_file = max(200, total_budget // max(len(compressed), 1))
 

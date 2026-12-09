@@ -38,17 +38,17 @@ export function BloomModels() {
         <article className="model-card">
           <span className="glass model-glass" aria-hidden="true" />
           <span className="pill">Managed</span>
-          <h3>Hosted models, no key required.</h3>
+          <h3>Managed models, no key required.</h3>
           <p>
             kLLM Cloud starts from <code>qwen3.8-27b</code> and includes Qwen-Coder and
-            Mixtral-8x22B swarm variants. Hosted Ollama covers instant chat. No API key
+            Mixtral-8x22B swarm variants. kLLM covers local inference. No API key
             setup — available when enabled by your deployment.
           </p>
-          <ul className="model-list" aria-label="Hosted model families">
+          <ul className="model-list" aria-label="Managed model families">
             <li>Qwen3.8</li>
             <li>Qwen-Coder</li>
             <li>Mixtral-8x22B</li>
-            <li>Hosted Ollama</li>
+            <li>kLLM Cloud</li>
           </ul>
           <Link className="model-action" href="/chat">
             Try Chat →
@@ -80,8 +80,8 @@ export function BloomModels() {
           <h3>Choose the model per repository.</h3>
           <p>
             Connect your own provider keys and route models per repository from Settings.
-            Model Lab is where you explore Revora&apos;s own trained models, free during the
-            beta trial.
+            Each repository keeps its own mapping, so a private checkout and a public one
+            can run on different models.
           </p>
           <ul className="model-list" aria-label="Bring-your-own-key providers">
             {BYOK_PROVIDERS.map((provider) => (
@@ -95,7 +95,6 @@ export function BloomModels() {
       </div>
 
       <div className="models-actions">
-        <Link href="/model-lab">Explore Model Lab →</Link>
         <Link href="/chat">Try Chat →</Link>
         <a href={REVORA.github.repo} target="_blank" rel="noopener noreferrer">
           View Source on GitHub ↗

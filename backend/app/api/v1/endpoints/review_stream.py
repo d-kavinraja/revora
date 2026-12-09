@@ -55,11 +55,20 @@ async def stream_review_events(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid review ID")
 
+    # Authorize before opening the stream: the event generator filters by
+    # owner, but a local-scope session must never even open a stream for a
+    # GitHub-backed (or another user's) review.
     pr_id = None
     try:
         async with AsyncSessionLocal() as db:
-            result = await db.execute(select(Review.pr_id).where(Review.id == rid))
-            pr_id = result.scalar_one_or_none()
+            from app.api.v1.endpoints.reviews import _ensure_review_access
+
+            review, _pr, _repo = await _ensure_review_access(
+                db, rid, current_user.id
+            )
+            pr_id = review.pr_id
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to resolve PR for review {review_id}: {e}", exc_info=True)
 

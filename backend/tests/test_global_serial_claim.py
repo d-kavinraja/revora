@@ -476,19 +476,20 @@ class TestClaimShapeAndTopology:
         assert 'status.in_([JobStatus.QUEUED, JobStatus.RUNNING])' in source
 
     def test_run_bat_starts_single_embedded_worker(self):
+        """run.bat -> run.ps1 -> uvicorn with the embedded worker (one process)."""
         run_bat = ROOT / "run.bat"
         assert run_bat.exists()
         text = run_bat.read_text(encoding="utf-8")
         # No standalone worker process.
         assert "python -m app.queue.worker" not in text
         assert "app.queue.worker" not in text
-        # run.bat delegates to the Windows launcher, which starts uvicorn with
-        # the embedded worker via the app lifespan and runs migrations first.
-        launcher = ROOT / "scripts" / "dev-backend.ps1"
+        # run.bat is a thin entry point that hands over to the supervisor.
+        assert "run.ps1" in text
+        launcher = ROOT / "run.ps1"
         assert launcher.exists()
-        assert "dev-backend.ps1" in text
         launcher_text = launcher.read_text(encoding="utf-8")
         assert "app.queue.worker" not in launcher_text
+        # The supervisor starts uvicorn, which hosts the embedded worker.
         assert "app.main:app" in launcher_text
         assert "alembic upgrade head" in launcher_text
 
@@ -500,10 +501,15 @@ class TestClaimShapeAndTopology:
         # No standalone worker process (Option 2 single-worker topology).
         assert "python -m app.queue.worker" not in text
         assert "app.queue.worker" not in text
-        # Backend still starts (embedded worker via lifespan).
-        assert "uvicorn app.main:app" in text
-        # Local-dev script still runs migrations before services.
-        assert "alembic upgrade head" in text
+        # Finder shim execs the shared POSIX supervisor in this window.
+        assert "exec ./run.sh" in text
+        supervisor = ROOT / "run.sh"
+        assert supervisor.exists()
+        supervisor_text = supervisor.read_text(encoding="utf-8")
+        assert "app.queue.worker" not in supervisor_text
+        assert "uvicorn app.main:app" in supervisor_text
+        # Migrations still run before services start.
+        assert "alembic upgrade head" in supervisor_text
 
     def test_main_embedded_worker_is_the_single_source(self):
         main_src = (WORKER_PATH.parent.parent / "main.py").read_text(

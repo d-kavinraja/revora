@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.git_utils import GitService
-from app.api.v1.endpoints.reviews import _ensure_review_ownership
+from app.api.v1.endpoints.reviews import _ensure_review_access
 from app.core.deps import get_current_user
 from app.db.session import AsyncSessionLocal, get_db
 from app.models.github import Installation, PullRequest, Repository
@@ -45,7 +45,7 @@ async def verify_review(
         review = review_result.scalars().first()
         if not review:
             raise HTTPException(status_code=404, detail="Review not found")
-        await _ensure_review_ownership(db, review, current_user.id)
+        await _ensure_review_access(db, review.id, current_user.id)
 
         # Clone the repository dynamically using GitService instead of hardcoding
         # The request schema should ideally have clone_url and token, but we assume
@@ -267,7 +267,7 @@ async def get_verification_result(
         review = review_result.scalars().first()
         if not review:
             raise HTTPException(status_code=404, detail="Verification result not found")
-        await _ensure_review_ownership(db, review, current_user.id)
+        await _ensure_review_access(db, review.id, current_user.id)
 
     result = await verification_cache.get_verification_result(str(id))
     if not result:
@@ -288,7 +288,7 @@ async def get_verification_metrics(
         review = review_result.scalars().first()
         if not review:
             raise HTTPException(status_code=404, detail="Metrics not found")
-        await _ensure_review_ownership(db, review, current_user.id)
+        await _ensure_review_access(db, review.id, current_user.id)
 
     result = await verification_cache.get_verification_result(str(id))
     if not result:
@@ -314,7 +314,7 @@ async def get_verification_confidence(
         review = review_result.scalars().first()
         if not review:
             raise HTTPException(status_code=404, detail="Confidence data not found")
-        await _ensure_review_ownership(db, review, current_user.id)
+        await _ensure_review_access(db, review.id, current_user.id)
 
     result = await verification_cache.get_verification_result(str(id))
     if not result:
@@ -334,7 +334,7 @@ async def get_verification_hallucinations(
         review = review_result.scalars().first()
         if not review:
             raise HTTPException(status_code=404, detail="Hallucination data not found")
-        await _ensure_review_ownership(db, review, current_user.id)
+        await _ensure_review_access(db, review.id, current_user.id)
 
     result = await verification_cache.get_verification_result(str(id))
     if not result:

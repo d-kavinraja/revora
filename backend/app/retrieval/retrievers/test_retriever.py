@@ -1,15 +1,87 @@
 import logging
-import os
+from pathlib import PurePosixPath
 
+from app.core.constants import is_vendored_path
 from app.indexing.models import RepositoryIndex
-from app.retrieval.graph_traversal import graph_traversal
 from app.retrieval.models import RetrievalConfig, RetrievalResult, RetrievedContext
+from app.retrieval.module_resolver import (
+    is_test_file,
+    source_module_stem,
+    strip_prefix,
+)
 from app.retrieval.retrievers.base_retriever import BaseRetriever
+from app.retrieval.retrievers.file_reader import read_repo_file, safe_relative
 
 logger = logging.getLogger(__name__)
 
+#: Association score for a test whose name matches the source stem exactly.
+_EXACT_SCORE = 0.85
+#: Association score for a test in a directory that mirrors the source path.
+_DIRECTORY_SCORE = 0.7
+_MAX_TEST_LINES = 150
+
+
+def test_files_from_graph(test_graph, repo_path: str | None = None) -> list[str]:
+    """Every file ``test_graph`` defines symbols in, sorted.
+
+    ``build_test_graph`` names file nodes ``test_file:<path>``, and both
+    prefixes are accepted here so a graph built with either convention maps to
+    real repository paths. Reaching the same files and then discarding them is
+    what previously produced no evidence at all.
+    """
+    paths: set[str] = set()
+    for node in list(getattr(test_graph, "nodes", []) or []):
+        if getattr(node, "type", None) != "file":
+            continue
+        raw_id = str(getattr(node, "id", ""))
+        path = (
+            safe_relative(getattr(node, "file_path", None), repo_path)
+            or safe_relative(raw_id, repo_path)
+            or safe_relative(strip_prefix(raw_id, "file"), repo_path)
+        )
+        if path:
+            paths.add(path)
+    return sorted(paths)
+
+
+def associate_tests(seeds: list[str], test_files: list[str]) -> list[tuple[str, int, int]]:
+    """``(test file, rank, hop)`` pairs for every seed that has a related test.
+
+    Deterministic and order-independent: the seed set is sorted, and each test
+    is scored by name match first and path mirroring second. A test that only
+    shares a generic directory with the source is *not* associated, which is
+    what keeps ``tests/`` from matching every unrelated module.
+    """
+    exact = {source_module_stem(seed): seed for seed in sorted(seeds) if source_module_stem(seed)}
+    seed_dirs = {str(PurePosixPath(seed).parent) for seed in seeds}
+
+    matches: dict[str, tuple[int, int]] = {}
+    for test_path in test_files:
+        stem = source_module_stem(test_path)
+        cleaned = stem.removeprefix("test_").removesuffix("_test")
+        if cleaned and cleaned in exact:
+            matches[test_path] = (0, 1)
+            continue
+        parent = str(PurePosixPath(test_path).parent)
+        if any(seed_dir and seed_dir in parent for seed_dir in seed_dirs):
+            matches[test_path] = (1, 2)
+
+    return [
+        (path, rank, hop) for path, (rank, hop) in sorted(matches.items())
+    ]
+
 
 class TestRetriever(BaseRetriever):
+    """Tests that are associated with the seed files.
+
+    Two independent defects made this retriever return nothing: it searched for
+    a node namespace (``test_file:``) that no builder creates, and it reached
+    tests only through ``test_graph`` traversal, which has no edge pointing
+    from a source file to its tests. Discovery is therefore bounded and
+    whole-repository, association is by name and mirrored path, and the result
+    is still capped by ``max_test_files``.
+    """
+
     @property
     def name(self) -> str:
         return "test_retriever"
@@ -21,56 +93,49 @@ class TestRetriever(BaseRetriever):
     ) -> list[RetrievedContext]:
         index: RepositoryIndex | None = getattr(result, "_index", None)
         repo_path = getattr(result, "_repo_path", ".")
-        changed_files = getattr(result, "_changed_file_paths", [])
+        seeds = [
+            safe_relative(strip_prefix(str(path), "file"))
+            for path in (getattr(result, "_changed_file_paths", []) or [])
+        ]
+        seeds = [seed for seed in seeds if seed]
 
-        if index is None:
+        # ``<= 0`` means "no test evidence wanted", which is today's production
+        # default. Returning nothing is the correct answer, not a fallback.
+        limit = max(0, int(config.max_test_files))
+        if index is None or not seeds or limit == 0:
             return []
 
-        contexts = []
-        seen_test_files: set[str] = set()
+        candidates = test_files_from_graph(getattr(index, "test_graph", None), repo_path)
 
-        for changed_file in changed_files:
-            test_nodes = graph_traversal.reachable_nodes(
-                index.test_graph,
-                f"file:{changed_file}",
-                reverse=True,
-            )
+        # Whole-repository discovery: the file graph is complete, and anything
+        # the test graph missed is still a test by name or location.
+        files = list(getattr(getattr(index, "file_graph", None), "nodes", []) or [])
+        discovered = {
+            safe_relative(node.file_path, repo_path) for node in files if node.file_path
+        }
+        test_files = sorted(
+            set(candidates) | {path for path in discovered if is_test_file(path)}
+        )
 
-            for test_node_id in test_nodes:
-                if not test_node_id.startswith("test_file:"):
-                    continue
-
-                test_file = test_node_id.replace("test_file:", "", 1)
-                if test_file in seen_test_files:
-                    continue
-                seen_test_files.add(test_file)
-
-                content = self._read_file(repo_path, test_file, max_lines=150)
-                if content:
-                    contexts.append(
-                        RetrievedContext(
-                            file_path=test_file,
-                            content=content,
-                            relevance_score=0.85,
-                            source="test_graph",
-                            metadata={"test_file": True, "tested_file": changed_file},
-                        )
-                    )
-
-        return contexts[: config.max_test_files]
-
-    def _read_file(
-        self, repo_path: str, file_path: str, max_lines: int = 150
-    ) -> str | None:
-        full_path = os.path.join(repo_path, file_path)
-        try:
-            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()
-            if len(lines) > max_lines:
-                return (
-                    "".join(lines[:max_lines])
-                    + f"\n... [{len(lines) - max_lines} more lines]"
+        contexts: list[RetrievedContext] = []
+        for test_path, rank, hop in associate_tests(seeds, test_files):
+            if len(contexts) >= limit:
+                break
+            content = read_repo_file(repo_path, test_path, max_lines=_MAX_TEST_LINES)
+            if not content:
+                continue
+            contexts.append(
+                RetrievedContext(
+                    file_path=test_path,
+                    content=content,
+                    relevance_score=_EXACT_SCORE if rank == 0 else _DIRECTORY_SCORE,
+                    source="test_graph",
+                    metadata={
+                        "test_file": True,
+                        "association": "name" if rank == 0 else "directory",
+                        "test_depth": hop,
+                        "vendored": is_vendored_path(test_path),
+                    },
                 )
-            return "".join(lines)
-        except OSError:
-            return None
+            )
+        return contexts

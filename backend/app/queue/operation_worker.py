@@ -415,6 +415,10 @@ async def run_operation_worker(
         signal.signal(signal.SIGINT, _handle_shutdown)
         signal.signal(signal.SIGTERM, _handle_shutdown)
 
+    from app.retrieval.init import initialize_retrieval_engine
+
+    initialize_retrieval_engine()
+
     await recover_operation_jobs()
 
     if poll_interval is None:

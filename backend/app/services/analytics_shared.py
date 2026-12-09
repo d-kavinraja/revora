@@ -36,7 +36,6 @@ from sqlalchemy.sql.functions import FunctionElement
 SURFACE_REVIEW = "review"
 SURFACE_CHAT = "chat"
 SURFACE_PERSISTENT_CHAT = "persistent_chat"
-SURFACE_MODEL_LAB = "model_lab"
 SURFACE_VERIFICATION = "verification"
 
 #: Server-assigned surface label for a usage event. Deliberately distinct
@@ -46,7 +45,6 @@ SURFACES: tuple[str, ...] = (
     SURFACE_REVIEW,
     SURFACE_CHAT,
     SURFACE_PERSISTENT_CHAT,
-    SURFACE_MODEL_LAB,
     SURFACE_VERIFICATION,
 )
 

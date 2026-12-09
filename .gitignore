@@ -99,3 +99,8 @@ REVORA_*PLAN.md
 
 # Stray media (dataset samples use .mp4)
 *.mpg
+
+# Local-first workspace data (embedded SQLite, usage log, analysis runs).
+.revora-data/
+revora.db
+backend/revora.db

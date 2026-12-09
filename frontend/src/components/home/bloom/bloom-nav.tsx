@@ -6,7 +6,6 @@ import { REVORA } from '@/lib/site';
 const LINKS = [
   { label: 'Setup', href: '#loop' },
   { label: 'Docs', href: REVORA.github.readme, external: true },
-  { label: 'Model Lab', href: '/model-lab' },
   { label: 'Chat', href: '/chat' },
   { label: 'Sign in', href: '/login' },
 ] as const;

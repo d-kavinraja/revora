@@ -156,7 +156,7 @@ export default function RoutingPage() {
         />
         <SettingsShell />
         <div className="rounded-xl border border-border bg-surface-1 p-8 text-center">
-          <GitBranchIcon size={32} className="text-muted-foreground/40 mx-auto mb-3" />
+          <GitBranchIcon size={32} className="text-muted-foreground mx-auto mb-3" />
           <h3 className="font-bold text-foreground">No API keys configured</h3>
           <p className="mt-1 text-sm text-muted-foreground">
             Add an API key to configure routing.
@@ -180,7 +180,7 @@ export default function RoutingPage() {
             onClick={handleSavePreferences}
             disabled={saving || !routingEnabled}
             title={!routingEnabled ? routingFlag.message ?? undefined : undefined}
-            className="px-4 py-2 bg-brand text-brand-foreground hover:bg-brand-hover disabled:opacity-50 rounded-lg text-sm font-medium transition-colors"
+            className="px-4 py-2 bg-brand-solid text-brand-foreground hover:bg-brand-solid-hover disabled:opacity-50 rounded-lg text-sm font-medium transition-colors"
           >
             {saving ? 'Saving...' : 'Save preferences'}
           </button>

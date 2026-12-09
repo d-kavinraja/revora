@@ -22,7 +22,7 @@ export default function GlobalError({
           </p>
           <button
             onClick={() => reset()}
-            className="px-5 py-2.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-semibold transition-colors mt-4 w-full cursor-pointer"
+            className="px-5 py-2.5 bg-brand-solid hover:bg-brand-solid-hover text-brand-foreground rounded-lg text-sm font-semibold transition-colors mt-4 w-full cursor-pointer"
           >
             Try again
           </button>

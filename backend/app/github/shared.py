@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from app.services.platform_settings import platform_settings_service
 from app.db.session import AsyncSessionLocal
+from app.github.visibility import github_visibility as _github_visibility
 from app.models.github import Installation, PullRequest, Repository
 from app.models.review import Review
 from app.models.user import User
@@ -314,7 +315,8 @@ async def get_or_create_review_records(
                 github_id=repo_github_id,
                 name=repository["name"],
                 full_name=repository.get("full_name"),
-                is_private=repository.get("private", False),
+                is_private=bool(repository.get("private", False)),
+                visibility=_github_visibility(repository),
                 installation_id=db_inst.id,
                 reviews_enabled=True,
             )

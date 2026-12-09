@@ -10,7 +10,11 @@ import logging
 import os
 from collections import defaultdict
 
-from app.core.constants import MAX_FILE_READ_CHARS, SKIP_DIRS, SKIP_EXTENSIONS
+from app.core.constants import (
+    MAX_FILE_READ_CHARS,
+    SKIP_EXTENSIONS,
+    filter_skip_dirs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +44,9 @@ class RepoWalker:
         self.repo_path = os.path.abspath(repo_path)
         # Canonical root for symlink-escape checks (HIGH 3 fix).
         self._real_root = os.path.realpath(self.repo_path)
-        self.skip_dirs = skip_dirs or set(SKIP_DIRS)
+        # ``None`` means "use the shared policy in app.core.constants"; an
+        # explicit set still overrides it verbatim for callers that need to.
+        self.skip_dirs = set(skip_dirs) if skip_dirs is not None else None
         self.skip_extensions = skip_extensions or set(SKIP_EXTENSIONS)
 
         # Cached data
@@ -70,11 +76,16 @@ class RepoWalker:
         extensions: dict[str, int] = defaultdict(int)
 
         for root, dirs, files in os.walk(self.repo_path, followlinks=False):
-            # Filter out skipped directories (in-place modification)
+            # Filter out skipped directories (in-place modification).
             # NOTE: not filtering d.startswith(".") because legitimate
             # directories like .github/workflows must be traversed.
-            # SKIP_DIRS covers specific hidden dirs to exclude (.git, .env, etc.)
-            dirs[:] = [d for d in dirs if d not in self.skip_dirs]
+            # The shared policy (app.core.constants.should_skip_dir) covers
+            # .git, virtualenvs, site-packages, node_modules, build output and
+            # tool caches, and is the same policy every graph builder applies.
+            if self.skip_dirs is None:
+                dirs[:] = filter_skip_dirs(dirs)
+            else:
+                dirs[:] = [d for d in dirs if d not in self.skip_dirs]
             # Do not descend through symlinked directories: they can point
             # outside the checkout (e.g. /etc) and leak server files into
             # the analysis context.

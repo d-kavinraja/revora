@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test src/lib/safe-redirect.test.mjs src/lib/kllm-presence.test.mjs src/lib/kllm-heartbeat-queue.test.mjs src/lib/review-model-selection.test.mjs src/lib/review-history.test.mjs src/lib/api-transport.test.mjs src/lib/session-recovery.test.mjs src/lib/chat-state.test.mjs src/lib/chat-store-core.test.mjs src/lib/stream-lifecycle.test.mjs src/lib/chat-stream-parser.test.mjs src/lib/chat-activity.test.mjs src/lib/metric-display.test.mjs src/lib/speech-core.test.mjs src/lib/ui-integrity.test.mjs src/lib/cloud-status.test.mjs src/lib/analytics-range.test.mjs src/lib/analytics-format.test.mjs src/lib/analytics-errors.test.mjs src/lib/analytics-contract.test.mjs"
+    "test": "node --test src/lib/analytics-contract.test.mjs src/lib/analytics-errors.test.mjs src/lib/analytics-format.test.mjs src/lib/analytics-range.test.mjs src/lib/api-transport.test.mjs src/lib/chat-activity.test.mjs src/lib/chat-state.test.mjs src/lib/chat-store-core.test.mjs src/lib/chat-stream-parser.test.mjs src/lib/git-diff-model.test.mjs src/lib/git-diff-xss.test.mjs src/lib/git-explorer.test.mjs src/lib/kllm-heartbeat-queue.test.mjs src/lib/kllm-presence.test.mjs src/lib/local-mode.test.mjs src/lib/local-review-history.test.mjs src/lib/local-review-ui.test.mjs src/lib/metric-display.test.mjs src/lib/muted-contrast.test.mjs src/lib/repository-visibility.test.mjs src/lib/review-history.test.mjs src/lib/review-model-selection.test.mjs src/lib/safe-redirect.test.mjs src/lib/session-recovery.test.mjs src/lib/sse-stream.test.mjs src/lib/storage-migration.test.mjs src/lib/stream-lifecycle.test.mjs src/lib/ui-integrity.test.mjs"
   },
   "dependencies": {
     "@animateicons/react": "^0.3.4",

@@ -17,11 +17,30 @@ const GithubMarkIcon = () => (
 interface HeaderProps {
   className?: string;
   hideThemeToggle?: boolean;
+  /**
+   * `auth` is the sign-in/register shell: the current page is already the way
+   * in, so the duplicate "Sign In" link is removed and the primary header CTA
+   * points at the real GitHub App install instead of the disabled register page.
+   */
+  variant?: 'default' | 'auth';
 }
 
-export function Header({ className, hideThemeToggle = false }: HeaderProps) {
+export function Header({
+  className,
+  hideThemeToggle = false,
+  variant = 'default',
+}: HeaderProps) {
+  const isAuth = variant === 'auth';
+
   return (
-    <header className={cn("flex items-center justify-between p-6 z-50 border-b border-border bg-background/50 backdrop-blur-md sticky w-full", className)} style={{ top: 'var(--revora-announcement-height, 0px)' }}>
+    <header
+      className={cn(
+        "flex items-center justify-between p-6 z-50 border-b border-border backdrop-blur-md sticky w-full",
+        isAuth ? "bg-surface-1/70 dark:bg-background/50" : "bg-background/50",
+        className,
+      )}
+      style={{ top: 'var(--revora-announcement-height, 0px)' }}
+    >
       <div className="flex items-center gap-2.5">
         <Image
           src="/revora-logo.png"
@@ -43,27 +62,43 @@ export function Header({ className, hideThemeToggle = false }: HeaderProps) {
           rel="noopener noreferrer"
           aria-label="Revora source code on GitHub"
           title="Revora source code on GitHub"
-          className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "text-muted-foreground hover:text-foreground hover:bg-white/[0.04]")}
+          className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-11 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07]")}
         >
           <GithubMarkIcon />
         </a>
-        <Link
-          href="/login"
-          className={cn(buttonVariants({ variant: "ghost" }), "text-muted-foreground hover:text-foreground hover:bg-white/[0.04]")}
-        >
-          Sign In
-        </Link>
-        <Link
-          href="/register"
-          className={cn(buttonVariants({ variant: "default" }), "bg-foreground text-background hover:bg-foreground/90")}
-        >
-          Get Started
-        </Link>
+        {isAuth ? (
+          <a
+            href={REVORA.github.app}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              buttonVariants({ variant: "outline", size: "lg" }),
+              "min-h-11 border-border bg-transparent px-3.5 text-[13px] font-medium text-foreground hover:bg-surface-2",
+            )}
+          >
+            Install GitHub App
+          </a>
+        ) : (
+          <>
+            <Link
+              href="/login"
+              className={cn(buttonVariants({ variant: "ghost" }), "text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07]")}
+            >
+              Sign In
+            </Link>
+            <Link
+              href="/register"
+              className={cn(buttonVariants({ variant: "default" }), "bg-foreground text-background hover:bg-foreground/90")}
+            >
+              Get Started
+            </Link>
+          </>
+        )}
       </nav>
 
       <div className="flex items-center gap-2 md:hidden">
         {!hideThemeToggle && <ThemeToggle />}
-        <AuthMobileMenu />
+        <AuthMobileMenu authOnly={isAuth} />
       </div>
     </header>
   );

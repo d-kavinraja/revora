@@ -20,6 +20,10 @@ _SECRET_PATTERNS = (
     re.compile(r"token\s*[:=]\s*['\"]?[^'\"\s,}]+", re.IGNORECASE),
     re.compile(r"password\s*[:=]\s*['\"]?[^'\"\s,}]+", re.IGNORECASE),
     re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]+"),
+    # Absolute local paths (Windows drive/UNC and POSIX) never belong in a
+    # user-visible error: they disclose the host layout.
+    re.compile(r"[A-Za-z]:[\\/][^\s'\",;]+"),
+    re.compile(r"(?<![\w.:/])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]*"),
 )
 
 MAX_ERROR_MESSAGE_LENGTH = 300

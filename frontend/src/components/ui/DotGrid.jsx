@@ -18,14 +18,46 @@ const throttle = (func, limit) => {
   };
 };
 
-function hexToRgb(hex) {
-  const m = hex.match(/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i);
-  if (!m) return { r: 0, g: 0, b: 0 };
-  return {
-    r: parseInt(m[1], 16),
-    g: parseInt(m[2], 16),
-    b: parseInt(m[3], 16)
-  };
+/**
+ * Parse a CSS colour (hex, 3/4/6/8-digit hex, rgb() or rgba()) into channels.
+ *
+ * The grid is tinted from theme tokens authored as translucent rgba() values,
+ * so one place (globals.css) owns how strong the pattern is in each theme.
+ * The CSS minifier rewrites those to 8-digit hex, and the browser reports them
+ * back that way, so both forms must parse. Alpha is preserved for the resting
+ * dot and used when blending toward the proximity colour.
+ */
+function parseColor(color) {
+  if (typeof color !== 'string') return { r: 0, g: 0, b: 0, a: 1 };
+  const value = color.trim();
+  const hex = value.match(/^#?([a-f\d]{3,8})$/i);
+  if (hex && [3, 4, 6, 8].includes(hex[1].length)) {
+    let h = hex[1];
+    if (h.length <= 4) {
+      h = h
+        .split('')
+        .map((c) => c + c)
+        .join('');
+    }
+    return {
+      r: parseInt(h.slice(0, 2), 16),
+      g: parseInt(h.slice(2, 4), 16),
+      b: parseInt(h.slice(4, 6), 16),
+      a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
+    };
+  }
+  const rgb = value.match(
+    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i
+  );
+  if (rgb) {
+    return {
+      r: Math.round(Number(rgb[1])),
+      g: Math.round(Number(rgb[2])),
+      b: Math.round(Number(rgb[3])),
+      a: rgb[4] === undefined ? 1 : Number(rgb[4])
+    };
+  }
+  return { r: 0, g: 0, b: 0, a: 1 };
 }
 
 export const DotGrid = ({
@@ -57,8 +89,8 @@ export const DotGrid = ({
     lastY: 0
   });
 
-  const baseRgb = useMemo(() => hexToRgb(baseColor), [baseColor]);
-  const activeRgb = useMemo(() => hexToRgb(activeColor), [activeColor]);
+  const baseRgb = useMemo(() => parseColor(baseColor), [baseColor]);
+  const activeRgb = useMemo(() => parseColor(activeColor), [activeColor]);
 
   const circlePath = useMemo(() => {
     if (typeof window === 'undefined' || !window.Path2D) return null;
@@ -136,7 +168,8 @@ export const DotGrid = ({
           const r = Math.round(baseRgb.r + (activeRgb.r - baseRgb.r) * t);
           const g = Math.round(baseRgb.g + (activeRgb.g - baseRgb.g) * t);
           const b = Math.round(baseRgb.b + (activeRgb.b - baseRgb.b) * t);
-          style = `rgb(${r},${g},${b})`;
+          const a = baseRgb.a + (activeRgb.a - baseRgb.a) * t;
+          style = `rgba(${r},${g},${b},${a})`;
         }
 
         ctx.save();

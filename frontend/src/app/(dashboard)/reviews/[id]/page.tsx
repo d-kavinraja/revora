@@ -18,9 +18,11 @@ import { LockIcon, History, BarChart3, Hourglass } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useState } from 'react';
 import { ReviewActions } from '@/components/shared/review-actions';
+import { ReviewWorkspace } from '@/components/shared/review-workspace';
 import { useReviewStream, reviewStreamUrl } from '@/lib/events';
 import { modelSelectionView } from '@/lib/review-model-selection';
 import { reviewExecutionCount, reviewHistoryCountLabel } from '@/lib/review-history';
+import { useAuthStore } from '@/store/useAuthStore';
 
 // Code blocks in AI reviews always render in the light CodeView (white,
 // GitHub-style) regardless of the portal theme. Loaded on demand so the
@@ -91,6 +93,7 @@ type TimelineEntry = {
 
 export default function ReviewDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const queryClient = useQueryClient();
+  const isLocalMode = useAuthStore((state) => state.isLocalMode);
   const { id } = use(params);
   const [showHistory, setShowHistory] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
@@ -221,7 +224,12 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       return (
         <div className="w-full max-w-[1200px] mx-auto p-4 md:p-6 lg:p-8 text-center">
           <p className="text-muted-foreground text-lg">Review not found.</p>
-          <Link href="/reviews" className="text-brand hover:underline mt-2 block">Back to Reviews</Link>
+          <Link
+            href={isLocalMode ? '/local-repositories' : '/reviews'}
+            className="text-brand hover:underline mt-2 block"
+          >
+            {isLocalMode ? 'Back to Local Repositories' : 'Back to Reviews'}
+          </Link>
         </div>
       );
     }
@@ -232,7 +240,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
           <TriangleAlertIcon size={32} className="text-error mx-auto mb-3" />
           <h2 className="text-lg font-bold text-foreground">Failed to load review</h2>
           <p className="text-muted-foreground text-sm mt-1 mb-4">{requestErrorMessage(error)}</p>
-          <button onClick={() => refetch()} className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-semibold transition-colors">
+          <button onClick={() => refetch()} className="px-4 py-2 bg-brand-solid hover:bg-brand-solid-hover text-brand-foreground rounded-lg text-sm font-semibold transition-colors">
             Retry
           </button>
         </div>
@@ -243,6 +251,16 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
   if (!review) return null;
 
   const pr = review.pull_request;
+  // A Local Review has no pull request: it reviewed the developer's checkout.
+  const isLocal = review.source === 'local';
+  const local = review.local_changes;
+  const originLabel = isLocal ? 'Local changes' : `#${pr?.pr_number}`;
+  // From a local review, "Reviews" means this repository's local history:
+  // the global /reviews list is a GitHub surface the local guard refuses.
+  const reviewsHref =
+    isLocal && review.repository?.id
+      ? `/local-repositories/${review.repository.id}/reviews`
+      : '/reviews';
   const selection = modelSelectionView(review.current_execution ?? review);
   const kllmReadiness = (review.current_execution ?? review).kllm_readiness;
   const completedSelection = review.last_completed_execution
@@ -294,11 +312,15 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
     <div className="w-full max-w-[1200px] mx-auto p-4 md:p-6 lg:p-8">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1.5 text-sm text-muted-foreground mb-8" aria-label="Breadcrumb">
-        <Link href="/dashboard" className="hover:text-foreground transition-colors">Dashboard</Link>
+        {isLocal ? (
+          <Link href="/local-repositories" className="hover:text-foreground transition-colors">Local Repositories</Link>
+        ) : (
+          <Link href="/dashboard" className="hover:text-foreground transition-colors">Dashboard</Link>
+        )}
         <ChevronRightIcon size={12} className="text-border" />
-        <Link href="/reviews" className="hover:text-foreground transition-colors">Reviews</Link>
+        <Link href={reviewsHref} className="hover:text-foreground transition-colors">Reviews</Link>
         <ChevronRightIcon size={12} className="text-border" />
-        <span className="text-foreground font-mono">#{pr?.pr_number}</span>
+        <span className="text-foreground font-mono">{originLabel}</span>
       </nav>
 
       {/* PR Header */}
@@ -309,9 +331,16 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
               <StatusBadge status={review.status} size="md" />
               <span className="text-xs text-muted-foreground">{formatDateTimeWithRelative(review.created_at)}</span>
             </div>
-            <h1 className="text-xl md:text-2xl font-heading font-bold text-foreground leading-snug">{pr?.title}</h1>
+            <h1 className="text-xl md:text-2xl font-heading font-bold text-foreground leading-snug">
+              {pr?.title ?? (isLocal ? 'Local changes' : 'Pull Request')}
+            </h1>
             <p className="text-brand/80 text-sm mt-1 font-medium">{repo?.full_name}</p>
-            <div className="flex items-center gap-2 mt-2">
+            <div className="flex items-center gap-2 mt-2 flex-wrap">
+              {isLocal && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                  Local Review · not published to GitHub
+                </span>
+              )}
               {prStateIndicator}
             </div>
           </div>
@@ -320,26 +349,26 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
         {/* Meta grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-5 pt-4 border-t border-border">
           <div>
-            <div className="text-[11px] text-muted-foreground font-medium mb-0.5">PR number</div>
-            <div className="text-sm font-semibold text-foreground">#{pr?.pr_number}</div>
+            <div className="text-[11px] text-muted-foreground font-medium mb-0.5">{isLocal ? 'Source' : 'PR number'}</div>
+            <div className="text-sm font-semibold text-foreground">{isLocal ? 'Local checkout' : '#' + pr?.pr_number}</div>
           </div>
           <div>
-            <div className="text-[11px] text-muted-foreground font-medium mb-0.5">Author</div>
-            <div className="text-sm font-semibold text-foreground">@{pr?.author}</div>
+            <div className="text-[11px] text-muted-foreground font-medium mb-0.5">{isLocal ? 'Change set' : 'Author'}</div>
+            <div className="text-sm font-semibold text-foreground">{isLocal ? (local ? local.changed_files + ' files · ' + (local.truncated ? 'truncated' : 'complete') : 'Working tree') : '@' + pr?.author}</div>
           </div>
           <div>
             <div className="text-[11px] text-muted-foreground font-medium mb-0.5">Branch</div>
             <div className="text-sm font-semibold text-foreground truncate font-mono text-xs">
-              {pr?.head_branch} &rarr; {pr?.base_branch}
+              {isLocal && local ? local.base_ref + ' → ' + local.head_ref : pr?.head_branch + ' → ' + pr?.base_branch}
             </div>
           </div>
           <div>
             <div className="text-[11px] text-muted-foreground font-medium mb-0.5">Changes</div>
             <div className="text-sm font-semibold">
-              <span className="text-success">+{pr?.additions}</span>
+              <span className="text-success">+{isLocal ? (local?.additions ?? 0) : pr?.additions}</span>
               {' '}
-              <span className="text-error">-{pr?.deletions}</span>
-              <span className="text-muted-foreground text-xs"> ({pr?.changed_files} files)</span>
+              <span className="text-error">-{isLocal ? (local?.deletions ?? 0) : pr?.deletions}</span>
+              <span className="text-muted-foreground text-xs"> ({isLocal ? (local?.changed_files ?? 0) : pr?.changed_files} files)</span>
             </div>
           </div>
           {duration !== null && (
@@ -589,14 +618,16 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
         </div>
       ) : null}
 
+      <ReviewWorkspace reviewId={id} />
+
       {/* Review History Toggle */}
       <div className="mt-6">
         <button
           onClick={() => setShowHistory(!showHistory)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-surface-1 hover:bg-white/[0.04] text-foreground text-sm font-medium transition-colors cursor-pointer"
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-surface-1 hover:bg-surface-3 text-foreground text-sm font-medium transition-colors cursor-pointer"
         >
           <History size={16} />
-          Review History for PR #{pr?.pr_number}
+          {isLocal ? 'Review History for these local changes' : 'Review History for PR #' + pr?.pr_number}
           <span className="text-xs text-muted-foreground ml-2" aria-live="polite">
             {historyData ? reviewHistoryCountLabel(reviewExecutionCount(historyData)) : '…'}
           </span>
@@ -605,18 +636,26 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
         {showHistory && historyData && (
           <div className="mt-3 rounded-xl border border-border bg-surface-1 overflow-hidden">
             <div className="px-4 py-2 border-b border-border">
-              <span className="text-xs text-muted-foreground">Complete review history for this pull request</span>
+              <span className="text-xs text-muted-foreground">
+                {isLocal
+                  ? 'Complete review history for this local change set'
+                  : 'Complete review history for this pull request'}
+              </span>
             </div>
             <div className="divide-y divide-border">
               {historyData.history.map((h: Review) => (
                 <Link
                   key={h.id}
                   href={`/reviews/${h.id}`}
-                  className="flex items-center gap-3 px-4 py-3 hover:bg-white/[0.02] transition-colors"
+                  className="flex items-center gap-3 px-4 py-3 hover:bg-foreground/[0.04] transition-colors"
                 >
                   <StatusBadge status={h.status} size="sm" />
                   <div className="flex-1 min-w-0">
-                    <span className="block text-xs font-mono text-muted-foreground truncate">PR #{h.pull_request?.pr_number} · {h.pull_request?.title}</span>
+                    <span className="block text-xs font-mono text-muted-foreground truncate">
+                      {h.source === 'local'
+                        ? 'Local · ' + (h.pull_request?.title ?? 'Local changes')
+                        : 'PR #' + h.pull_request?.pr_number + ' · ' + h.pull_request?.title}
+                    </span>
                   </div>
                   <span className="text-xs text-muted-foreground text-right leading-tight shrink-0">
                     <span className="block whitespace-nowrap">{timeAgo(h.created_at)}</span>
@@ -658,7 +697,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                       {/* Provider/model cell: own line on mobile, grid column 4 at sm+.
                           Icon is shrink-proof; only the model name truncates. */}
                       {(e.model || e.provider) ? (
-                        <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-white/[0.06] border border-white/[0.05] text-xs font-semibold text-foreground/80 w-max max-w-full min-w-0 sm:justify-self-start" title={e.model || undefined}>
+                        <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted border border-border text-xs font-semibold text-foreground/80 w-max max-w-full min-w-0 sm:justify-self-start" title={e.model || undefined}>
                           {e.provider && <ProviderIcon slug={e.provider} size={14} className="shrink-0" />}
                           {e.provider && <span className="shrink-0">{e.provider}</span>}
                           <span className="truncate min-w-0">{e.model}</span>
@@ -691,7 +730,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       <div className="mt-4">
         <button
           onClick={() => setShowTimeline(!showTimeline)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-surface-1 hover:bg-white/[0.04] text-foreground text-sm font-medium transition-colors cursor-pointer"
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border bg-surface-1 hover:bg-surface-3 text-foreground text-sm font-medium transition-colors cursor-pointer"
         >
           <BarChart3 size={16} />
           Execution Timeline

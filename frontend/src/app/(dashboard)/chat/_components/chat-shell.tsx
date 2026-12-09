@@ -19,9 +19,7 @@ import {
 } from '@/lib/chat-api';
 import {
   CHAT_MAX_CHATS,
-  CHAT_MAX_MESSAGE_CHARS,
   CHAT_MAX_MESSAGES_PER_CHAT,
-  HOSTED_PROVIDER,
   INCOMPLETE_FINISH_REASON,
   buildChatContext,
   canonicalModelKey,
@@ -58,7 +56,6 @@ import {
   type LiveChatActivity,
 } from '@/lib/chat-activity';
 import { createStreamRegistry, type StreamRegistry } from '@/lib/stream-lifecycle';
-import { formatSpeechError, insertTranscript } from '@/lib/speech';
 import { useChatModes } from '@/lib/use-chat-modes';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useChatStore } from '@/store/useChatStore';
@@ -66,7 +63,6 @@ import { useChatStore } from '@/store/useChatStore';
 import Image from 'next/image';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { ChatComposer } from './chat-composer';
-import { useSpeechToText } from './use-speech-to-text';
 import { ChatTabs } from './chat-tabs';
 import { ChatMessageList } from './chat-message-list';
 import { ChatTopBar } from './chat-top-bar';
@@ -147,7 +143,6 @@ export function ChatShell({
   // plus its answer), so the composer can explain the refusal instead of
   // silently dropping the message.
   const [sendError, setSendError] = useState<string | null>(null);
-  const [speechInsertToken, setSpeechInsertToken] = useState(0);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [openMenu, setOpenMenu] = useState<ChatMenu>(null);
@@ -210,42 +205,12 @@ export function ChatShell({
 
   const chats = useMemo(() => order.map((id) => chatsRecord[id]).filter(Boolean), [order, chatsRecord]);
   const activeChat = activeId ? chatsRecord[activeId] ?? null : null;
-  const [speechTranscript, setSpeechTranscript] = useState<string | null>(null);
-  const [prevActiveId, setPrevActiveId] = useState<string | null>(activeId);
-  if (activeId !== prevActiveId) {
-    setPrevActiveId(activeId);
-    setSpeechTranscript(null);
-  }
   const activeIndex = chats.findIndex((c) => c?.id === activeId);
   const isFreshChat = !activeChat || activeChat.messages.length === 0;
   // Composer text is per chat, so switching tabs never carries a draft into
   // another conversation. It lives only in this in-memory store.
   const draft = useChatStore((s) => (activeId ? s.drafts[activeId] ?? '' : ''));
   const streaming = useChatStore((s) => s.streaming);
-
-  const speechStatusQuery = useQuery({
-    queryKey: ['speech', 'status'],
-    queryFn: ({ signal }) => api.getSpeechStatus(signal),
-    staleTime: 0,
-    refetchInterval: (query) => {
-      const state = query.state.data?.state;
-      if (state && state !== 'ready') return 5_000;
-      return 15_000;
-    },
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
-    retry: 0,
-    enabled: chatFlagEnabled && isActive,
-  });
-  // Fail closed: a failed status read must hide the control, not keep a stale
-  // "enabled" value from the last successful poll. The backend still enforces
-  // the admin toggle on every transcription request.
-  const speechEnabled =
-    isActive &&
-    chatFlagEnabled &&
-    !speechStatusQuery.isError &&
-    speechStatusQuery.data?.enabled === true;
-  const speechReadiness = speechStatusQuery.data?.state ?? 'unavailable';
 
   const statusQuery = useQuery({
     queryKey: ['chat', 'models'],
@@ -530,38 +495,6 @@ export function ChatShell({
     return null;
   })();
 
-  const handleSpeechTranscript = useCallback(
-    (text: string, chatId: string): string | null => {
-      const current = useChatStore.getState();
-      // Insert into the chat where recording started, never whichever chat is
-      // selected when a late stream event arrives. A deleted chat is ignored.
-      if (!current.chats[chatId]) return formatSpeechError('speech_unavailable');
-      const draftValue = current.drafts[chatId] ?? '';
-      const result = insertTranscript(draftValue, text, CHAT_MAX_MESSAGE_CHARS);
-      if (!result.ok) {
-        return formatSpeechError(result.reason === 'empty' ? 'no_speech' : 'message_too_long');
-      }
-      setDraftValue(chatId, result.value);
-      if (current.activeId === chatId) {
-        setSpeechTranscript(result.value);
-        setSpeechInsertToken((currentToken) => currentToken + 1);
-      }
-      setSendError(null);
-      return null;
-    },
-    [setDraftValue],
-  );
-
-  const speech = useSpeechToText({
-    enabled: speechEnabled,
-    disabled: !!disabledReason || !activeChat,
-    chatId: activeChat?.id ?? null,
-    maxRecordingSeconds: speechStatusQuery.data?.max_recording_seconds ?? 60,
-    readiness: speechReadiness,
-    onTranscript: handleSpeechTranscript,
-  });
-  const cancelSpeech = speech.cancel;
-
   const handleAuthError = useCallback(async () => {
     streamRegistry.abortAll();
     resetAll();
@@ -599,7 +532,6 @@ export function ChatShell({
   ) => {
     if (!chat.model) return;
     const providerId = providerForKey(chat.model);
-    const hostedContext = providerId === HOSTED_PROVIDER;
     // The window belongs to THIS chat's model, not to whichever chat happens to
     // be selected, so a regeneration in another tab is fitted with its own.
     const modelWindow =
@@ -608,10 +540,9 @@ export function ChatShell({
       )?.context_window ?? null;
     const context = buildChatContext(useChatStore.getState().chats[chat.id] ?? chat, {
       // The model's own window drives the budget for both providers, so a long
-      // conversation is never cut to 20 turns. The hosted path is rendered as
-      // strictly alternating turns; kLLM keeps same-role turns.
+      // conversation is never cut to 20 turns.
       contextWindow: modelWindow,
-      strictAlternation: hostedContext,
+      strictAlternation: false,
       includeIncompleteMarkers: true,
     });
     if (context.length === 0) {
@@ -845,8 +776,7 @@ export function ChatShell({
 
   const sendMessage = useCallback(async (contentOverride?: string) => {
     const chat = activeChat;
-    const content = (contentOverride ?? (speechTranscript ?? draft)).trim();
-    setSpeechTranscript(null);
+    const content = (contentOverride ?? draft).trim();
     // The rendered flag can lag one click behind; the registry is immediate, so
     // a double submit cannot start a second generation for the same chat.
     if (!chat || !content || isGenerating || streamRegistry.get(chat.id)) return;
@@ -865,9 +795,6 @@ export function ChatShell({
       return;
     }
     setSendError(null);
-    // A manual send ends any voice capture; a late transcript must never be
-    // inserted into the turn that is already leaving the composer.
-    cancelSpeech();
     // A new message starts a new history point; an older undo or a pending
     // regeneration would rewrite it.
     setUndoRegeneration(null);
@@ -878,7 +805,7 @@ export function ChatShell({
     if (contentOverride === undefined) clearDraft(chat.id);
 
     await startGeneration(chat, started.assistantMessageId);
-  }, [activeChat, beginTurn, cancelSpeech, clearDraft, draft, isGenerating, selectedModel, speechTranscript, startGeneration, streamRegistry]);
+  }, [activeChat, beginTurn, clearDraft, draft, isGenerating, selectedModel, startGeneration, streamRegistry]);
 
   const applyAndStartRegeneration = useCallback(async (chatId: string, plan: RegenerationPlan) => {
     // The store refuses a plan whose history no longer matches, so a stale
@@ -1227,7 +1154,7 @@ export function ChatShell({
         ) : null}
 
         <ChatComposer
-          value={speechTranscript ?? draft}
+          value={draft}
           disabled={!!disabledReason || !activeChat}
           sending={isGenerating}
           canStop={isGenerating}
@@ -1239,7 +1166,6 @@ export function ChatShell({
           onModelChange={(model) => activeChat && setChatModel(activeChat.id, model)}
           onChange={(value) => {
             if (activeChat) setDraftValue(activeChat.id, value);
-            setSpeechTranscript(null);
             // A new keystroke invalidates the previous refusal message.
             if (sendError) setSendError(null);
           }}
@@ -1248,22 +1174,6 @@ export function ChatShell({
           generationPhase={beamGenerationPhase}
           openMenu={openMenu}
           onOpenMenuChange={setOpenMenu}
-          caretRequest={speechInsertToken}
-          speech={
-            speechEnabled
-              ? {
-                  enabled: true,
-                  phase: speech.phase,
-                  error: speech.error,
-                  readiness: speechReadiness,
-                  elapsedMs: speech.elapsedMs,
-                  maxSeconds: speech.maxSeconds,
-                  onStart: speech.start,
-                  onStop: speech.stop,
-                  onCancel: speech.cancel,
-                }
-              : undefined
-          }
         />
         <ConfirmDialog
           open={pendingRegeneration !== null}

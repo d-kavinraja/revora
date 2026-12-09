@@ -3,9 +3,12 @@
     Starts (or restarts) the Revora FastAPI backend on 127.0.0.1:8000.
 
 .DESCRIPTION
-    Local-development launcher used by run.bat. It exists because uvicorn's
-    --reload supervisor binds the listening socket before the application
-    loads and, on Windows, a failed bind only prints a bare
+    Local-development launcher used by run.bat. In reload mode it runs
+    scripts/dev_uvicorn.py, which restarts the same Uvicorn server without
+    Uvicorn's Windows console-wide CTRL_C_EVENT reload path.
+
+    It also checks that the listening socket can be bound before the
+    application loads: on Windows a failed bind only prints a bare
     '[WinError 10013] An attempt was made to access a socket in a way
     forbidden by its access permissions' line.
 
@@ -61,9 +64,10 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Backend  = Join-Path $RepoRoot 'backend'
 $Python   = Join-Path $Backend 'venv\Scripts\python.exe'
 $Alembic  = Join-Path $Backend 'venv\Scripts\alembic.exe'
+$DevReloader = Join-Path $PSScriptRoot 'dev_uvicorn.py'
 
-# Local development state directory (same convention as the whisper tunnel
-# supervisor): persistent backend logs live here, never inside the repository.
+# Local development state directory: persistent backend logs live here,
+# never inside the repository.
 $StateRoot = if ($env:LOCALAPPDATA) {
     Join-Path $env:LOCALAPPDATA 'Revora\dev'
 } else {
@@ -73,6 +77,17 @@ $BackendLog = Join-Path $StateRoot 'backend-dev.log'
 
 function Write-Step([string]$Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
 function Write-Warn([string]$Message) { Write-Host "WARNING: $Message" -ForegroundColor Yellow }
+
+# In reload mode Uvicorn itself is run by scripts/dev_uvicorn.py instead of
+# uvicorn's --reload. Uvicorn's Windows reload sends CTRL_C_EVENT to the shared
+# console, which also cancels this launcher and its output pipeline. The helper
+# restarts Uvicorn in an isolated process group and asks it to stop gracefully
+# with CTRL_BREAK_EVENT, so file changes cannot take the launcher down.
+#
+# Developer Ctrl+C is the only console Ctrl+C left in reload mode. The guard
+# below cancels it in this PowerShell host so the helper can shut Uvicorn down
+# instead of this launcher dying first and closing the output pipes.
+$script:StopGuardHandler = $null
 
 function Get-PortOwners {
     Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
@@ -160,6 +175,28 @@ function Invoke-NativeCaptured([string]$FilePath, [string[]]$Arguments) {
     }
     foreach ($item in $output) { Write-Host ([string]$item) }
     return $code
+}
+
+function Enable-GracefulStopGuard {
+    if ($script:StopGuardHandler) { return }
+    try {
+        $script:StopGuardHandler = [ConsoleCancelEventHandler]{
+            param($sender, $eventArgs)
+            $eventArgs.Cancel = $true
+            Write-Host 'Ctrl+C received; waiting for the backend to shut down...' -ForegroundColor Yellow
+        }
+        [Console]::add_CancelKeyPress($script:StopGuardHandler)
+    }
+    catch {
+        $script:StopGuardHandler = $null
+        Write-Warn "Could not install the development Ctrl+C guard: $($_.Exception.Message)"
+    }
+}
+
+function Disable-GracefulStopGuard {
+    if (-not $script:StopGuardHandler) { return }
+    try { [Console]::remove_CancelKeyPress($script:StopGuardHandler) } catch { }
+    $script:StopGuardHandler = $null
 }
 
 function Test-ExcludedRange {
@@ -318,8 +355,25 @@ try {
     $alembicCode = Invoke-NativeCaptured $Alembic @('upgrade', 'head')
     if ($alembicCode -ne 0) { throw "alembic upgrade head failed with exit code $alembicCode" }
 
-    $uvicornArgs = @('-m', 'uvicorn', 'app.main:app', '--host', $ListenAddress, '--port', "$Port")
-    if (-not $NoReload) { $uvicornArgs += '--reload' }
+    if ($NoReload) {
+        $uvicornArgs = @('-m', 'uvicorn', 'app.main:app', '--host', $ListenAddress, '--port', "$Port")
+    }
+    else {
+        if (-not (Test-Path -LiteralPath $DevReloader)) { throw "Development reload supervisor not found: $DevReloader" }
+        # Watch only application source. The default CWD watcher also walks
+        # backend/venv (tens of thousands of files) and makes reload slow and
+        # noisy. Configuration files under backend/ are read on startup; edit
+        # .env with the backend stopped, or restart it, to apply them.
+        $uvicornArgs = @(
+            $DevReloader,
+            '--app-dir', $Backend,
+            '--app', 'app.main:app',
+            '--host', $ListenAddress,
+            '--port', "$Port",
+            '--watch', (Join-Path $Backend 'app')
+        )
+        Enable-GracefulStopGuard
+    }
 
     # Developer diagnostics are opt-in and metadata only. The variable is set
     # for this launcher process only, so the application's own .env file is
@@ -379,5 +433,6 @@ try {
     }
 }
 finally {
+    Disable-GracefulStopGuard
     Pop-Location
 }

@@ -25,9 +25,9 @@ export function ModelIdentityBadge({ model }: { model: ModelIdentity | null }) {
     >
       <ModelIcon model={model} size={14} className="shrink-0" />
       <span className="min-w-[3ch] shrink truncate font-medium">{displayName}</span>
-      <span aria-hidden className="shrink-0 text-muted-foreground/50">·</span>
+      <span aria-hidden className="shrink-0 text-muted-foreground">·</span>
       <span className="shrink-0 whitespace-nowrap font-medium text-foreground/80">{source}</span>
-      <span aria-hidden className="shrink-0 text-muted-foreground/50">·</span>
+      <span aria-hidden className="shrink-0 text-muted-foreground">·</span>
       <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground sm:hidden">{compactManagement}</span>
       <span className="hidden shrink-0 whitespace-nowrap text-[10px] text-muted-foreground sm:inline">{management}</span>
     </span>

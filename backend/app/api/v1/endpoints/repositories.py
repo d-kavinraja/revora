@@ -7,9 +7,10 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import get_current_user
 from app.core.deps_flags import require_feature
 from app.db.session import get_db
@@ -27,8 +28,46 @@ from app.models.sync_run import (
     SyncRun,
 )
 from app.models.user import User
+from app.repositories.local import local_filesystem_source
+from app.repositories.local_paths import (
+    LocalRepositoryError,
+    browse_local_directory,
+)
+from app.schemas.git_diff import StructuredDiff
+from app.schemas.local_repo_git import (
+    HealthCheckResult,
+    HealthCheckState,
+    LocalGitInfo,
+    LocalHealthCheckRequest,
+    LocalHealthConfigUpdate,
+)
+from app.schemas.repository import (
+    LocalBrowseResponse,
+    LocalRepositoryCreate,
+    LocalRepositoryRead,
+    RepositoryWorkspaceRead,
+)
 from app.security.error_sanitizer import sanitize_error_message
 from app.services.api_key_service import api_key_service
+from app.services.git_diff_parser import parse_unified_diff
+from app.services.local_repo_git import (
+    _run_git,
+    commit_detail,
+    get_local_git_info,
+    is_safe_git_path,
+    is_safe_git_ref,
+    is_safe_health_url,
+    list_branches,
+    list_commits,
+    repo_about,
+    validate_git_sha,
+    verify_health_endpoint,
+)
+from app.services.local_repository_service import local_repository_service
+from app.services.local_repository_visibility import (
+    is_private_for_visibility,
+    resolve_local_visibility,
+)
 from app.services.provider_registry import provider_registry_service
 from app.services.repository_service import repository_service
 from app.services.sync_engine import record_sync_run
@@ -53,6 +92,32 @@ def _installation_auth_http_exception(exc: GitHubAuthError) -> HTTPException:
         return HTTPException(status_code=503, detail="GitHub App configuration error.")
     return HTTPException(status_code=503, detail="GitHub authentication is temporarily unavailable.")
 
+
+async def _get_owned_repository(
+    db: AsyncSession,
+    user: User,
+    repository_id: uuid.UUID,
+) -> Repository | None:
+    """Resolve a repository through direct ownership or its installation.
+
+    Direct owner_id covers local sources and every GitHub row after the
+    ownership backfill; the installation branch keeps legacy rows usable.
+    """
+    installation_ids = select(Installation.id).where(
+        Installation.user_id == user.id
+    )
+    result = await db.execute(
+        select(Repository).where(
+            Repository.id == repository_id,
+            or_(
+                Repository.owner_id == user.id,
+                Repository.installation_id.in_(installation_ids),
+            ),
+        )
+    )
+    return result.scalars().first()
+
+
 router = APIRouter()
 
 
@@ -76,10 +141,14 @@ async def list_repositories(
     installations = installations_result.scalars().all()
     installation_ids = [i.id for i in installations]
 
-    if not installation_ids:
-        return []
-
-    q = select(Repository).where(Repository.installation_id.in_(installation_ids))
+    # GitHub repositories reach the owner through their installation; local
+    # repositories carry direct ownership. The OR keeps one list while a
+    # legacy GitHub row with a missing backfilled owner still resolves through
+    # its installation.
+    ownership = [Repository.owner_id == current_user.id]
+    if installation_ids:
+        ownership.append(Repository.installation_id.in_(installation_ids))
+    q = select(Repository).where(or_(*ownership))
     if include_removed:
         q = q.where(Repository.removed_at.isnot(None)).order_by(
             Repository.removed_at.desc()
@@ -167,13 +236,55 @@ async def list_repositories(
             )
             last_reviewed_at = last_review_result.scalar()
 
+        # Local reviews have no pull request; they link through
+        # repository_id + source='local'. Without this, local repository
+        # cards can never show an in-flight review or a review count.
+        local_count_result = await db.execute(
+            select(func.count(Review.id)).where(
+                Review.source == "local",
+                Review.repository_id == repo.id,
+            )
+        )
+        total_reviews += local_count_result.scalar() or 0
+
+        if active_review_status is None:
+            active_local_result = await db.execute(
+                select(Review.status)
+                .where(
+                    Review.source == "local",
+                    Review.repository_id == repo.id,
+                    Review.status.in_(["queued", "pending", "running"]),
+                )
+                .order_by(Review.created_at.desc())
+            )
+            active_review_status = active_local_result.scalars().first()
+
+        local_last_result = await db.execute(
+            select(func.max(Review.completed_at)).where(
+                Review.source == "local",
+                Review.repository_id == repo.id,
+                Review.status == "completed",
+            )
+        )
+        local_last_reviewed_at = local_last_result.scalar()
+        if local_last_reviewed_at and (
+            last_reviewed_at is None or local_last_reviewed_at > last_reviewed_at
+        ):
+            last_reviewed_at = local_last_reviewed_at
+
         inst = inst_by_id.get(repo.installation_id)
+        local_metadata = repo.source_metadata or {}
 
         # Status: removed | installation_suspended | installation_inaccessible |
         # permission_required | disabled | active
         status = "active"
         if repo.removed_at is not None:
             status = "removed"
+        elif repo.source_kind == "local_fs":
+            # Local sources have no GitHub installation to suspend, but a
+            # workspace can disappear or lose permission later. The adapter
+            # reports that at analysis time; listing stays side-effect free.
+            status = "disabled" if not repo.reviews_enabled else "active"
         elif inst is not None and inst.lifecycle_status == "suspended":
             status = "installation_suspended"
         elif inst is not None and inst.lifecycle_status == "inaccessible":
@@ -193,6 +304,20 @@ async def list_repositories(
                 "is_private": repo.is_private,
                 "is_archived": repo.is_archived,
                 "reviews_enabled": repo.reviews_enabled,
+                "source_kind": repo.source_kind or "github",
+                "local_root_label": repo.local_root_label,
+                "is_git": local_metadata.get("is_git"),
+                "file_count": local_metadata.get("file_count"),
+                "total_bytes": local_metadata.get("total_bytes"),
+                "analysis_status": local_metadata.get("analysis_status"),
+                "analysis_error": local_metadata.get("analysis_error"),
+                "analysis_duration_ms": local_metadata.get("analysis_duration_ms"),
+                "source_metadata": local_metadata,
+                "last_analyzed_at": (
+                    repo.last_analyzed_at.isoformat()
+                    if repo.last_analyzed_at
+                    else None
+                ),
                 "status": status,
                 "removed_at": repo.removed_at.isoformat() if repo.removed_at else None,
                 "total_reviews": total_reviews,
@@ -227,6 +352,593 @@ async def list_repositories(
         )
 
     return result
+
+
+def _local_repository_error(exc: LocalRepositoryError) -> HTTPException:
+    if exc.code in {
+        "local_repositories_disabled",
+    }:
+        return HTTPException(status_code=403, detail=exc.message)
+    if exc.code == "local_repository_exists":
+        return HTTPException(status_code=409, detail=exc.message)
+    return HTTPException(status_code=422, detail=exc.message)
+
+
+def _local_browse_error(exc: LocalRepositoryError) -> HTTPException:
+    """Map a sandbox rejection to a status that never leaks a path."""
+    if exc.code in {
+        "local_repositories_disabled",
+        "local_roots_not_configured",
+        "local_roots_unavailable",
+        "outside_allowed_roots",
+        "symlink_not_allowed",
+        "path_not_readable",
+    }:
+        return HTTPException(status_code=403, detail=exc.message)
+    if exc.code == "path_not_found":
+        return HTTPException(status_code=404, detail=exc.message)
+    return HTTPException(status_code=400, detail=exc.message)
+
+
+def _remember_local_repository(repo: Repository) -> None:
+    """Mirror a connected checkout into the local workspace store.
+
+    Best effort: the relational row is the source of truth, the JSON mirror is
+    what makes a local-first install inspectable (and shows what was connected)
+    without opening the database.
+    """
+    from app.storage.local_workspace_store import store
+
+    try:
+        store.save_repository(
+            {
+                "id": str(repo.id),
+                "name": repo.name,
+                "label": repo.local_root_label or repo.name,
+                "full_name": repo.full_name,
+                "settings": repo.settings or {},
+                "created_at": repo.created_at.isoformat() if repo.created_at else None,
+                "last_analyzed_at": repo.last_analyzed_at.isoformat()
+                if repo.last_analyzed_at
+                else None,
+            }
+        )
+    except OSError:
+        return
+
+
+def _local_repository_read(
+    repo: Repository,
+    *,
+    total_reviews: int = 0,
+    active_review_status: str | None = None,
+    last_reviewed_at: datetime | None = None,
+) -> LocalRepositoryRead:
+    metadata = repo.source_metadata or {}
+    repo_settings = repo.settings or {}
+    return LocalRepositoryRead(
+        id=repo.id,
+        name=repo.name,
+        full_name=repo.full_name,
+        description=repo.description,
+        language=repo.language,
+        # Never assert privacy we cannot verify. `visibility` is the single
+        # source of truth; `is_private` is derived from it and stays null while
+        # the GitHub remote has not been verified.
+        is_private=(
+            repo.is_private
+            if repo.is_private is not None
+            else is_private_for_visibility(repo.visibility)
+        ),
+        visibility=repo.visibility or "unknown",
+        source_kind=repo.source_kind or "local_fs",
+        root_label=repo.local_root_label,
+        is_git=metadata.get("is_git"),
+        file_count=metadata.get("file_count"),
+        total_bytes=metadata.get("total_bytes"),
+        reviews_enabled=repo.reviews_enabled,
+        fallback_enabled=bool(repo_settings.get("fallback_enabled", False)),
+        total_reviews=total_reviews,
+        active_review_status=active_review_status,
+        last_reviewed_at=(
+            last_reviewed_at.isoformat() if last_reviewed_at else None
+        ),
+        settings=repo_settings,
+        created_at=repo.created_at.isoformat() if repo.created_at else None,
+        last_analyzed_at=(
+            repo.last_analyzed_at.isoformat() if repo.last_analyzed_at else None
+        ),
+        analysis_status=metadata.get("analysis_status"),
+        analysis_error=metadata.get("analysis_error"),
+        analysis_duration_ms=metadata.get("analysis_duration_ms"),
+    )
+
+
+@router.get("/local", response_model=list[LocalRepositoryRead])
+async def list_local_repositories(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List local repositories owned by the caller (never exposes paths)."""
+    result = await db.execute(
+        select(Repository)
+        .where(
+            Repository.owner_id == current_user.id,
+            Repository.source_kind == "local_fs",
+            Repository.removed_at.is_(None),
+        )
+        .order_by(Repository.name.asc())
+    )
+    repos = result.scalars().all()
+
+    # Review activity drives the card's active-review badge and count.
+    # The partial unique index guarantees at most one active local review
+    # per repository, so the active status is unambiguous.
+    activity: dict[uuid.UUID, dict[str, Any]] = {}
+    repo_ids = [repo.id for repo in repos]
+    if repo_ids:
+        activity_rows = (
+            await db.execute(
+                select(
+                    Review.repository_id,
+                    Review.status,
+                    func.count(Review.id),
+                    func.max(Review.completed_at),
+                )
+                .where(
+                    Review.source == "local",
+                    Review.repository_id.in_(repo_ids),
+                )
+                .group_by(Review.repository_id, Review.status)
+            )
+        ).all()
+        for repo_id, status, count, max_completed in activity_rows:
+            entry = activity.setdefault(
+                repo_id,
+                {"total_reviews": 0, "active_review_status": None, "last_reviewed_at": None},
+            )
+            entry["total_reviews"] += int(count or 0)
+            if status in ("queued", "pending", "running"):
+                entry["active_review_status"] = status
+            if max_completed and (
+                entry["last_reviewed_at"] is None
+                or max_completed > entry["last_reviewed_at"]
+            ):
+                entry["last_reviewed_at"] = max_completed
+
+    return [
+        _local_repository_read(repo, **activity.get(repo.id, {}))  # type: ignore[arg-type]
+        for repo in repos
+    ]
+
+
+@router.get("/local/browse", response_model=LocalBrowseResponse)
+async def browse_local_directories(
+    path: str | None = Query(default=None, max_length=4096),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(require_feature("api_keys_add")),
+):
+    """Read-only folder browser, strictly inside the configured roots.
+
+    The picker exists because the browser cannot read a host's absolute paths.
+    It only lists directories under an operator-approved root, never executes
+    or writes anything, and rejects traversal, device/UNC paths, symlink
+    escapes and anything outside the roots.
+    """
+    if settings.deployment_mode() == "cloud" or not settings.ALLOW_LOCAL_REPOSITORIES:
+        raise HTTPException(
+            status_code=403,
+            detail="Local repositories are not available in this deployment.",
+        )
+    try:
+        listing = browse_local_directory(path)
+    except LocalRepositoryError as exc:
+        raise _local_browse_error(exc) from exc
+
+    connected_hashes = set(
+        (
+            await db.execute(
+                select(Repository.local_path_hash).where(
+                    Repository.owner_id == current_user.id,
+                    Repository.source_kind == "local_fs",
+                    Repository.removed_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    return LocalBrowseResponse(
+        current_path=listing.current_path,
+        parent_path=listing.parent_path,
+        is_git_repo=listing.is_git_repo,
+        can_select=listing.can_select,
+        entries=[
+            {
+                "name": entry.name,
+                "path": entry.path,
+                "is_git_repo": entry.is_git_repo,
+                "is_already_connected": entry.path_hash in connected_hashes,
+            }
+            for entry in listing.entries
+        ],
+        roots=[
+            {"label": label, "path": root_path}
+            for label, root_path in listing.roots
+        ],
+    )
+
+
+@router.post("/local", response_model=LocalRepositoryRead, status_code=201)
+async def register_local_repository(
+    local_in: LocalRepositoryCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(require_feature("api_keys_add")),
+):
+    """Register an absolute path under an operator-approved root.
+
+    The path is validated and encrypted before persistence. Only the root
+    label and aggregate metadata are returned.
+    """
+    try:
+        repo = await local_repository_service.register(
+            db,
+            current_user,
+            local_in.path,
+            local_in.label,
+        )
+    except LocalRepositoryError as exc:
+        raise _local_repository_error(exc) from exc
+    _remember_local_repository(repo)
+    return _local_repository_read(repo)
+
+
+@router.post("/local/{repo_id}/validate", response_model=RepositoryWorkspaceRead)
+async def validate_local_repository(
+    repo_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(require_feature("api_keys_add")),
+):
+    """Re-validate an owned local workspace without executing repository code."""
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Local repository not found")
+    try:
+        info = await local_filesystem_source.validate(repo)
+    except LocalRepositoryError as exc:
+        raise _local_repository_error(exc) from exc
+    return RepositoryWorkspaceRead(
+        repository_id=repo.id,
+        source_kind="local_fs",
+        display_name=info["display_name"],
+        read_only=True,
+        root_label=info["root_label"],
+        is_git=info["is_git"],
+        file_count=info["file_count"],
+        total_bytes=info["total_bytes"],
+    )
+
+
+@router.delete("/local/{repo_id}", status_code=204)
+async def disconnect_local_repository(
+    repo_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(require_feature("api_keys_add")),
+):
+    """Disconnect an owned local repository without deleting its history.
+
+    The row is soft-removed, keeping analysis and review traceability while
+    removing it from active lists.
+    """
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Local repository not found")
+    repo.removed_at = datetime.now(UTC)
+    await db.commit()
+    from app.storage.local_workspace_store import store
+
+    try:
+        store.delete_repository(str(repo.id))
+    except OSError:
+        pass
+
+
+@router.get("/local/{repo_id}/git", response_model=LocalGitInfo)
+async def get_local_repository_git(
+    repo_id: uuid.UUID,
+    refresh: bool = Query(
+        default=False,
+        description="Re-verify the GitHub remote instead of using the cached "
+        "visibility (used by the explicit \"Refresh metadata\" action).",
+    ),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only git metadata for an owned local repository.
+
+    Never returns the local path. Visibility and GitHub identity (owner, repo,
+    avatar) come from the value cached on the repository row and are only
+    re-verified when the cache is stale or ``refresh`` is requested, so listing
+    repositories never costs one GitHub call per card.
+    """
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Local repository not found")
+    try:
+        path = local_filesystem_source.resolve_path(repo)
+    except LocalRepositoryError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+    info = await get_local_git_info(path)
+    github = await resolve_local_visibility(
+        db,
+        current_user,
+        repo,
+        origin=info["origin"],
+        refresh=refresh,
+    )
+    metadata = repo.source_metadata or {}
+    health_check: HealthCheckState | None = None
+    raw_health = metadata.get("health_check")
+    if isinstance(raw_health, dict):
+        health_check = HealthCheckState(**raw_health)
+    configured_url = metadata.get("health_check_url")
+    if configured_url and health_check is None:
+        health_check = HealthCheckState(url=configured_url)
+    return LocalGitInfo(
+        has_remote=bool(info["has_remote"]),
+        origin=_sanitize_remote(info["origin"]),
+        branch=info["branch"],
+        latest_commit=info["latest_commit"],
+        status=info["status"],
+        github=github,
+        health_check=health_check,
+        visibility=repo.visibility or "unknown",
+        is_private=(
+            repo.is_private
+            if repo.is_private is not None
+            else is_private_for_visibility(repo.visibility)
+        ),
+    )
+
+
+def _sanitize_remote(origin: str | None) -> str | None:
+    """Strip embedded credentials from a git remote URL before returning it."""
+    if not origin:
+        return None
+    text = origin.strip()
+    # https://user:token@host/... -> https://host/...
+    if "://" in text:
+        scheme, rest = text.split("://", 1)
+        if "@" in rest:
+            userinfo, host = rest.split("@", 1)
+            rest = host
+        return f"{scheme}://{rest}"
+    # scp-style git@github.com:owner/repo.git -> keep host, drop any leading user
+    if "@" in text and not text.startswith("@"):
+        head, tail = text.split("@", 1)
+        return tail
+    return text
+
+
+def _is_safe_repo_path(path: str) -> bool:
+    """Reject absolute paths, drive letters and `..` traversal."""
+    return is_safe_git_path(path)
+
+
+async def _owned_local_repo_path(
+    db: AsyncSession, current_user: User, repo_id: uuid.UUID
+) -> str:
+    """Resolve an owner-scoped local repository to its real path.
+
+    Raises 404 when the repository is not owned and 422 when the path cannot
+    be safely resolved. The resolved path is never returned to the client.
+    """
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Local repository not found")
+    try:
+        return local_filesystem_source.resolve_path(repo)
+    except LocalRepositoryError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+
+
+@router.get("/local/{repo_id}/git/branches", response_model=dict[str, Any])
+async def get_local_repository_branches(
+    repo_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only branch list (local + remote) for an owned local repository."""
+    path = await _owned_local_repo_path(db, current_user, repo_id)
+    return await list_branches(path)
+
+
+@router.get("/local/{repo_id}/git/commits", response_model=dict[str, Any])
+async def get_local_repository_commits(
+    repo_id: uuid.UUID,
+    branch: str = Query(default="HEAD"),
+    limit: int = Query(default=50, ge=1, le=100),
+    skip: int = Query(default=0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Paginated read-only commit list for an owned local repository."""
+    if not is_safe_git_ref(branch):
+        raise HTTPException(status_code=422, detail="Invalid branch reference.")
+    path = await _owned_local_repo_path(db, current_user, repo_id)
+    return await list_commits(path, branch=branch, limit=limit, skip=skip)
+
+
+@router.get("/local/{repo_id}/git/commits/{sha}", response_model=dict[str, Any])
+async def get_local_repository_commit(
+    sha: str,
+    repo_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only single commit detail (metadata + changed files)."""
+    safe_sha = validate_git_sha(sha)
+    if safe_sha is None:
+        raise HTTPException(status_code=422, detail="Invalid commit reference.")
+    path = await _owned_local_repo_path(db, current_user, repo_id)
+    detail = await commit_detail(path, safe_sha)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Commit not found")
+    return detail
+
+
+@router.get(
+    "/local/{repo_id}/git/commits/{sha}/files",
+    response_model=dict[str, Any],
+)
+async def get_local_repository_commit_files(
+    sha: str,
+    repo_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only changed-file list for a single commit."""
+    safe_sha = validate_git_sha(sha)
+    if safe_sha is None:
+        raise HTTPException(status_code=422, detail="Invalid commit reference.")
+    path = await _owned_local_repo_path(db, current_user, repo_id)
+    detail = await commit_detail(path, safe_sha)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Commit not found")
+    return {"sha": detail.get("sha"), "files": detail.get("files", [])}
+
+
+@router.get("/local/{repo_id}/git/about", response_model=dict[str, Any])
+async def get_local_repository_about(
+    repo_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only 'about' metadata for an owned local repository."""
+    path = await _owned_local_repo_path(db, current_user, repo_id)
+    about = await repo_about(path)
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is not None:
+        about["name"] = repo.name
+        about["description"] = repo.description
+        about["language"] = repo.language or about.get("primary_language")
+    else:
+        about["language"] = about.get("primary_language")
+    return about
+
+
+@router.get("/local/{repo_id}/git/diff", response_model=StructuredDiff)
+async def get_local_repository_diff(
+    repo_id: uuid.UUID,
+    sha: str | None = Query(default=None),
+    path: str | None = Query(default=None),
+    context: int = Query(default=3, ge=0, le=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Structured, read-only diff for an owned local repository.
+
+    With `sha`, shows that commit; otherwise shows the working-tree diff.
+    `path` optionally filters to a repo-relative file. The response is a
+    structured `StructuredDiff` (no raw unified text); binary and >500KB
+    diffs are returned as placeholders.
+    """
+    safe_sha = validate_git_sha(sha) if sha is not None else None
+    if sha is not None and safe_sha is None:
+        raise HTTPException(status_code=422, detail="Invalid commit reference.")
+    if path is not None and not _is_safe_repo_path(path):
+        raise HTTPException(status_code=422, detail="Invalid path filter.")
+    resolved = await _owned_local_repo_path(db, current_user, repo_id)
+    # --no-ext-diff: a configured external diff program must never run on a
+    # local checkout, so diffing stays a pure read of the repository.
+    args: list[str] = ["diff", "-M", "--no-ext-diff", f"--unified={context}"]
+    if safe_sha:
+        args = ["show", safe_sha, "--no-ext-diff", f"--unified={context}"]
+    if path:
+        args += ["--", path]
+    text = await _run_git(args, resolved)
+    if text is None:
+        raise HTTPException(status_code=422, detail="Unable to read diff.")
+    return parse_unified_diff(text)
+
+
+@router.patch("/local/{repo_id}/health-config", response_model=dict[str, Any])
+async def set_local_health_config(
+    repo_id: uuid.UUID,
+    local_in: LocalHealthConfigUpdate | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(require_feature("api_keys_add")),
+):
+    """Set or clear the user-configured local application health check URL."""
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Local repository not found")
+    url = local_in.url if local_in is not None else None
+    if url is not None and not await is_safe_health_url(url):
+        raise HTTPException(
+            status_code=422,
+            detail="Health check URL must be an http(s) URL without credentials or a fragment.",
+        )
+    metadata = dict(repo.source_metadata or {})
+    if url is None:
+        metadata.pop("health_check_url", None)
+    else:
+        metadata["health_check_url"] = url
+    repo.source_metadata = metadata
+    db.add(repo)
+    await db.commit()
+    return {"health_check_url": metadata.get("health_check_url")}
+
+
+@router.post("/local/{repo_id}/health-check", response_model=HealthCheckResult)
+async def verify_local_repository_health(
+    repo_id: uuid.UUID,
+    local_in: LocalHealthCheckRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Verify the configured (or supplied) health check URL once.
+
+    The request is a single bounded GET with redirects disabled. The result
+    is stored on the repository metadata.
+    """
+    repo = await local_repository_service.get_owned(db, current_user, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Local repository not found")
+    metadata = repo.source_metadata or {}
+    url = local_in.url if local_in is not None and local_in.url else metadata.get("health_check_url")
+    if not url:
+        raise HTTPException(status_code=422, detail="No health check URL configured.")
+    if not await is_safe_health_url(url):
+        raise HTTPException(status_code=422, detail="Unsafe health check URL.")
+    result = await verify_health_endpoint(url)
+    checked_at = datetime.now(UTC).isoformat()
+    state: dict[str, Any] = {
+        "url": url,
+        "last_checked_at": checked_at,
+        "last_ok": bool(result["ok"]),
+        "last_status_code": result.get("status_code"),
+        "last_error_type": result.get("error_type"),
+    }
+    metadata = dict(repo.source_metadata or {})
+    metadata["health_check"] = state
+    repo.source_metadata = metadata
+    db.add(repo)
+    await db.commit()
+    response = HealthCheckResult(
+        ok=bool(result["ok"]),
+        status_code=result.get("status_code"),
+        error_type=result.get("error_type"),
+        latency_ms=result.get("latency_ms"),
+        checked_at=datetime.now(UTC),
+    )
+    return response
 
 
 def _repo_run_key(run: SyncRun) -> str | None:
@@ -364,17 +1076,14 @@ async def sync_repository(
         # to trigger work (or consume GitHub installation credentials) for
         # another tenant's repository. A foreign repo is indistinguishable
         # from a missing one (404).
-        repo_result = await db.execute(
-            select(Repository)
-            .join(Installation, Installation.id == Repository.installation_id)
-            .where(
-                Repository.id == rid,
-                Installation.user_id == current_user.id,
-            )
-        )
-        repo = repo_result.scalars().first()
+        repo = await _get_owned_repository(db, current_user, rid)
         if not repo:
             raise HTTPException(status_code=404, detail="Repository not found")
+        if repo.source_kind == "local_fs":
+            raise HTTPException(
+                status_code=400,
+                detail="GitHub synchronization is not available for local repositories.",
+            )
         if repo.removed_at is not None:
             raise HTTPException(
                 status_code=400,
@@ -739,23 +1448,19 @@ async def get_repo_github_stats(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid repository ID")
 
-    # Verify the repo belongs to this user
+    repo = await _get_owned_repository(db, current_user, rid)
+    if not repo:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if repo.source_kind == "local_fs":
+        raise HTTPException(
+            status_code=400,
+            detail="GitHub statistics are not available for local repositories.",
+        )
+
     installations_result = await db.execute(
         select(Installation).where(Installation.user_id == current_user.id)
     )
     installations = installations_result.scalars().all()
-    installation_ids = [i.id for i in installations]
-
-    repo_result = await db.execute(
-        select(Repository).where(
-            Repository.id == rid,
-            Repository.installation_id.in_(installation_ids),
-        )
-    )
-    repo = repo_result.scalars().first()
-    if not repo:
-        raise HTTPException(status_code=404, detail="Repository not found")
-
     inst = next((i for i in installations if i.id == repo.installation_id), None)
     if not inst:
         raise HTTPException(status_code=404, detail="Installation not found")
@@ -849,6 +1554,8 @@ async def get_available_models(
     """Return live LLM models available from the user's actual API keys by querying each provider endpoint."""
     import logging as _logging
 
+    from cryptography.fernet import InvalidToken
+
     from app.ai.discovery.engine import discovery_engine
     from app.core.security import encryption_service
     from app.services.model_discovery import model_discovery_engine
@@ -867,17 +1574,48 @@ async def get_available_models(
     }
     disabled_overrides = await model_overrides_service.get_disabled_map(db)
 
-    provider_keys: dict[str, str] = {}
+    # Standard providers accept one credential; OpenAI-compatible endpoints
+    # are user-owned and must be probed individually because each row carries
+    # its own base URL and catalogue.
+    provider_targets: dict[str, list[tuple[str, str | None]]] = {}
     for key_obj in api_keys_list:
         if key_obj.is_valid and key_obj.is_enabled:
-            if key_obj.provider.lower() not in usable_providers:
+            provider = key_obj.provider.lower()
+            if provider not in usable_providers:
+                continue
+            if provider == "openai_compatible":
+                if not key_obj.base_url:
+                    continue
+                if key_obj.encrypted_key:
+                    try:
+                        raw_key = encryption_service.decrypt(key_obj.encrypted_key)
+                    except InvalidToken as exc:
+                        # A credential that cannot be decrypted cannot be probed;
+                        # log the reason without the key material or its path.
+                        logger.warning(
+                            "skipping undecryptable openai_compatible credential: %s",
+                            type(exc).__name__,
+                        )
+                        continue
+                else:
+                    # Local OpenAI-compatible servers commonly run without
+                    # authentication; the empty credential is not an error.
+                    raw_key = ""
+                provider_targets.setdefault(provider, []).append(
+                    (raw_key, key_obj.base_url)
+                )
                 continue
             try:
-                provider_keys[key_obj.provider.lower()] = encryption_service.decrypt(
-                    key_obj.encrypted_key
+                raw_key = encryption_service.decrypt(key_obj.encrypted_key)
+            except InvalidToken as exc:
+                logger.warning(
+                    "skipping undecryptable %s credential: %s",
+                    provider,
+                    type(exc).__name__,
                 )
-            except Exception:
-                pass
+                continue
+            if provider not in provider_targets:
+                provider_targets[provider] = [(raw_key, None)]
 
     # Probe every provider concurrently: each branch is an independent external
     # HTTP round-trip, so the endpoint costs the slowest provider instead of the
@@ -885,7 +1623,7 @@ async def get_available_models(
     # single openrouter branch), never by concurrent tasks at once.
 
     async def _probe(
-        provider: str, raw_key: str
+        provider: str, raw_key: str, base_url: str | None
     ) -> tuple[str, list[dict[str, Any]]] | None:
         try:
             if provider == "openrouter":
@@ -909,7 +1647,7 @@ async def get_available_models(
                 ]
             else:
                 models = await model_discovery_engine.get_available_models(
-                    provider, raw_key
+                    provider, raw_key, base_url=base_url
                 )
 
             blocked = disabled_overrides.get(provider, set())
@@ -928,13 +1666,23 @@ async def get_available_models(
 
     probe_results = await asyncio.gather(
         *(
-            _probe(provider, raw_key)
-            for provider, raw_key in provider_keys.items()
+            _probe(provider, raw_key, base_url)
+            for provider, targets in provider_targets.items()
+            for raw_key, base_url in targets
         )
     )
-    available: dict[str, list[dict[str, Any]]] = {
-        provider: models for provider, models in probe_results if models is not None
-    }
+    available: dict[str, list[dict[str, Any]]] = {}
+    for result in probe_results:
+        if result is None:
+            continue
+        provider, models = result
+        merged = available.setdefault(provider, [])
+        seen = {item.get("model_name") for item in merged}
+        for model in models:
+            if model.get("model_name") not in seen:
+                merged.append(model)
+                seen.add(model.get("model_name"))
+        merged.sort(key=lambda item: item["model_name"])
 
     # Managed providers (kLLM, kLLM Cloud) have no user key: their catalogue
     # comes from the server-side readiness projection and includes
@@ -961,7 +1709,7 @@ async def get_available_models(
                     if not _settings.KLLM_ENABLED:
                         continue
                     managed_models = await kllm_service.get_model_options(db)
-            except Exception as exc:  # noqa: BLE001 - never leak provider details
+            except Exception as exc:
                 logger.warning(
                     "managed catalogue unavailable for %s: %s",
                     provider.slug,
@@ -995,19 +1743,8 @@ async def update_repository_config(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid repository ID")
 
-    # Verify repo belongs to user's installations
-    installations_result = await db.execute(
-        select(Installation).where(Installation.user_id == current_user.id)
-    )
-    installation_ids = [i.id for i in installations_result.scalars().all()]
-
-    repo_result = await db.execute(
-        select(Repository).where(
-            Repository.id == rid,
-            Repository.installation_id.in_(installation_ids),
-        )
-    )
-    repo = repo_result.scalars().first()
+    # Ownership is checked before any provider or review state is touched.
+    repo = await _get_owned_repository(db, current_user, rid)
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
 
@@ -1116,9 +1853,14 @@ async def update_repository_config(
                 for m in db_models
             ]
         else:
+            endpoint_kwargs = (
+                {"base_url": db_key.base_url} if db_key.base_url else {}
+            )
             try:
                 models = await model_discovery_engine.get_available_models(
-                    config.assigned_provider, raw_key
+                    config.assigned_provider,
+                    raw_key,
+                    **endpoint_kwargs,
                 )
             except Exception:
                 # Discovery now raises typed errors (auth/busy/unavailable)
@@ -1179,6 +1921,10 @@ async def update_repository_config(
     db.add(repo)
     await db.commit()
     await db.refresh(repo)
+
+    # Keep the local workspace mirror in step with the mapping that was saved.
+    if getattr(repo, "source_kind", None) == "local_fs":
+        _remember_local_repository(repo)
 
     # Count reviews
     pr_ids_result = await db.execute(

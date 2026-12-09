@@ -14,13 +14,16 @@ fabricated ``0``.
 import uuid as uuid_lib
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import String, and_, case, cast, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.security.error_sanitizer import sanitize_error_message
+from app.services import review_policy_service
 from app.services.platform_settings import platform_settings_service
 from app.models.api_key import ApiKey
+from app.models.workspace import RepositoryReviewPolicy, ReviewFindingFeedback
 from app.models.audit import AuditLog
 from app.models.execution import ReviewExecution
 from app.models.github import Installation, PullRequest, Repository
@@ -38,6 +41,7 @@ DEFAULT_PAGE = 50
 USER_STATUSES = ("active", "disabled")
 USER_SORTS = ("created", "last_login", "reviews")
 MAPPING_STATES = ("ok", "stale", "missing")
+SOURCE_KINDS = ("github", "local_fs")
 
 PERIOD_DELTAS = {
     "24h": timedelta(hours=24),
@@ -129,6 +133,38 @@ def _percentile(values: list[int], fraction: float) -> float | None:
     upper = min(lower + 1, len(ordered) - 1)
     weight = rank - lower
     return float(ordered[lower]) * (1 - weight) + float(ordered[upper]) * weight
+
+
+# ---------------------------------------------------------------------------
+# Visibility (single source of truth) for admin repository rows
+# ---------------------------------------------------------------------------
+
+
+def _row_visibility(
+    item: dict[str, Any], metadata: dict[str, Any] | None = None
+) -> str:
+    """Return the stored visibility, deriving it for rows written before it existed.
+
+    ``unknown`` is honest: a local checkout whose GitHub remote was never
+    verified has no visibility, and must not be reported as public or private.
+    """
+    raw = item.get("visibility")
+    if isinstance(raw, str) and raw in ("public", "private", "internal", "unknown"):
+        return raw
+    meta = metadata if metadata is not None else {}
+    cached = meta.get("github_identity")
+    if isinstance(cached, dict):
+        cached_visibility = cached.get("visibility")
+        if isinstance(cached_visibility, str) and cached_visibility in (
+            "public",
+            "private",
+            "internal",
+        ):
+            return cached_visibility
+    is_private = item.get("is_private")
+    if isinstance(is_private, bool):
+        return "private" if is_private else "public"
+    return "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -969,11 +1005,17 @@ def _user_filters(q: str | None, status: str | None):
 
 
 def _user_count_subqueries():
+    # Owner-based joins keep local filesystem sources (which have no
+    # installation) visible beside GitHub repositories. GitHub rows keep
+    # working through the legacy installation owner when owner_id is null.
     repo_count = (
         select(func.count(Repository.id))
-        .join(Installation, Repository.installation_id == Installation.id)
+        .outerjoin(
+            Installation, Repository.installation_id == Installation.id
+        )
         .where(
-            Installation.user_id == User.id,
+            func.coalesce(Repository.owner_id, Installation.user_id)
+            == User.id,
             Repository.removed_at.is_(None),
         )
         .correlate(User)
@@ -989,8 +1031,13 @@ def _user_count_subqueries():
         select(func.count(Review.id))
         .join(PullRequest, Review.pr_id == PullRequest.id)
         .join(Repository, PullRequest.repo_id == Repository.id)
-        .join(Installation, Repository.installation_id == Installation.id)
-        .where(Installation.user_id == User.id)
+        .outerjoin(
+            Installation, Repository.installation_id == Installation.id
+        )
+        .where(
+            func.coalesce(Repository.owner_id, Installation.user_id)
+            == User.id
+        )
         .correlate(User)
         .scalar_subquery()
     )
@@ -1094,6 +1141,7 @@ async def user_detail(
                     Repository.id,
                     Repository.full_name,
                     Repository.is_private,
+                    Repository.visibility,
                     Repository.is_archived,
                     Repository.removed_at,
                     Repository.last_synced_at,
@@ -1101,11 +1149,15 @@ async def user_detail(
                     model_col.label("mapping_model"),
                     mapping_health.label("mapping_health"),
                 )
-                .join(
+                .outerjoin(
                     Installation,
                     Repository.installation_id == Installation.id,
                 )
-                .join(User, Installation.user_id == User.id)
+                .join(
+                    User,
+                    User.id
+                    == func.coalesce(Repository.owner_id, Installation.user_id),
+                )
             )
             .where(User.id == user_id)
             .order_by(desc(Repository.created_at))
@@ -1152,8 +1204,13 @@ async def user_detail(
         select(Review.id)
         .join(PullRequest, Review.pr_id == PullRequest.id)
         .join(Repository, PullRequest.repo_id == Repository.id)
-        .join(Installation, Repository.installation_id == Installation.id)
-        .where(Installation.user_id == user_id)
+        .outerjoin(
+            Installation, Repository.installation_id == Installation.id
+        )
+        .where(
+            func.coalesce(Repository.owner_id, Installation.user_id)
+            == user_id
+        )
         .subquery()
     )
     reviews_total = (
@@ -1166,10 +1223,13 @@ async def user_detail(
             select(Review.status, func.count(Review.id))
             .join(PullRequest, Review.pr_id == PullRequest.id)
             .join(Repository, PullRequest.repo_id == Repository.id)
-            .join(
+            .outerjoin(
                 Installation, Repository.installation_id == Installation.id
             )
-            .where(Installation.user_id == user_id)
+            .where(
+                func.coalesce(Repository.owner_id, Installation.user_id)
+                == user_id
+            )
             .group_by(Review.status)
         )
     ).all()
@@ -1205,10 +1265,13 @@ async def user_detail(
             )
             .join(PullRequest, Review.pr_id == PullRequest.id)
             .join(Repository, PullRequest.repo_id == Repository.id)
-            .join(
+            .outerjoin(
                 Installation, Repository.installation_id == Installation.id
             )
-            .where(Installation.user_id == user_id)
+            .where(
+                func.coalesce(Repository.owner_id, Installation.user_id)
+                == user_id
+            )
             .order_by(desc(Review.created_at))
             .limit(reviews_limit)
             .offset(reviews_offset)
@@ -1234,11 +1297,12 @@ async def user_detail(
             .join(Review, Review.id == ReviewExecution.review_id)
             .join(PullRequest, Review.pr_id == PullRequest.id)
             .join(Repository, PullRequest.repo_id == Repository.id)
-            .join(
+            .outerjoin(
                 Installation, Repository.installation_id == Installation.id
             )
             .where(
-                Installation.user_id == user_id,
+                func.coalesce(Repository.owner_id, Installation.user_id)
+                == user_id,
                 ReviewExecution.error_message.is_not(None),
             )
             .order_by(desc(ReviewExecution.started_at))
@@ -1283,6 +1347,12 @@ async def user_detail(
             }
         )
 
+    repositories_by_user = []
+    for row in repository_rows:
+        item = dict(row._mapping)
+        item["visibility"] = _row_visibility(item)
+        repositories_by_user.append(item)
+
     return {
         "profile": {
             "id": user.id,
@@ -1299,7 +1369,7 @@ async def user_detail(
             "last_login_at": user.last_login_at,
             "last_active_at": user.last_active_at,
         },
-        "repositories": [dict(row._mapping) for row in repository_rows],
+        "repositories": repositories_by_user,
         "credentials": [dict(row._mapping) for row in credential_rows],
         "reviews": {
             "items": reviews,
@@ -1324,11 +1394,16 @@ async def list_repositories(
     mapping: str | None,
     limit: int,
     offset: int,
+    source_kind: str | None = None,
 ) -> dict[str, Any]:
     limit, offset = validate_pagination(limit, offset)
     if mapping and mapping not in MAPPING_STATES:
         raise InvalidQuery(
             f"mapping must be one of {', '.join(MAPPING_STATES)}"
+        )
+    if source_kind and source_kind not in SOURCE_KINDS:
+        raise InvalidQuery(
+            f"source must be one of {', '.join(SOURCE_KINDS)}"
         )
 
     provider_col, model_col, _, mapping_health = _mapping_parts()
@@ -1363,6 +1438,8 @@ async def list_repositories(
         )
     if mapping:
         filters.append(mapping_health == mapping)
+    if source_kind:
+        filters.append(Repository.source_kind == source_kind)
 
     review_count = (
         select(func.count(Review.id))
@@ -1397,10 +1474,15 @@ async def list_repositories(
             Repository.id,
             Repository.full_name,
             Repository.is_private,
+            Repository.visibility,
             Repository.is_archived,
             Repository.removed_at,
             Repository.created_at,
             Repository.last_synced_at,
+            Repository.source_kind,
+            Repository.local_root_label,
+            Repository.last_analyzed_at,
+            Repository.source_metadata,
             User.id.label("owner_id"),
             User.email.label("owner_email"),
             User.github_username.label("owner_github_username"),
@@ -1414,8 +1496,13 @@ async def list_repositories(
             last_review_at.label("last_review_at"),
             failures_7d.label("recent_failures_7d"),
         )
-        .join(Installation, Repository.installation_id == Installation.id)
-        .join(User, Installation.user_id == User.id)
+        .outerjoin(
+            Installation, Repository.installation_id == Installation.id
+        )
+        .join(
+            User,
+            User.id == func.coalesce(Repository.owner_id, Installation.user_id),
+        )
     )
     base = _mapping_joins(base)
 
@@ -1423,11 +1510,15 @@ async def list_repositories(
         await db.execute(
             _mapping_joins(
                 select(func.count(Repository.id))
-                .join(
+                .outerjoin(
                     Installation,
                     Repository.installation_id == Installation.id,
                 )
-                .join(User, Installation.user_id == User.id)
+                .join(
+                    User,
+                    User.id
+                    == func.coalesce(Repository.owner_id, Installation.user_id),
+                )
             ).where(*filters)
         )
     ).scalar_one()
@@ -1440,11 +1531,256 @@ async def list_repositories(
             .offset(offset)
         )
     ).all()
+    items = []
+    for row in rows:
+        item = dict(row._mapping)
+        metadata = item.pop("source_metadata", None) or {}
+        item["visibility"] = _row_visibility(item, metadata)
+        item["is_git"] = bool(metadata.get("is_git"))
+        item["file_count"] = (
+            int(metadata["file_count"])
+            if isinstance(metadata.get("file_count"), int)
+            else None
+        )
+        item["total_bytes"] = (
+            int(metadata["total_bytes"])
+            if isinstance(metadata.get("total_bytes"), int)
+            else None
+        )
+        raw_status = metadata.get("analysis_status")
+        item["analysis_status"] = (
+            str(raw_status) if raw_status is not None else None
+        )
+        raw_error = metadata.get("analysis_error")
+        item["analysis_error"] = (
+            sanitize_error_message(raw_error) if raw_error else None
+        )
+        raw_duration = metadata.get("analysis_duration_ms")
+        item["analysis_duration_ms"] = (
+            float(raw_duration) if isinstance(raw_duration, (int, float)) else None
+        )
+        items.append(item)
     return {
-        "items": [dict(row._mapping) for row in rows],
+        "items": items,
         "total": total,
         "limit": limit,
         "offset": offset,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Custom OpenAI-compatible endpoints (admin read-only visibility)
+# ---------------------------------------------------------------------------
+
+
+def _safe_origin(raw: str | None) -> str | None:
+    """Return scheme://host[:port] only; omit paths, queries and credentials."""
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(str(raw))
+    except ValueError:
+        return None
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{host}{port}"
+
+
+async def list_custom_endpoints(
+    db: AsyncSession,
+    *,
+    q: str | None,
+    limit: int,
+    offset: int,
+) -> dict[str, Any]:
+    """List owner-scoped custom endpoint metadata without secret material."""
+    limit, offset = validate_pagination(limit, offset)
+    filters = [ApiKey.endpoint_kind == "openai_compatible"]
+    if q:
+        pattern = _like(q.strip())
+        filters.append(
+            or_(
+                ApiKey.label.ilike(pattern, escape="\\"),
+                ApiKey.provider.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
+            )
+        )
+
+    health_status = (
+        select(ApiKeyHealth.status)
+        .where(ApiKeyHealth.key_id == ApiKey.id)
+        .order_by(desc(ApiKeyHealth.checked_at))
+        .limit(1)
+        .correlate(ApiKey)
+        .scalar_subquery()
+    )
+    health_at = (
+        select(ApiKeyHealth.checked_at)
+        .where(ApiKeyHealth.key_id == ApiKey.id)
+        .order_by(desc(ApiKeyHealth.checked_at))
+        .limit(1)
+        .correlate(ApiKey)
+        .scalar_subquery()
+    )
+
+    base = (
+        select(
+            ApiKey.id,
+            ApiKey.user_id,
+            User.email.label("user_email"),
+            ApiKey.label,
+            ApiKey.provider,
+            ApiKey.endpoint_kind,
+            ApiKey.base_url,
+            ApiKey.model_hints,
+            ApiKey.is_valid,
+            ApiKey.is_enabled,
+            ApiKey.last_used_at,
+            ApiKey.created_at,
+            health_status.label("last_health_status"),
+            health_at.label("last_health_at"),
+        )
+        .join(User, User.id == ApiKey.user_id)
+        .where(*filters)
+    )
+    total = (
+        await db.execute(
+            select(func.count(ApiKey.id))
+            .join(User, User.id == ApiKey.user_id)
+            .where(*filters)
+        )
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            base.order_by(desc(ApiKey.created_at)).limit(limit).offset(offset)
+        )
+    ).all()
+
+    items = []
+    for row in rows:
+        item = dict(row._mapping)
+        item["base_url_origin"] = _safe_origin(item.pop("base_url", None))
+        hints = item.get("model_hints")
+        item["model_hints"] = (
+            [str(hint) for hint in hints if hint] if isinstance(hints, list) else []
+        )
+        items.append(item)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+# ---------------------------------------------------------------------------
+# Review workspace system view (aggregate-only; no repository content)
+# ---------------------------------------------------------------------------
+
+
+async def review_workspace_summary(
+    db: AsyncSession,
+) -> dict[str, Any]:
+    """Return aggregate workspace policy/feedback telemetry for admins.
+
+    Repository contents, encrypted local paths, custom instructions and
+    feedback notes remain owner-scoped and are never selected here.
+    """
+    policies_total = (
+        await db.execute(select(func.count(RepositoryReviewPolicy.id)))
+    ).scalar_one()
+    policy_rows = (
+        await db.execute(
+            select(
+                RepositoryReviewPolicy.persona,
+                RepositoryReviewPolicy.strictness,
+                RepositoryReviewPolicy.enabled_agents,
+                RepositoryReviewPolicy.enabled_skills,
+            ).limit(10000)
+        )
+    ).all()
+    policies_by_persona: dict[str, int] = {}
+    policies_by_strictness: dict[str, int] = {}
+    agent_usage_counts: dict[str, int] = {}
+    skill_usage_counts: dict[str, int] = {}
+    for persona, strictness, agents, skills in policy_rows:
+        if persona:
+            policies_by_persona[str(persona)] = (
+                policies_by_persona.get(str(persona), 0) + 1
+            )
+        if strictness:
+            policies_by_strictness[str(strictness)] = (
+                policies_by_strictness.get(str(strictness), 0) + 1
+            )
+        for agent in agents or []:
+            key = str(agent)
+            agent_usage_counts[key] = agent_usage_counts.get(key, 0) + 1
+        for skill in skills or []:
+            key = str(skill)
+            skill_usage_counts[key] = skill_usage_counts.get(key, 0) + 1
+
+    reviews_total = (
+        await db.execute(select(func.count(Review.id)))
+    ).scalar_one()
+    status_rows = (
+        await db.execute(
+            select(Review.status, func.count(Review.id)).group_by(Review.status)
+        )
+    ).all()
+    reviews_by_status = {
+        str(status): int(count or 0) for status, count in status_rows
+    }
+    source_rows = (
+        await db.execute(
+            select(
+                Repository.source_kind,
+                func.sum(
+                    case((Repository.reviews_enabled == True, 1), else_=0)
+                ),
+            )
+            .where(Repository.removed_at.is_(None))
+            .group_by(Repository.source_kind)
+        )
+    ).all()
+    reviews_enabled_by_source = {
+        str(kind or "github"): int(count or 0)
+        for kind, count in source_rows
+    }
+
+    feedback_total = (
+        await db.execute(select(func.count(ReviewFindingFeedback.id)))
+    ).scalar_one()
+    feedback_rows = (
+        await db.execute(
+            select(
+                ReviewFindingFeedback.verdict,
+                func.count(ReviewFindingFeedback.id),
+            ).group_by(ReviewFindingFeedback.verdict)
+        )
+    ).all()
+    feedback_by_verdict = {
+        str(verdict): int(count or 0)
+        for verdict, count in feedback_rows
+    }
+
+    flags = await platform_settings_service.get_flags(db)
+    review_flag = flags.get("reviews") or {}
+    return {
+        "catalog": review_policy_service.catalog(),
+        "review_feature_status": str(
+            review_flag.get("status") or "enabled"
+        ),
+        "review_feature_message": review_flag.get("message"),
+        "reviews_total": int(reviews_total or 0),
+        "reviews_by_status": reviews_by_status,
+        "repositories_with_policies": int(policies_total or 0),
+        "policies_by_persona": policies_by_persona,
+        "policies_by_strictness": policies_by_strictness,
+        "reviews_enabled_by_source": reviews_enabled_by_source,
+        "agent_usage_counts": agent_usage_counts,
+        "skill_usage_counts": skill_usage_counts,
+        "feedback_total": int(feedback_total or 0),
+        "feedback_by_verdict": feedback_by_verdict,
+        "generated_at": datetime.now(UTC),
     }
 
 
@@ -1555,8 +1891,13 @@ async def list_reviews(
         )
         .join(PullRequest, Review.pr_id == PullRequest.id)
         .join(Repository, PullRequest.repo_id == Repository.id)
-        .join(Installation, Repository.installation_id == Installation.id)
-        .join(User, Installation.user_id == User.id)
+        .outerjoin(
+            Installation, Repository.installation_id == Installation.id
+        )
+        .join(
+            User,
+            User.id == func.coalesce(Repository.owner_id, Installation.user_id),
+        )
     )
 
     total = (
@@ -1564,10 +1905,14 @@ async def list_reviews(
             select(func.count(Review.id))
             .join(PullRequest, Review.pr_id == PullRequest.id)
             .join(Repository, PullRequest.repo_id == Repository.id)
-            .join(
+            .outerjoin(
                 Installation, Repository.installation_id == Installation.id
             )
-            .join(User, Installation.user_id == User.id)
+            .join(
+                User,
+                User.id
+                == func.coalesce(Repository.owner_id, Installation.user_id),
+            )
             .where(*filters)
         )
     ).scalar_one()

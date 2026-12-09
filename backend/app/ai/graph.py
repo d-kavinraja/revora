@@ -11,7 +11,7 @@ from typing import Any
 from langgraph.graph import END, StateGraph
 from langgraph.types import Send
 
-from app.ai.llm import llm_service
+from app.ai.llm import llm_service, normalize_completion_result
 from app.ai.prompts import (
     BUG_FINDER_PROMPT,
     COORDINATOR_PROMPT,
@@ -30,12 +30,14 @@ async def bug_agent(state: ReviewState) -> dict[str, Any]:
             repo_context=str(state.get("repo_context", "")),
             diff_content=state.get("diff_content", ""),
         )
-        result, _, _ = await llm_service.get_completion(
-            user_id=uuid.UUID(state["user_id"]),
-            provider=state.get("provider", "gemini"),
-            messages=[{"role": "user", "content": prompt}],
-            model=state.get("model"),
-            api_key_id=state.get("api_key_id"),
+        result, _, _, _ = normalize_completion_result(
+            await llm_service.get_completion(
+                user_id=uuid.UUID(state["user_id"]),
+                provider=state.get("provider", "gemini"),
+                messages=[{"role": "user", "content": prompt}],
+                model=state.get("model"),
+                api_key_id=state.get("api_key_id"),
+            )
         )
         return {"bug_analysis": [result or "Bug analysis unavailable"]}
     except Exception as e:
@@ -50,12 +52,14 @@ async def security_agent(state: ReviewState) -> dict[str, Any]:
             repo_context=str(state.get("repo_context", "")),
             diff_content=state.get("diff_content", ""),
         )
-        result, _, _ = await llm_service.get_completion(
-            user_id=uuid.UUID(state["user_id"]),
-            provider=state.get("provider", "gemini"),
-            messages=[{"role": "user", "content": prompt}],
-            model=state.get("model"),
-            api_key_id=state.get("api_key_id"),
+        result, _, _, _ = normalize_completion_result(
+            await llm_service.get_completion(
+                user_id=uuid.UUID(state["user_id"]),
+                provider=state.get("provider", "gemini"),
+                messages=[{"role": "user", "content": prompt}],
+                model=state.get("model"),
+                api_key_id=state.get("api_key_id"),
+            )
         )
         return {"security_analysis": [result or "Security analysis unavailable"]}
     except Exception as e:
@@ -70,12 +74,14 @@ async def performance_agent(state: ReviewState) -> dict[str, Any]:
             repo_context=str(state.get("repo_context", "")),
             diff_content=state.get("diff_content", ""),
         )
-        result, _, _ = await llm_service.get_completion(
-            user_id=uuid.UUID(state["user_id"]),
-            provider=state.get("provider", "gemini"),
-            messages=[{"role": "user", "content": prompt}],
-            model=state.get("model"),
-            api_key_id=state.get("api_key_id"),
+        result, _, _, _ = normalize_completion_result(
+            await llm_service.get_completion(
+                user_id=uuid.UUID(state["user_id"]),
+                provider=state.get("provider", "gemini"),
+                messages=[{"role": "user", "content": prompt}],
+                model=state.get("model"),
+                api_key_id=state.get("api_key_id"),
+            )
         )
         return {"performance_analysis": [result or "Performance analysis unavailable"]}
     except Exception as e:
@@ -106,12 +112,14 @@ async def coordinator_agent(state: ReviewState) -> dict[str, Any]:
                 else "No performance analysis available"
             ),
         )
-        result, _, _ = await llm_service.get_completion(
-            user_id=uuid.UUID(state["user_id"]),
-            provider=state.get("provider", "gemini"),
-            messages=[{"role": "user", "content": prompt}],
-            model=state.get("model"),
-            api_key_id=state.get("api_key_id"),
+        result, _, _, _ = normalize_completion_result(
+            await llm_service.get_completion(
+                user_id=uuid.UUID(state["user_id"]),
+                provider=state.get("provider", "gemini"),
+                messages=[{"role": "user", "content": prompt}],
+                model=state.get("model"),
+                api_key_id=state.get("api_key_id"),
+            )
         )
         return {"final_review_markdown": result or "Review generation failed"}
     except Exception as e:

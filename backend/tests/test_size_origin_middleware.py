@@ -15,10 +15,6 @@ def build_app() -> FastAPI:
     )
     app.add_middleware(OriginCheckMiddleware)
 
-    @app.post("/api/v1/mouthmap/inference")
-    async def inference(request: Request):
-        return JSONResponse({"ok": True})
-
     @app.post("/api/v1/webhooks/github")
     async def webhook(request: Request):
         return JSONResponse({"ok": True})
@@ -33,48 +29,26 @@ def build_app() -> FastAPI:
 client = TestClient(build_app())
 
 
-def test_mouthmap_missing_content_length_is_411():
-    """A request without Content-Length must not reach the buffering handler."""
+def test_webhook_oversize_payload_is_413():
+    """The webhook gate still rejects a payload above the upload cap."""
     resp = client.post(
-        "/api/v1/mouthmap/inference",
-        content=b"x",
-        headers={"content-type": "multipart/form-data; boundary=x"},
-        # httpx sends chunked transfer when content given as iterator; use
-        # explicit header deletion to simulate a length-less upload.
-    )
-    # httpx always sets content-length for bytes; assert the middleware logic
-    # directly for the length-less branch:
-    from starlette.requests import Request as StarletteRequest
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/mouthmap/inference",
-        "headers": [(b"content-type", b"multipart/form-data")],
-        "query_string": b"",
-    }
-    mw = RequestSizeLimitMiddleware(app=build_app())
-    req = StarletteRequest(scope)
-
-    import asyncio
-
-    async def run():
-        return await mw.dispatch(req, lambda r: asyncio.sleep(0, JSONResponse({"ok": True})))
-
-    out = asyncio.run(run())
-    assert out.status_code == 411
-
-
-def test_mouthmap_oversize_header_is_413():
-    resp = client.post(
-        "/api/v1/mouthmap/inference",
+        "/api/v1/webhooks/github",
         content=b"x",
         headers={
-            "content-type": "application/octet-stream",
-            "content-length": str(60 * 1024 * 1024),  # lie is fine: gate is header-based
+            "content-type": "application/json",
+            "content-length": str(11 * 1024 * 1024),
         },
     )
     assert resp.status_code == 413
+
+
+def test_webhook_normal_payload_passes_size_gate():
+    resp = client.post(
+        "/api/v1/webhooks/github",
+        content=b"{}",
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 200
 
 
 def test_cross_origin_unsafe_request_is_403():

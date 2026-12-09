@@ -33,6 +33,11 @@ interface FooterProps extends React.HTMLAttributes<HTMLElement> {
   usefulLinks?: { label: string; href: string }[];
   /** An array of objects for generating social media links. */
   socialLinks?: { label: string; href: string; icon: ReactNode }[];
+  /**
+   * Auth routes use a single-row footer so the sign-in task is not followed by
+   * a marketing-sized split-flap board. The full footer stays on public pages.
+   */
+  compact?: boolean;
 }
 
 /**
@@ -52,9 +57,48 @@ export const Footer: FC<FooterProps> = ({
     { label: 'GitHub Repository', href: REVORA.github.repo, icon: <GithubIcon /> },
     { label: 'Report an Issue', href: REVORA.github.issues, icon: <IssueIcon /> },
   ],
+  compact = false,
   className,
   ...props
 }) => {
+  if (compact) {
+    return (
+      <footer
+        className={cn(
+          'border-t border-border bg-background/95 text-foreground backdrop-blur-xl',
+          className,
+        )}
+        {...props}
+      >
+        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-6 py-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5">
+            {/* eslint-disable-next-line @next/next/no-img-element -- logoSrc is a runtime prop that may point at any host */}
+            <img src={logoSrc} alt="" className="h-6 w-6 rounded-md object-contain" />
+            <span className="font-medium text-foreground">{companyName}</span>
+            <span aria-hidden="true" className="text-border">/</span>
+            <span>© {new Date().getFullYear()}</span>
+          </div>
+          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-1">
+            {[
+              ...usefulLinks.filter((link) => link.label !== 'Install GitHub App'),
+              ...socialLinks,
+            ].map((link) => (
+              <a
+                key={link.label}
+                href={link.href}
+                {...externalLinkProps(link.href)}
+                className="inline-flex min-h-8 items-center gap-1.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background [&_svg]:h-3.5 [&_svg]:w-3.5"
+              >
+                {'icon' in link ? link.icon : null}
+                <span>{link.label}</span>
+              </a>
+            ))}
+          </nav>
+        </div>
+      </footer>
+    );
+  }
+
   return (
     <footer className={cn('bg-muted/50 text-foreground border-t border-border mt-auto', className)} {...props}>
       <p className="sr-only">

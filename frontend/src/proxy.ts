@@ -14,7 +14,6 @@ const AUTHENTICATED_ROUTE_PREFIXES = [
   '/repositories',
   '/reviews',
   '/chat',
-  '/model-lab',
 ];
 
 /**

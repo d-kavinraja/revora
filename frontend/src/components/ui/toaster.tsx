@@ -86,7 +86,7 @@ export function ToasterProvider({ children }: { children: ReactNode }) {
       <button
         onClick={() => removeToast(t.id)}
         aria-label="Dismiss notification"
-        className="absolute top-3 right-3 p-1 rounded-md text-muted-foreground/50 hover:text-foreground hover:bg-white/[0.05] transition-colors"
+        className="absolute top-3 right-3 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-foreground/[0.08] transition-colors"
       >
         <XIcon size={14} />
       </button>

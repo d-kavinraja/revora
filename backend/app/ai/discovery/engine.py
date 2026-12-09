@@ -7,6 +7,7 @@ from app.ai.discovery.anthropic import AnthropicDiscoveryAdapter
 from app.ai.discovery.base import BaseDiscoveryAdapter
 from app.ai.discovery.cohere import CohereDiscoveryAdapter
 from app.ai.discovery.deepseek import DeepSeekDiscoveryAdapter
+from app.ai.discovery.groq import GroqDiscoveryAdapter
 from app.ai.discovery.mistral import MistralDiscoveryAdapter
 from app.ai.discovery.ollama_cloud import OllamaCloudDiscoveryAdapter
 from app.ai.discovery.openai import OpenAIDiscoveryAdapter
@@ -22,6 +23,7 @@ class DiscoveryEngineService:
             "openai": OpenAIDiscoveryAdapter(),
             "anthropic": AnthropicDiscoveryAdapter(),
             "deepseek": DeepSeekDiscoveryAdapter(),
+            "groq": GroqDiscoveryAdapter(),
             "openrouter": OpenRouterDiscoveryAdapter(),
             "ollama_cloud": OllamaCloudDiscoveryAdapter(),
             "cohere": CohereDiscoveryAdapter(),

@@ -2,6 +2,12 @@
 
 import { useEffect, useRef } from 'react';
 import { API_BASE } from '@/lib/api';
+import {
+  nextEventCursor,
+  nextRetryDelay,
+  shouldAcceptEvent,
+  shouldReconnect,
+} from '@/lib/sse-stream';
 import { useAuthStore } from '@/store/useAuthStore';
 
 export type ReviewStreamEvent = {
@@ -50,24 +56,35 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * browser tears it down the reader can reject with a non-Error event (logged
  * by Next as an opaque `[object ErrorEvent]`). The abort is the intended
  * lifecycle, so it is handled locally and never reconnects after cleanup.
+ *
+ * Resume/de-duplication: the highest `seq` seen is sent as `Last-Event-ID`
+ * on reconnect, and replayed events at or below it are dropped so a resume
+ * cannot duplicate progress or task cards. `isTerminal` lets a caller stop
+ * reconnecting once the stream reported its final event.
  */
 export function useReviewStream(
   url: string,
   onEvent: (event: ReviewStreamEvent) => void,
+  options?: { enabled?: boolean; isTerminal?: (event: unknown) => boolean },
 ): void {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const enabled = options?.enabled ?? true;
   const onEventRef = useRef(onEvent);
+  const isTerminalRef = useRef(options?.isTerminal);
   useEffect(() => {
     onEventRef.current = onEvent;
-  }, [onEvent]);
+    isTerminalRef.current = options?.isTerminal;
+  }, [onEvent, options?.isTerminal]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !enabled) return;
 
     const controller = new AbortController();
     let active = true;
     let retryMs = 2000;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let lastSeq = 0;
+    let terminalSeen = false;
 
     const connect = async () => {
       while (active && !controller.signal.aborted) {
@@ -75,16 +92,18 @@ export function useReviewStream(
           // Cookie-based auth: the HttpOnly session cookie rides along;
           // send the in-memory Bearer too when present (same tab).
           const token = useAuthStore.getState().token;
+          const headers: Record<string, string> = {};
+          if (token) headers.Authorization = `Bearer ${token}`;
+          if (lastSeq > 0) headers['Last-Event-ID'] = String(lastSeq);
           const res = await fetch(url, {
             credentials: 'include',
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            headers,
             signal: controller.signal,
           });
           if (!res.ok || !res.body) throw new Error(`SSE ${res.status}`);
           reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
-          retryMs = 2000;
           while (active && !controller.signal.aborted) {
             const { done, value } = await reader.read();
             if (done) break;
@@ -96,7 +115,19 @@ export function useReviewStream(
               const line = chunk.split('\n').find((l) => l.startsWith('data: '));
               if (line) {
                 try {
-                  onEventRef.current(JSON.parse(line.slice(6)));
+                  const parsed: unknown = JSON.parse(line.slice(6));
+                  const seq =
+                    typeof parsed === 'object' && parsed !== null
+                      ? (parsed as { seq?: unknown }).seq
+                      : undefined;
+                  if (shouldAcceptEvent(seq, lastSeq)) {
+                    lastSeq = nextEventCursor(seq, lastSeq);
+                    retryMs = 2000;
+                    onEventRef.current(parsed as ReviewStreamEvent);
+                    if (isTerminalRef.current?.(parsed)) {
+                      terminalSeen = true;
+                    }
+                  }
                 } catch (error) {
                   // Malformed frames are recoverable; callback failures are
                   // app bugs and must stay visible.
@@ -109,6 +140,7 @@ export function useReviewStream(
               sep = buffer.indexOf('\n\n');
             }
           }
+          if (terminalSeen) return;
         } catch (error) {
           if (!active || controller.signal.aborted || isAbortError(error)) {
             return;
@@ -132,10 +164,11 @@ export function useReviewStream(
           }
         }
 
-        if (active && !controller.signal.aborted) {
-          await sleep(retryMs, controller.signal);
-          retryMs = Math.min(retryMs * 2, 15000);
+        if (!shouldReconnect(terminalSeen, !active || controller.signal.aborted)) {
+          return;
         }
+        await sleep(retryMs, controller.signal);
+        retryMs = nextRetryDelay(retryMs);
       }
     };
 
@@ -153,7 +186,7 @@ export function useReviewStream(
         reader = null;
       }
     };
-  }, [url, isAuthenticated]);
+  }, [url, isAuthenticated, enabled]);
 }
 
 /** URL of the global reviews stream. */

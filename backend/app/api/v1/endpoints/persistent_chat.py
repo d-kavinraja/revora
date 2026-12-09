@@ -22,7 +22,9 @@ from sqlalchemy.orm import selectinload
 from app.ai.llm import llm_service
 from app.api.v1.endpoints.chat import (
     FIRST_TOKEN_TIMEOUT_SECONDS,
+    RETIRED_MODEL_ERROR,
     _unpack_completion,
+    is_retired_model_key,
 )
 from app.api.v1.endpoints.chat_stream_response import LeaseStreamingResponse
 from app.core.config import settings
@@ -40,7 +42,7 @@ from app.schemas.persistent_chat import (
     PersistentMessageRead,
     PersistentRegenerate,
 )
-from app.services import hosted_ollama_service, kllm_cloud_service, kllm_service
+from app.services import kllm_cloud_service, kllm_service
 from app.services.chat_service import (
     STREAM_HEADERS,
     enforce_chat_limits,
@@ -80,7 +82,6 @@ from app.services.persistent_chat_service import (
     _discard_revision,
     _restore_revision,
 )
-from app.services.hosted_ollama_service import HostedError
 from app.services.kllm_cloud_service import KllmCloudError
 from app.services.kllm_service import KllmError
 
@@ -115,6 +116,10 @@ async def _prepare_model(
     db: AsyncSession, model: str, provider_assertion: str | None,
     messages: list[dict[str, str]], max_tokens: int | None,
 ) -> tuple[str, str, list[dict[str, str]], int, int | None]:
+    if is_retired_model_key(model):
+        # A conversation created before a provider was removed must not be
+        # replayed onto another provider; fail with a stable, actionable code.
+        raise HTTPException(status_code=400, detail=RETIRED_MODEL_ERROR)
     if kllm_cloud_service.is_cloud_key(model):
         if provider_assertion not in (None, kllm_cloud_service.PROVIDER_SLUG):
             raise HTTPException(status_code=400, detail="Provider does not match model.")
@@ -136,12 +141,6 @@ async def _prepare_model(
         # stripping it here would make follow-up turns look like local kLLM and
         # silently dispatch a Cloud conversation to the local gateway.
         canonical = model
-    elif hosted_ollama_service.is_hosted_key(model):
-        if provider_assertion not in (None, hosted_ollama_service.HOSTED_PROVIDER_SLUG):
-            raise HTTPException(status_code=400, detail="Provider does not match model.")
-        ready = await hosted_ollama_service.ensure_model_ready(db, model)
-        provider = hosted_ollama_service.HOSTED_PROVIDER_SLUG
-        canonical = model
     else:
         if provider_assertion not in (None, "kllm"):
             raise HTTPException(status_code=400, detail="Provider does not match model.")
@@ -154,7 +153,7 @@ async def _prepare_model(
     requested = clamp_requested_max_tokens(max_tokens, window)
     context = trim_chat_context(
         messages,
-        strict_alternation=provider == hosted_ollama_service.HOSTED_PROVIDER_SLUG,
+        strict_alternation=False,
         context_window=window,
         requested_max_tokens=requested,
     )
@@ -178,9 +177,7 @@ async def _generate(
     request: Request,
     local_lease=None,
 ) -> Response:
-    if hosted_ollama_service.is_hosted_key(model):
-        provider = hosted_ollama_service.HOSTED_PROVIDER_SLUG
-    elif kllm_cloud_service.is_cloud_key(model):
+    if kllm_cloud_service.is_cloud_key(model):
         provider = kllm_cloud_service.PROVIDER_SLUG
     else:
         provider = "kllm"
@@ -217,13 +214,7 @@ async def _generate(
             from app.services.chat_service import sse_event
             stream_factory = None
             is_cloud = kllm_cloud_service.is_cloud_key(model)
-            if hosted_ollama_service.is_hosted_key(model):
-                hosted_model = hosted_ollama_service.parse_hosted_key(model)
-                stream_factory = lambda: llm_service.stream_hosted_completion(
-                    hosted_model, messages, max_tokens=max_tokens,
-                    temperature=temperature,
-                )
-            elif is_cloud:
+            if is_cloud:
                 cloud_model = kllm_cloud_service.model_id_from_key(model)
                 stream_factory = lambda: llm_service.stream_cloud_completion(
                     cloud_model, messages, max_tokens=max_tokens,
@@ -342,13 +333,7 @@ async def _generate(
 
     started_at = datetime.now(UTC)
     try:
-        if hosted_ollama_service.is_hosted_key(model):
-            result = await llm_service.complete_hosted(
-                hosted_ollama_service.parse_hosted_key(model), messages,
-                max_tokens=max_tokens, temperature=temperature,
-                timeout=FIRST_TOKEN_TIMEOUT_SECONDS,
-            )
-        elif kllm_cloud_service.is_cloud_key(model):
+        if kllm_cloud_service.is_cloud_key(model):
             result = await llm_service.complete_cloud(
                 kllm_cloud_service.model_id_from_key(model), messages,
                 max_tokens=max_tokens, temperature=temperature,

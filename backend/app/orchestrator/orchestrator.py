@@ -3,8 +3,14 @@ import logging
 import time
 import uuid
 
+from app.ai.llm import (
+    ManagedModelError,
+    ProviderCallTimeoutError,
+    llm_service,
+    normalize_completion_result,
+    normalize_finish_reason,
+)
 from app.core.config import settings
-from app.ai.llm import ManagedModelError, llm_service
 from app.orchestrator.models import (
     CONFIG_SOURCE_REPO,
     CONFIG_SOURCE_ROUTING,
@@ -59,6 +65,27 @@ class LLMOrchestrator:
             self._provider_semaphores[provider] = sem
         return sem
 
+    async def _completion(self, *, max_output_tokens: int | None = None, **kwargs: object):
+        """One provider call, passing an output cap only when one is configured.
+
+        The cap was added in Phase 2D. A provider adapter (or a test double) that
+        does not accept ``max_tokens`` must keep working rather than fail the
+        whole capability, so the cap is offered only when it is set and the call
+        is retried once without it if the adapter rejects the keyword.
+        """
+        if max_output_tokens:
+            try:
+                return await llm_service.get_completion(
+                    max_tokens=max_output_tokens, **kwargs
+                )
+            except TypeError as exc:
+                if "max_tokens" not in str(exc):
+                    raise
+                logger.debug(
+                    "Provider adapter does not accept max_tokens; using its default"
+                )
+        return await llm_service.get_completion(**kwargs)
+
     async def complete(
         self,
         prompt: CompiledPrompt,
@@ -70,6 +97,7 @@ class LLMOrchestrator:
         callback=None,
         fallback_routes: list[FallbackRoute] | None = None,
         cancel_check=None,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         """Execute an LLM call, trying the primary then eligible fallbacks.
 
@@ -89,9 +117,13 @@ class LLMOrchestrator:
             callback: Optional SSE callback for streaming events.
             fallback_routes: Optional ranked alternatives (from ModelRouter).
             cancel_check: Optional async callable returning True when cancelled.
+            max_output_tokens: Output ceiling the caller reserved. When given it
+                is sent to the provider, so an answer is not silently cut off
+                at a provider default the caller never chose.
 
         Returns:
-            LLMResponse with content and usage stats.
+            LLMResponse with content and usage stats, plus the provider's own
+            finish_reason and whether the answer was truncated.
 
         Raises:
             RuntimeError: With the exact error message from the provider.
@@ -165,14 +197,20 @@ class LLMOrchestrator:
                         await callback("sending_request_to_llm", "running")
 
                     async with self._provider_semaphore(provider):
-                        response_text, real_input_tokens, real_output_tokens = (
-                            await llm_service.get_completion(
+                        (
+                            response_text,
+                            real_input_tokens,
+                            real_output_tokens,
+                            finish_reason,
+                        ) = normalize_completion_result(
+                            await self._completion(
                                 user_id=user_uuid,
                                 provider=provider,
                                 messages=prompt.get_user_messages(),
                                 model=model,
                                 api_key_id=key_id,
                                 cancel_check=cancel_check,
+                                max_output_tokens=max_output_tokens,
                             )
                         )
 
@@ -229,11 +267,20 @@ class LLMOrchestrator:
                         usage_reported=(
                             real_input_tokens > 0 or real_output_tokens > 0
                         ),
+                        finish_reason=finish_reason or "",
+                        truncated=normalize_finish_reason(finish_reason)
+                        in {"length", "max_tokens"},
                     )
 
                 except ValueError as e:
                     # No API key — fail immediately
                     raise RuntimeError(f"AI configuration error: {e}") from e
+
+                except ProviderCallTimeoutError:
+                    # A bounded call that hit the configured time budget is
+                    # never retried and never falls back: the operator asked
+                    # for one bounded call, not for a slower stall (Batch 9).
+                    raise
 
                 except Exception as e:
                     last_error = e

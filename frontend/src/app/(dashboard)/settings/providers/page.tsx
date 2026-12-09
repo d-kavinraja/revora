@@ -98,7 +98,7 @@ export default function ProvidersPage() {
                       <ProviderIcon slug={provider.slug} size={16} />
                     </span>
                     <span className="font-bold text-foreground text-base">{provider.display_name}</span>
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-white/[0.04] text-muted-foreground border border-border">
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground border border-border">
                       {provider.litellm_provider}
                     </span>
                     {(provider.slug === 'kllm' || provider.is_managed) && (

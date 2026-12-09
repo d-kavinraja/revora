@@ -12,8 +12,8 @@ from app.api.v1.endpoints.admin import (
     audit,
     auth,
     chat_modes,
+    custom_endpoints,
     features,
-    hosted_ollama,
     installations,
     keys,
     kllm,
@@ -21,10 +21,11 @@ from app.api.v1.endpoints.admin import (
     maintenance,
     models,
     overview,
+    platform,
     providers,
     repositories,
+    review_workspace,
     reviews,
-    speech,
     users,
     usage_analytics,
 )
@@ -40,8 +41,6 @@ router.include_router(keys.router, tags=["admin"])
 router.include_router(models.router, tags=["admin"])
 router.include_router(kllm.router, prefix="/kllm", tags=["admin"])
 router.include_router(kllm_cloud.router, prefix="/kllm-cloud", tags=["admin"])
-router.include_router(hosted_ollama.router, prefix="/hosted-ollama", tags=["admin"])
-router.include_router(speech.router, prefix="/hosted-ollama", tags=["admin"])
 router.include_router(features.router, tags=["admin"])
 router.include_router(chat_modes.router, tags=["admin"])
 router.include_router(installations.router, tags=["admin"])
@@ -49,3 +48,6 @@ router.include_router(maintenance.router, tags=["admin"])
 router.include_router(usage_analytics.router, tags=["admin"])
 router.include_router(announcements.router, tags=["admin"])
 router.include_router(audit.router, tags=["admin"])
+router.include_router(platform.router, tags=["admin"])
+router.include_router(custom_endpoints.router, tags=["admin"])
+router.include_router(review_workspace.router, tags=["admin"])

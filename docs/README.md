@@ -15,13 +15,17 @@ Engine-level design notes — how a review or chat request flows through the sys
 | [Compression Engine](architecture/compression.md) | How oversized context is compressed to fit the budget. |
 | [Caching Strategy](architecture/cache-strategy.md) | What is cached, where, and for how long. |
 | [Prompt Builder Engine — Implementation Plan](architecture/prompt_builder_engine_plan.md) | Design/implementation plan for the prompt builder module. |
+| [Unified deployment](architecture/unified-deployment.md) | Cloud, self-hosted, and developer-local deployment modes, capability matrix, and limitations. |
+| [Unified repository sources](architecture/unified-repository-sources.md) | GitHub and local filesystem repository ownership, validation, and API behavior. |
+| [Model endpoints](architecture/model-endpoints.md) | OpenAI-compatible provider endpoints, discovery, and deployment-aware URL validation. |
 
 ## Features
 
 | Document | What it covers |
 |---|---|
-| [MouthMap Model Lab](features/mouthmap.md) | The experimental Model Lab feature and its hosted inference Space. |
 | [kLLM Cloud in automatic Review routing (F-09)](features/kllm-cloud-review-routing.md) | Behavior of the kLLM Cloud relay inside automatic Review routing. |
+| [Review workspace](features/review-workspace.md) | Findings, reviewer feedback, story mode, test intelligence, and repository review policy. |
+| [Local Review](features/local-review.md) | Reviewing uncommitted changes in a local Git checkout with the existing review engine. |
 
 ## Providers
 
@@ -42,8 +46,6 @@ Historical planning documents. Kept for design context — cross-check claims ag
 | Document | What it covers |
 |---|---|
 | [Review worker concurrency](operations/WORKER_CONCURRENCY.md) | Tuning review worker concurrency locally and in Compose. |
-| [Local Whisper tunnel (development)](operations/dev-whisper-tunnel.md) | Running the local Whisper tunnel for the Windows dev supervisor. |
-| [Docker Whisper connectivity](operations/whisper-tunnel-docker.md) | Operating the whisper-tunnel container. |
 
 ## Security audit artifacts
 

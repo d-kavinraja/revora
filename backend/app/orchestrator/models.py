@@ -81,3 +81,11 @@ class LLMResponse:
     # False means they were derived locally or are unavailable; the usage
     # recorder needs this to label provenance honestly.
     usage_reported: bool = False
+    # The provider's own stop reason, when it reported one ("stop", "length",
+    # "content_filter"). Empty when unknown: callers must then judge from the
+    # content instead of assuming the answer was complete.
+    finish_reason: str = ""
+    # True when the answer was cut off by an output limit - either the
+    # provider's (finish_reason "length") or the max_tokens we requested.
+    # A truncated answer is never reported as a completed one.
+    truncated: bool = False

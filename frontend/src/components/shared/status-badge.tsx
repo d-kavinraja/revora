@@ -1,7 +1,7 @@
 'use client';
 
 import { type ReviewStatus } from '@/lib/api';
-import { Hourglass } from 'lucide-react';
+import { Hourglass, RefreshCw } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 
 const statusConfig: Record<
@@ -43,6 +43,36 @@ const statusConfig: Record<
     dot: 'bg-error',
   },
 };
+
+/**
+ * Pulsing "Review Queued/Pending/Running" pill shown on repository cards
+ * while a review execution is active. One component so the GitHub and
+ * local repository cards indicate in-flight reviews identically.
+ */
+export function ActiveReviewBadge({ status }: { status?: string | null }) {
+  const reduceMotion = useReducedMotion();
+  const label =
+    status === 'queued'
+      ? 'Queued'
+      : status === 'pending'
+        ? 'Pending'
+        : status === 'running'
+          ? 'Running'
+          : null;
+  if (!label) return null;
+  return (
+    <span
+      role="status"
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-warning/15 text-warning border border-warning/30 animate-pulse"
+    >
+      <RefreshCw
+        className={`w-2.5 h-2.5 ${reduceMotion ? '' : 'animate-spin'}`}
+        aria-hidden="true"
+      />
+      Review {label}
+    </span>
+  );
+}
 
 interface StatusBadgeProps {
   status: ReviewStatus | string;

@@ -16,7 +16,6 @@ import pytest
 
 from app.ai.llm import llm_service
 from app.core import config as config_module
-from app.services import hosted_ollama_service as hosted
 from app.services import kllm_cloud_service as service
 from app.services import kllm_service
 from app.services.chat_service import reset_chat_runtime_state
@@ -104,7 +103,6 @@ async def test_cloud_chat_uses_the_cloud_client_with_the_bare_id(client, monkeyp
     monkeypatch.setattr(service, "ensure_model_ready", fake_ready)
     monkeypatch.setattr(llm_service, "complete_cloud", fake_complete)
     monkeypatch.setattr(llm_service, "complete_managed", _never)
-    monkeypatch.setattr(llm_service, "complete_hosted", _never)
 
     response = client.post("/api/v1/chat/completions", json=_payload())
     assert response.status_code == 200, response.text
@@ -177,24 +175,6 @@ def _kllm_snapshot() -> SimpleNamespace:
     )
 
 
-def _hosted_snapshot() -> hosted.HostedSnapshot:
-    return hosted.HostedSnapshot(
-        enabled=False,
-        configured=False,
-        reachable=False,
-        stale=False,
-        generated_at=datetime.now(UTC),
-        age_seconds=0.0,
-        error=None,
-        models=[],
-        selection_enabled=False,
-        wake_enabled=False,
-        waking=False,
-        version=None,
-        concurrency={},
-    )
-
-
 async def test_catalog_lists_only_approved_cloud_chat_models(client, monkeypatch):
     approved = _ready()
     pending = replace(
@@ -220,12 +200,8 @@ async def test_catalog_lists_only_approved_cloud_chat_models(client, monkeypatch
     async def fake_kllm(db, **_kwargs):
         return _kllm_snapshot()
 
-    async def fake_hosted(db, **_kwargs):
-        return _hosted_snapshot()
-
     monkeypatch.setattr(service, "get_snapshot", fake_cloud)
     monkeypatch.setattr(kllm_service, "get_snapshot", fake_kllm)
-    monkeypatch.setattr(hosted, "get_snapshot", fake_hosted)
 
     response = client.get("/api/v1/chat/models")
     assert response.status_code == 200, response.text
@@ -242,3 +218,23 @@ async def test_catalog_lists_only_approved_cloud_chat_models(client, monkeypatch
     assert providers["kllm-cloud"]["enabled"] is True
     assert providers["kllm-cloud"]["state"] == "ready"
     assert "127.0.0.1" not in response.text
+
+
+def test_a_retired_provider_key_is_rejected_instead_of_routed(client, monkeypatch):
+    """A key from a removed provider must fail honestly, never reach kLLM."""
+
+    async def _never(*_a, **_k):
+        raise AssertionError("a retired key must not reach any provider client")
+
+    monkeypatch.setattr(llm_service, "complete_managed", _never)
+    monkeypatch.setattr(llm_service, "complete_cloud", _never)
+
+    for retired in ("hosted-ollama:llama3", "hosted_ollama:llama3"):
+        response = client.post(
+            "/api/v1/chat/completions",
+            json={"model": retired, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 400, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "model_unavailable"
+        assert "no longer available" in detail["message"]

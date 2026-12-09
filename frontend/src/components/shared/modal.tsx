@@ -10,6 +10,8 @@ interface ModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  /** Optional glyph shown before the title, optically aligned with it. */
+  icon?: ReactNode;
   description?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
@@ -27,6 +29,7 @@ export function Modal({
   open,
   onClose,
   title,
+  icon,
   description,
   children,
   footer,
@@ -118,8 +121,16 @@ export function Modal({
         className={`admin-motion relative max-h-[90dvh] w-full overflow-y-auto rounded-xl border border-border bg-surface-1 p-5 shadow-xl focus:outline-none ${width}`}
       >
         <div className="flex items-start justify-between gap-4">
-          <h2 id={titleId} className="text-base font-semibold text-foreground">
-            {title}
+          <h2
+            id={titleId}
+            className="flex min-w-0 items-center gap-2 text-base font-semibold text-foreground"
+          >
+            {icon ? (
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand">
+                {icon}
+              </span>
+            ) : null}
+            <span className="truncate">{title}</span>
           </h2>
           <button
             type="button"

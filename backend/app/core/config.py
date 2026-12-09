@@ -7,12 +7,11 @@ No hardcoded defaults for security-sensitive values.
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-import re
 
 def _kllm_gcp_config_defaults() -> tuple[str, str | None]:
     try:
-        from pathlib import Path
         import json
+        from pathlib import Path
         p = Path.home() / ".config" / "kllm-gcp" / "config.json"
         if p.is_file():
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -23,54 +22,6 @@ def _kllm_gcp_config_defaults() -> tuple[str, str | None]:
         pass
     return "", None
 
-
-
-# --- hosted Ollama keep_alive -----------------------------------------------
-#
-# Ollama parses a *string* keep_alive with Go's time.ParseDuration and a JSON
-# *number* as a whole number of seconds. A negative value keeps the model
-# resident. Both forms are accepted here; a unitless integer is sent back as a
-# number so Ollama does not try (and fail) to parse it as a duration.
-_KEEP_ALIVE_DURATION_RE = re.compile(
-    r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|\u00b5s|\u03bcs|ms|s|m|h)"
-    r"(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|\u00b5s|\u03bcs|ms|s|m|h))*$"
-)
-_KEEP_ALIVE_SECONDS_RE = re.compile(r"^[+-]?\d+$")
-
-KEEP_ALIVE_FORMAT_HINT = (
-    "must be a Go duration (e.g. 5m, 30s, 1h) or a whole number of seconds "
-    "(e.g. 300, -1)"
-)
-
-
-def keep_alive_is_valid(value: object) -> bool:
-    """Return True when ``value`` is a keep_alive Ollama can parse."""
-    if value is None:
-        return True
-    text = str(value).strip()
-    if not text:
-        # Ollama falls back to its own default for an empty string.
-        return True
-    if _KEEP_ALIVE_SECONDS_RE.fullmatch(text):
-        return True
-    return bool(_KEEP_ALIVE_DURATION_RE.fullmatch(text))
-
-
-def keep_alive_payload_value(value: object) -> str | int:
-    """Return the keep_alive value to send: a number when it has no unit."""
-    text = str(value if value is not None else "").strip()
-    if _KEEP_ALIVE_SECONDS_RE.fullmatch(text):
-        return int(text)
-    return text
-
-
-def validate_keep_alive_duration(value: str) -> str:
-    """Validate ``REVORA_HOSTED_OLLAMA_KEEP_ALIVE`` against Ollama's formats."""
-    if not keep_alive_is_valid(value):
-        # The rejected value is deliberately not echoed: configuration values are
-        # never written to logs. Only the setting name and accepted forms appear.
-        raise ValueError(f"REVORA_HOSTED_OLLAMA_KEEP_ALIVE {KEEP_ALIVE_FORMAT_HINT}.")
-    return value
 
 
 class Settings(BaseSettings):
@@ -114,7 +65,20 @@ class Settings(BaseSettings):
     )
 
     # Database - REQUIRED
-    DATABASE_URL: str = Field(..., description="PostgreSQL async connection string")
+    DATABASE_URL: str = Field(
+        default="",
+        description=(
+            "PostgreSQL async connection string. Empty on a local-first install: "
+            "the app then runs on embedded SQLite inside REVORA_LOCAL_DATA_DIR."
+        ),
+    )
+    REVORA_LOCAL_DATA_DIR: str = Field(
+        default="",
+        description=(
+            "Directory for the local workspace (SQLite database, usage log, "
+            "analysis runs). Defaults to ~/.revora/local-workspace."
+        ),
+    )
 
     # Database pool (optional; only applied when set)
     DATABASE_POOL_SIZE: int | None = Field(
@@ -262,95 +226,105 @@ class Settings(BaseSettings):
         description="Optional kLLM Cloud output cost per 1K tokens (USD)",
     )
 
-    # Hosted Ollama (Revora-managed remote inference for Chat only).
-    # A separate namespace from kLLM so enabling/disabling hosted models never
-    # touches the kLLM provider, its readiness or its review pathway. Disabled
-    # by default; an operator must opt in via environment AND the admin
-    # selection toggle. Only runtime-loaded models (/api/ps) are ever exposed.
-    REVORA_HOSTED_OLLAMA_ENABLED: bool = Field(
+    # Deployment and local-repository capability policy.
+    #
+    # One application serves Cloud, self-hosted and developer-local installs.
+    # These switches decide which *capabilities* are offered in this deployment;
+    # they never select a second runtime, backend or database.
+    DEPLOYMENT_MODE: str = Field(
+        default="self_hosted",
+        description="Deployment profile: cloud, self_hosted, or local",
+    )
+    ALLOW_LOCAL_REPOSITORIES: bool = Field(
         default=False,
-        description="Enable the Revora-managed hosted Ollama provider for Chat",
+        description="Enable registration of repositories from local filesystem paths",
     )
-    REVORA_HOSTED_OLLAMA_BASE_URL: str = Field(
+    LOCAL_NO_AUTH_MODE: bool = Field(
+        default=True,
+        description=(
+            "Allow a zero-sign-in local workspace session (POST /auth/local-session) "
+            "so a self-hosted install can browse and analyse local checkouts without "
+            "GitHub OAuth. Ignored in cloud deployments."
+        ),
+    )
+    LOCAL_REPO_ROOTS: str = Field(
         default="",
-        description="Server-side base URL of the hosted Ollama endpoint (never sent to clients)",
+        description="Comma-separated absolute directories that local repositories must live under",
     )
-    REVORA_HOSTED_OLLAMA_TOKEN: str | None = Field(
-        default=None,
-        description="Optional server-side bearer token for the hosted Ollama endpoint (never exposed)",
+    LOCAL_REPO_ALLOW_UNC: bool = Field(
+        default=False,
+        description="Allow Windows UNC repository roots (disabled by default)",
     )
-    REVORA_HOSTED_OLLAMA_URL_TOKEN: str | None = Field(
-        default=None,
-        description="Optional private-port gateway token appended as _token to hosted Ollama requests (server-side only)",
+    LOCAL_REPO_FOLLOW_SYMLINKS: bool = Field(
+        default=False,
+        description="Allow symlinks/junctions inside local repository roots",
     )
-    REVORA_HOSTED_OLLAMA_DISCOVERY_TIMEOUT_S: float = Field(
-        default=5.0, ge=1.0, description="Timeout for hosted Ollama discovery reads (/api/ps, /api/tags)"
+    LOCAL_REPO_MAX_FILES: int = Field(
+        default=20000, ge=1, le=200000, description="Maximum files analysed in a local repository"
     )
-    REVORA_HOSTED_OLLAMA_CONNECT_TIMEOUT_S: float = Field(
-        default=5.0, ge=1.0, description="Connect timeout for hosted Ollama inference requests"
+    LOCAL_REPO_MAX_BYTES: int = Field(
+        default=250 * 1024 * 1024,
+        ge=1,
+        description="Maximum repository bytes accepted for a local repository",
     )
-    REVORA_HOSTED_OLLAMA_READ_TIMEOUT_S: float = Field(
-        default=300.0, ge=1.0, description="Read timeout backstop for hosted Ollama inference streams"
+    LOCAL_REPO_MAX_PATH_DEPTH: int = Field(
+        default=32, ge=1, le=128, description="Maximum relative path depth inside a local repository"
     )
-    REVORA_HOSTED_OLLAMA_CACHE_TTL_S: float = Field(
-        default=15.0, ge=1.0, description="TTL for the hosted Ollama discovery cache"
+    LOCAL_ANALYSIS_CALL_BUDGET_MULTIPLIER: int = Field(
+        default=2,
+        ge=1,
+        le=10,
+        description=(
+            "Maximum LLM calls a single local analysis run may make, as a "
+            "multiple of its AI task count. Exceeding it degrades the run "
+            "instead of fanning out and exhausting a daily provider quota."
+        ),
     )
-    REVORA_HOSTED_OLLAMA_KEEP_ALIVE: str = Field(
-        default="5m",
-        description="keep_alive sent with hosted inference so a served model stays resident",
+    LOCAL_ANALYSIS_MAX_PASSES: int = Field(
+        default=2,
+        ge=1,
+        le=5,
+        description=(
+            "Maximum evidence passes one AI capability may take. An extra pass "
+            "is only used when the model ceiling dropped evidence the task "
+            "needs, and it is still charged to "
+            "LOCAL_ANALYSIS_CALL_BUDGET_MULTIPLIER, so passes can never fan "
+            "out past the run budget."
+        ),
     )
-    REVORA_HOSTED_OLLAMA_MAX_CONCURRENT_REQUESTS: int = Field(
-        default=2, ge=1, description="Global cap on concurrent hosted Ollama inference requests"
-    )
-    REVORA_HOSTED_OLLAMA_MAX_CONCURRENT_REQUESTS_PER_MODEL: int = Field(
-        default=1, ge=1, description="Per-model cap on concurrent hosted Ollama inference requests"
-    )
-    REVORA_HOSTED_OLLAMA_QUEUE_TIMEOUT_S: float = Field(
-        default=30.0, ge=0.0, description="Max time a hosted request waits for a concurrency permit"
+    LOCAL_ANALYSIS_PROVIDER_TIMEOUT_SECONDS: float = Field(
+        default=180.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Wall-clock ceiling for one provider completion call, covering the "
+            "first attempt, every bounded repair and every evidence pass. A "
+            "call that exceeds it is cancelled and reported as a provider "
+            "timeout - never silently retried, and never left holding a worker."
+        ),
     )
 
-    # Private Whisper-Tiny English speech-to-text, used only for the chat
-    # composer. The backend never owns a model or an inference queue: every
-    # request goes to one private service that owns the single global model
-    # slot. Disabled by default at the environment level AND by the admin
-    # Speech toggle; both must be on. No audio or transcript is stored.
-    REVORA_SPEECH_ENABLED: bool = Field(
+    # OpenAI-compatible model-endpoint policy. Private endpoints are never
+    # reachable from Cloud unless an operator explicitly allowlists them;
+    # self-hosted/local deployments may opt in for LAN Ollama and gateways.
+    OPENAI_COMPATIBLE_ENABLED: bool = Field(
         default=False,
-        description="Environment kill switch for private speech-to-text (admin toggle also required)",
+        description="Allow user-defined OpenAI-compatible endpoints",
     )
-    REVORA_SPEECH_BASE_URL: str = Field(
+    ALLOW_PRIVATE_MODEL_ENDPOINTS: bool = Field(
+        default=False,
+        description="Allow model endpoints on private/loopback networks (self-hosted/local only)",
+    )
+    MODEL_ENDPOINT_ALLOWLIST: str = Field(
         default="",
-        description="Server-side base URL of the private Whisper service (never exposed)",
+        description="Comma-separated hostnames allowed as model endpoints in any deployment mode",
     )
-    REVORA_SPEECH_TOKEN: str | None = Field(
-        default=None,
-        description="Server-side bearer token for the private Whisper service (never exposed)",
+    MODEL_ENDPOINT_TIMEOUT_S: float = Field(
+        default=10.0, ge=1.0, le=60.0, description="Timeout for model endpoint discovery"
     )
-    REVORA_SPEECH_CONNECT_TIMEOUT_S: float = Field(
-        default=5.0, ge=1.0, le=30.0, description="Connect timeout for the private speech service"
+    MODEL_ENDPOINT_MAX_REDIRECTS: int = Field(
+        default=0, ge=0, le=3, description="Redirects allowed when probing model endpoints"
     )
-    REVORA_SPEECH_READ_TIMEOUT_S: float = Field(
-        default=300.0, ge=10.0, le=300.0, description="Read timeout for a speech stream backstop"
-    )
-    REVORA_SPEECH_WRITE_TIMEOUT_S: float = Field(
-        default=30.0, ge=5.0, le=120.0, description="Write timeout for an audio upload"
-    )
-    REVORA_SPEECH_MAX_CONCURRENT_REQUESTS: int = Field(
-        default=4, ge=1, le=8, description="Per-worker cap on admitted speech requests"
-    )
-    REVORA_SPEECH_QUEUE_TIMEOUT_S: float = Field(
-        default=30.0, ge=5.0, le=60.0, description="Default queue timeout sent to the speech service"
-    )
-    REVORA_SPEECH_RATE_PER_MINUTE: int = Field(
-        default=6, ge=1, le=30, description="Per-user speech request rate limit"
-    )
-    REVORA_SPEECH_MAX_AUDIO_MB: int = Field(
-        default=5, ge=1, le=5, description="Operator ceiling for a speech upload"
-    )
-    REVORA_SPEECH_MAX_RECORDING_SECONDS: int = Field(
-        default=60, ge=5, le=60, description="Operator ceiling for a speech recording"
-    )
-
     # Chat concurrency and lease lifecycle (in-process, per worker). A user may
     # stream a bounded number of chats at once; one chat stays single-flight and
     # other users are always isolated. Expired leases are recovered lazily on the
@@ -365,53 +339,6 @@ class Settings(BaseSettings):
         default=900.0,
         ge=30.0,
         description="Chat lease TTL; an abandoned lease is recovered after this",
-    )
-
-    # Hosted machine wake / recovery (InstaBox). Optional and off by default.
-    # Revora never changes the remote Ollama binding; it only wakes the machine
-    # and holds an activity lease so an idle pause cannot interrupt a request.
-    REVORA_HOSTED_WAKE_ENABLED: bool = Field(
-        default=False,
-        description="Allow Revora to wake the hosted machine when it is asleep",
-    )
-    REVORA_HOSTED_WAKE_API_BASE_URL: str = Field(
-        default="",
-        description="Server-side base URL of the machine wake API (never sent to clients)",
-    )
-    REVORA_HOSTED_WAKE_MACHINE_ID: str = Field(
-        default="",
-        description="Identifier of the hosted machine to wake (server-side only)",
-    )
-    REVORA_HOSTED_WAKE_API_KEY: str | None = Field(
-        default=None,
-        description="Server-side bearer key for the wake API (never exposed)",
-    )
-    REVORA_HOSTED_WAKE_TIMEOUT_S: float = Field(
-        default=60.0, ge=1.0, description="Timeout for a single wake API call"
-    )
-    REVORA_HOSTED_READY_TIMEOUT_S: float = Field(
-        default=120.0, ge=1.0, description="Max time to wait for the hosted endpoint to become ready after a wake"
-    )
-    REVORA_HOSTED_LEASE_TTL_S: int = Field(
-        default=600, ge=30, le=3600, description="TTL of the activity lease held during hosted inference"
-    )
-
-    # Session-aware hosted monitoring (backend-coordinated, shared).
-    REVORA_HOSTED_MONITOR_ENABLED: bool = Field(
-        default=True,
-        description="Monitor hosted availability while an authenticated session is active",
-    )
-    REVORA_HOSTED_MONITOR_INTERVAL_S: float = Field(
-        default=20.0, ge=5.0, le=600.0,
-        description="Global minimum interval between hosted monitoring cycles",
-    )
-    REVORA_HOSTED_READY_POLL_INTERVAL_S: float = Field(
-        default=0.5, ge=0.1, le=10.0,
-        description="Initial backoff interval while polling readiness after a wake",
-    )
-    REVORA_HOSTED_WAKE_COOLDOWN_S: float = Field(
-        default=300.0, ge=30.0, le=3600.0,
-        description="Local cooldown after a failed wake attempt (API retry-after takes precedence)",
     )
 
     # Redis (optional)
@@ -502,6 +429,10 @@ class Settings(BaseSettings):
     OPERATION_MAX_ATTEMPTS: int = Field(default=3, description="Maximum operation job attempts")
     OPERATION_RETRY_BACKOFF_SECONDS: int = Field(default=15, description="Base retry backoff")
     OPERATION_JOB_RETENTION_DAYS: int = Field(default=7, description="Finished operation job retention")
+    ANALYSIS_EVENT_RETENTION_DAYS: int = Field(
+        default=30,
+        description="Analysis SSE event retention after its job finished",
+    )
 
     # Review worker (PostgreSQL-backed job queue). When REVIEW_WORKER_ENABLED is
     # False the FastAPI lifespan does not start an in-process worker (use this
@@ -552,103 +483,11 @@ class Settings(BaseSettings):
         description="A repo counts as 'recently updated' if synced within this many days",
     )
 
-    # MouthMap Model Lab (inference-only, private Hugging Face Gradio Space)
-    # Configured exclusively via environment (Render dashboard in prod,
-    # backend/.env locally) — no default, so the Space URL never ships in git.
-    MOUTHMAP_HF_ENDPOINT_URL: str | None = Field(
-        default=None,
-        description="Base URL of the hosted MouthMap Gradio Space",
-    )
-    MOUTHMAP_HF_API_TOKEN: str | None = Field(
-        default=None,
-        description="Optional HF token for private spaces. Server-side only, never exposed.",
-    )
-    MOUTHMAP_MAX_UPLOAD_MB: int = Field(
-        default=50, description="Maximum MouthMap video upload size in megabytes"
-    )
-    MOUTHMAP_ALLOWED_EXTENSIONS: list[str] = Field(
-        default=[".mp4", ".webm", ".mpg"],
-        description="Video extensions accepted by the MouthMap service",
-    )
-    MOUTHMAP_HF_TIMEOUT_S: int = Field(
-        default=180, description="Timeout for a full MouthMap HF inference round-trip"
-    )
-    MOUTHMAP_UPLOAD_TIMEOUT_S: int = Field(
-        default=60, description="Timeout for the MouthMap video upload step alone"
-    )
-    MOUTHMAP_MAX_CONCURRENT_INFERENCES: int = Field(
-        default=1,
-        description="Max simultaneous MouthMap inferences; extra callers get 429",
-    )
-    MOUTHMAP_STREAM_CHUNK_BYTES: int = Field(
-        default=1024 * 1024, description="Chunk size for streaming MouthMap uploads"
-    )
-    MOUTHMAP_WAKE_TIMEOUT_S: int = Field(
-        default=180,
-        description="Max seconds to wait for a sleeping MouthMap Space to become ready",
-    )
-    MOUTHMAP_WAKE_POLL_INTERVAL_S: float = Field(
-        default=4.0,
-        description="Seconds between readiness probes while waking the MouthMap Space",
-    )
-    MOUTHMAP_READY_TTL_S: int = Field(
-        default=600,
-        description="Seconds a confirmed-ready MouthMap Space is trusted before re-probing",
-    )
     GIT_CLONE_TIMEOUT_S: int = Field(
         default=120, description="Hard timeout for a single git clone operation"
     )
     GIT_CLONE_MAX_MB: int = Field(
         default=250, description="Maximum on-disk size of a cloned repository"
-    )
-    MOUTHMAP_DATASET_DIR: str = Field(
-        default="app/mouthmap/dataset",
-        description="Server-side directory holding real test videos + .align files",
-    )
-    MOUTHMAP_MODEL_VERSION: str = Field(
-        default="mouthmap-v1", description="Deployed MouthMap model version label"
-    )
-
-    # BotaniQ Model Lab (medicinal plant classifier, same HF Space as MouthMap)
-    # Reuses MOUTHMAP_HF_ENDPOINT_URL and MOUTHMAP_HF_API_TOKEN.
-    BOTANIQ_MAX_UPLOAD_MB: int = Field(
-        default=20, description="Maximum BotaniQ image upload size in megabytes"
-    )
-    BOTANIQ_ALLOWED_EXTENSIONS: list[str] = Field(
-        default=[".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif"],
-        description="Image extensions accepted by the BotaniQ service",
-    )
-    BOTANIQ_HF_TIMEOUT_S: int = Field(
-        default=120, description="Timeout for a full BotaniQ HF inference round-trip"
-    )
-    BOTANIQ_UPLOAD_TIMEOUT_S: int = Field(
-        default=60, description="Timeout for the BotaniQ image upload step alone"
-    )
-    BOTANIQ_MAX_CONCURRENT_INFERENCES: int = Field(
-        default=2,
-        description="Max simultaneous BotaniQ inferences; extra callers get 429",
-    )
-    BOTANIQ_STREAM_CHUNK_BYTES: int = Field(
-        default=512 * 1024, description="Chunk size for streaming BotaniQ uploads"
-    )
-    BOTANIQ_WAKE_TIMEOUT_S: int = Field(
-        default=180,
-        description="Max seconds to wait for the Space to become ready for BotaniQ",
-    )
-    BOTANIQ_WAKE_POLL_INTERVAL_S: float = Field(
-        default=4.0,
-        description="Seconds between readiness probes while waking for BotaniQ",
-    )
-    BOTANIQ_READY_TTL_S: int = Field(
-        default=600,
-        description="Seconds a confirmed-ready Space is trusted before re-probing (BotaniQ)",
-    )
-    BOTANIQ_DATASET_DIR: str = Field(
-        default="app/botaniq/dataset",
-        description="Server-side directory holding BotaniQ sample images",
-    )
-    BOTANIQ_MODEL_VERSION: str = Field(
-        default="botaniq-v1", description="Deployed BotaniQ model version label"
     )
 
     model_config = SettingsConfigDict(
@@ -657,11 +496,31 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @field_validator("REVORA_HOSTED_OLLAMA_KEEP_ALIVE")
+    @field_validator("DEPLOYMENT_MODE")
     @classmethod
-    def _validate_hosted_keep_alive(cls, value: str) -> str:
-        """Fail fast on a keep_alive Ollama would reject with HTTP 400."""
-        return validate_keep_alive_duration(value)
+    def _validate_deployment_mode(cls, value: str) -> str:
+        mode = (value or "").strip().lower().replace("-", "_")
+        if mode not in {"cloud", "self_hosted", "local"}:
+            raise ValueError("DEPLOYMENT_MODE must be cloud, self_hosted, or local.")
+        return mode
+
+    def deployment_mode(self) -> str:
+        """Normalized deployment profile."""
+        return (self.DEPLOYMENT_MODE or "self_hosted").strip().lower().replace("-", "_")
+
+    def local_repo_root_list(self) -> list[str]:
+        """Configured allowed roots, accepting commas or newlines as separators."""
+        raw = (self.LOCAL_REPO_ROOTS or "").replace("\n", ",")
+        return [item.strip() for item in raw.split(",") if item.strip()]
+
+    def model_endpoint_allowlist(self) -> set[str]:
+        """Normalized hostnames explicitly allowed for model discovery."""
+        raw = (self.MODEL_ENDPOINT_ALLOWLIST or "").replace("\n", ",")
+        return {
+            item.strip().lower().rstrip(".")
+            for item in raw.split(",")
+            if item.strip()
+        }
 
     @model_validator(mode="after")
     def validate_secrets(self) -> "Settings":

@@ -35,6 +35,8 @@ from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.github.auth import github_app_auth
 from app.github.errors import GitHubAuthError
+from app.github.visibility import github_visibility as _github_visibility
+from app.github.visibility import repository_privacy_payload
 from app.models.execution import ReviewExecution
 from app.models.github import Installation, PullRequest, Repository
 from app.models.review import Review
@@ -360,6 +362,7 @@ async def sync_repositories_once(
                                                     description=r.get("description"),
                                                     language=r.get("language"),
                                                     is_private=bool(r.get("private", False)),
+                                                    visibility=_github_visibility(r),
                                                     installation_id=inst.id,
                                                     reviews_enabled=True,
                                                     is_archived=bool(r.get("archived", False)),
@@ -386,6 +389,11 @@ async def sync_repositories_once(
                                                     ):
                                                         setattr(db_repo, attr, new_val)
                                                         changed = True
+                                                gh_visibility = _github_visibility(r)
+                                                if db_repo.visibility != gh_visibility:
+                                                    db_repo.visibility = gh_visibility
+                                                    db_repo.visibility_fetched_at = now
+                                                    changed = True
                                                 gh_archived = bool(r.get("archived", False))
                                                 if db_repo.is_archived != gh_archived:
                                                     db_repo.is_archived = gh_archived
@@ -965,7 +973,7 @@ async def _reconcile_single_pr(
             "owner": {"login": owner},
             "name": repo_name,
             "full_name": repo.full_name,
-            "private": repo.is_private,
+            **(repository_privacy_payload(repo.visibility)),
             "id": repo.github_id,
         },
         "pull_request": {

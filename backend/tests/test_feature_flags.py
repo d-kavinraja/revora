@@ -1,18 +1,18 @@
-"""Phase 6 suite: feature flags, Model Lab availability and API-key policy
-(§11, B27) plus the admin flag/override surfaces (§18).
+"""Phase 6 suite: feature flags, API-key policy and the admin flag/override
+surfaces (§11, B27, §18).
 
 Covers:
 - default tolerance (missing rows ⇒ enabled — zero-state parity, B23);
-- `require_feature` blocking matrix per §11.1 (model_lab, mouthmap,
-  api_keys_add, routing_mapping, review_initiation) with exact
+- `require_feature` blocking matrix per §11.1 (chat, api_keys_add,
+  routing_mapping, review_initiation) with exact
   `503 {"code": "feature_disabled", "message": ...}` payloads;
 - admin-role user bypass; independence (B27: one flip leaves every other
   endpoint's status code unchanged);
 - `usage`/`analytics` flag honoring with the env as master;
 - admin `GET/PUT /admin/features` (+ audit, 404/400) and
   `GET/PUT /admin/models/overrides` (+ audit, clear-on-available, 404/400);
-- per-model override enforcement in model listing, routing and explicit
-  LLM execution (per-model only — provider stays usable).
+- per-model override enforcement in model discovery and routing (per-model
+  only — the provider stays usable).
 """
 
 import uuid
@@ -91,13 +91,13 @@ async def _seed_key(db, user, *, provider: str = "openai") -> ApiKey:
 
 
 # ---------------------------------------------------------------------------
-# Default tolerance + model_lab gating (B27)
+# Default tolerance + chat gating (B27)
 # ---------------------------------------------------------------------------
 
 
 def test_missing_flag_rows_mean_enabled(client):
     """Zero-state parity: no `feature_flags` rows ⇒ gated routes stay open."""
-    assert client.get("/api/v1/models").status_code == 200
+    assert client.get("/api/v1/chat/models").status_code == 200
     assert client.get("/api/v1/api-keys").status_code == 200
     assert client.get("/api/v1/routing/preferences").status_code == 200
 
@@ -107,48 +107,48 @@ async def test_seeded_enabled_flags_preserve_behavior(client, test_db):
     for key in FEATURE_FLAG_KEYS:
         test_db.add(FeatureFlag(key=key, status="enabled"))
     await test_db.commit()
-    assert client.get("/api/v1/models").status_code == 200
+    assert client.get("/api/v1/chat/models").status_code == 200
     assert client.get("/api/v1/api-keys").status_code == 200
     assert client.get("/api/v1/routing/preferences").status_code == 200
 
 
-async def test_model_lab_flag_blocks_models_and_execute(client, test_db):
-    await _set_flag(test_db, "model_lab", "disabled", "Lab offline")
+async def test_chat_flag_blocks_catalog_and_completions(client, test_db):
+    await _set_flag(test_db, "chat", "disabled", "Chat paused")
 
-    listing = client.get("/api/v1/models")
-    assert listing.status_code == 503
-    assert listing.json() == {
+    catalog = client.get("/api/v1/chat/models")
+    assert catalog.status_code == 503
+    assert catalog.json() == {
         "code": "feature_disabled",
-        "message": "Lab offline",
+        "message": "Chat paused",
     }
 
-    execute = client.post(
-        "/api/v1/llm/execute",
+    completion = client.post(
+        "/api/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "hello"}]},
     )
-    assert execute.status_code == 503
-    assert execute.json()["code"] == "feature_disabled"
+    assert completion.status_code == 503
+    assert completion.json()["code"] == "feature_disabled"
 
 
 async def test_flag_message_falls_back_when_unset(client, test_db):
-    await _set_flag(test_db, "model_lab", "disabled", None)
-    body = client.get("/api/v1/models").json()
+    await _set_flag(test_db, "chat", "disabled", None)
+    body = client.get("/api/v1/chat/models").json()
     assert body["code"] == "feature_disabled"
-    assert "Model Lab" in body["message"]
+    assert "Chat" in body["message"]
 
 
 async def test_admin_role_user_bypasses_flags(client, test_db, mock_user):
-    await _set_flag(test_db, "model_lab", "disabled", "Lab offline")
+    await _set_flag(test_db, "chat", "disabled", "Chat paused")
     mock_user.role = "admin"
     try:
-        assert client.get("/api/v1/models").status_code == 200
+        assert client.get("/api/v1/chat/models").status_code == 200
     finally:
         mock_user.role = "user"
-    assert client.get("/api/v1/models").status_code == 503
+    assert client.get("/api/v1/chat/models").status_code == 503
 
 
 async def test_b27_one_flip_leaves_other_endpoints_unchanged(client, test_db):
-    """Independence: only model_lab-gated routes change status code."""
+    """Independence: only chat-gated routes change status code."""
     baseline = {
         "/api/v1/api-keys": client.get("/api/v1/api-keys").status_code,
         "/api/v1/routing/preferences": client.get(
@@ -156,48 +156,10 @@ async def test_b27_one_flip_leaves_other_endpoints_unchanged(client, test_db):
         ).status_code,
         "/api/v1/providers": client.get("/api/v1/providers").status_code,
     }
-    await _set_flag(test_db, "model_lab", "disabled", "Lab offline")
-    assert client.get("/api/v1/models").status_code == 503
+    await _set_flag(test_db, "chat", "disabled", "Chat paused")
+    assert client.get("/api/v1/chat/models").status_code == 503
     for path, code in baseline.items():
         assert client.get(path).status_code == code, path
-
-
-# ---------------------------------------------------------------------------
-# mouthmap
-# ---------------------------------------------------------------------------
-
-MOUTHMAP_GET_ROUTES = [
-    "/api/v1/mouthmap/config",
-    "/api/v1/mouthmap/health",
-    "/api/v1/mouthmap/dataset",
-    "/api/v1/mouthmap/history",
-    "/api/v1/mouthmap/dataset/some-video/stream",
-]
-
-
-@pytest.mark.parametrize("path", MOUTHMAP_GET_ROUTES)
-async def test_mouthmap_flag_blocks_all_get_routes(client, test_db, path):
-    await _set_flag(test_db, "mouthmap", "disabled", "MouthMap offline")
-    response = client.get(path)
-    assert response.status_code == 503, path
-    assert response.json()["code"] == "feature_disabled"
-
-
-async def test_mouthmap_flag_blocks_inference(client, test_db):
-    await _set_flag(test_db, "mouthmap", "disabled", "MouthMap offline")
-    response = client.post(
-        "/api/v1/mouthmap/inference",
-        files={"video": ("v.mp4", b"payload", "video/mp4")},
-        data={"source": "upload"},
-    )
-    assert response.status_code == 503
-    assert response.json()["code"] == "feature_disabled"
-
-
-async def test_mouthmap_enabled_route_is_not_blocked(client, test_db):
-    """No flag row ⇒ enabled ⇒ the flag layer never 503s mouthmap."""
-    await _set_flag(test_db, "mouthmap", "enabled", None)
-    assert client.get("/api/v1/mouthmap/config").status_code != 503
 
 
 # ---------------------------------------------------------------------------
@@ -348,7 +310,14 @@ def test_public_features_default_shape(anon_client):
     response = anon_client.get("/api/v1/platform/features")
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == set(FEATURE_FLAG_KEYS)
+    capability_keys = {"local_repositories", "openai_compatible", "local_workspace"}
+    assert set(body.keys()) == set(FEATURE_FLAG_KEYS) | capability_keys
+    for key in capability_keys:
+        assert body[key]["status"] in {"enabled", "disabled"}
+        if body[key]["status"] == "disabled":
+            assert body[key]["message"]
+        else:
+            assert body[key]["message"] is None
     for key in FEATURE_FLAG_KEYS:
         if key in ("usage", "analytics"):
             assert body[key]["status"] == "enabled"
@@ -376,16 +345,16 @@ async def test_kllm_page_flag_exposed_publicly_and_in_admin(anon_client, admin_c
 
 def test_public_features_reflect_admin_changes(admin_client, anon_client):
     update = admin_client.put(
-        "/api/v1/admin/features/mouthmap",
+        "/api/v1/admin/features/chat",
         json={"status": "coming_soon", "message": "Almost there"},
     )
     assert update.status_code == 200, update.text
 
     body = anon_client.get("/api/v1/platform/features").json()
-    assert body["mouthmap"] == {"status": "coming_soon", "message": "Almost there"}
+    assert body["chat"] == {"status": "coming_soon", "message": "Almost there"}
 
     public_status = anon_client.get("/api/v1/platform/status").json()
-    assert public_status["features"]["mouthmap"] == "coming_soon"
+    assert public_status["features"]["chat"] == "coming_soon"
 
 
 # ---------------------------------------------------------------------------
@@ -406,8 +375,8 @@ async def test_admin_feature_flip_end_to_end(
     admin_client, client, test_db, anon_client
 ):
     update = admin_client.put(
-        "/api/v1/admin/features/model_lab",
-        json={"status": "disabled", "message": "Lab offline"},
+        "/api/v1/admin/features/chat",
+        json={"status": "disabled", "message": "Chat paused"},
     )
     assert update.status_code == 200, update.text
     assert update.json()["status"] == "disabled"
@@ -415,7 +384,7 @@ async def test_admin_feature_flip_end_to_end(
     # Persisted row + actor.
     row = (
         await test_db.execute(
-            select(FeatureFlag).where(FeatureFlag.key == "model_lab")
+            select(FeatureFlag).where(FeatureFlag.key == "chat")
         )
     ).scalars().first()
     assert row is not None and row.status == "disabled"
@@ -431,20 +400,20 @@ async def test_admin_feature_flip_end_to_end(
     ).scalars().first()
     assert audit is not None
     assert audit.actor_type == "admin"
-    assert audit.entity_id == "model_lab"
+    assert audit.entity_id == "chat"
 
     # Live flip with no redeploy (write path invalidates the TTL cache).
-    blocked = client.get("/api/v1/models")
+    blocked = client.get("/api/v1/chat/models")
     assert blocked.status_code == 503
-    assert blocked.json()["message"] == "Lab offline"
+    assert blocked.json()["message"] == "Chat paused"
 
     # Re-enable restores behavior immediately; stored data untouched.
     restore = admin_client.put(
-        "/api/v1/admin/features/model_lab",
+        "/api/v1/admin/features/chat",
         json={"status": "enabled", "message": None},
     )
     assert restore.status_code == 200
-    assert client.get("/api/v1/models").status_code == 200
+    assert client.get("/api/v1/chat/models").status_code == 200
 
 
 async def test_admin_feature_update_validation(admin_client):
@@ -454,7 +423,7 @@ async def test_admin_feature_update_validation(admin_client):
     assert unknown.status_code == 404
 
     invalid = admin_client.put(
-        "/api/v1/admin/features/model_lab", json={"status": "banana"}
+        "/api/v1/admin/features/chat", json={"status": "banana"}
     )
     assert invalid.status_code == 400
 
@@ -548,23 +517,37 @@ async def test_admin_model_override_validation(admin_client, test_db):
 # ---------------------------------------------------------------------------
 
 
-async def test_model_override_filters_listing_routing_and_execution(
+async def test_model_override_filters_discovery_and_routing(
     client, test_db, mock_user, monkeypatch
 ):
+    """A disabled model disappears from discovery and routing, nothing else."""
     await _seed_provider(test_db)
     await _seed_key(test_db, mock_user)
 
     async def fake_models(provider_name, raw_key):
-        return ["gpt-4o-mini", "gpt-4o"]
+        return [
+            {
+                "canonical_model_name": "gpt-4o-mini",
+                "litellm_model_name": "openai/gpt-4o-mini",
+                "accessible": True,
+            },
+            {
+                "canonical_model_name": "gpt-4o",
+                "litellm_model_name": "openai/gpt-4o",
+                "accessible": True,
+            },
+        ]
 
     monkeypatch.setattr(model_discovery_engine, "get_available_models", fake_models)
 
-    # Baseline (no overrides): both models listed, routing works.
-    baseline = client.get("/api/v1/models")
+    # Baseline (no overrides): both models discovered, routing works.
+    baseline = client.get("/api/v1/routing/models-per-provider")
     assert baseline.status_code == 200
-    assert baseline.json()["openai"] == ["gpt-4o-mini", "gpt-4o"]
-    routes = await model_router.route(test_db, mock_user.id, "code_review")
-    assert len(routes) == 1
+    assert [row["model"] for row in baseline.json()["openai"]] == [
+        "gpt-4o-mini",
+        "gpt-4o",
+    ]
+    assert len(await model_router.route(test_db, mock_user.id, "code_review")) == 1
 
     _row, action = await model_overrides_service.apply(
         test_db,
@@ -576,26 +559,13 @@ async def test_model_override_filters_listing_routing_and_execution(
     assert action == "set"
     await test_db.commit()
 
-    # Listing excludes only the disabled model.
-    filtered = client.get("/api/v1/models")
-    assert filtered.json()["openai"] == ["gpt-4o"]
+    # Discovery excludes only the disabled model.
+    filtered = client.get("/api/v1/routing/models-per-provider")
+    assert [row["model"] for row in filtered.json()["openai"]] == ["gpt-4o"]
 
     # Routing skips the disabled default model (provider stays configured —
     # no substitution is invented: the route simply disappears).
     assert await model_router.route(test_db, mock_user.id, "code_review") == []
-
-    # Explicit execution of the disabled model is refused before any
-    # provider call (400, not a provider error).
-    execute = client.post(
-        "/api/v1/llm/execute",
-        json={
-            "messages": [{"role": "user", "content": "hi"}],
-            "preferred_provider": "openai",
-            "preferred_model": "gpt-4o-mini",
-        },
-    )
-    assert execute.status_code == 400
-    assert "unavailable" in execute.json()["detail"].lower()
 
     # Clearing restores everything with no user action.
     _row, action = await model_overrides_service.apply(
@@ -606,10 +576,10 @@ async def test_model_override_filters_listing_routing_and_execution(
     )
     assert action == "cleared"
     await test_db.commit()
-    assert client.get("/api/v1/models").json()["openai"] == [
-        "gpt-4o-mini",
-        "gpt-4o",
-    ]
+    assert [
+        row["model"]
+        for row in client.get("/api/v1/routing/models-per-provider").json()["openai"]
+    ] == ["gpt-4o-mini", "gpt-4o"]
     assert len(await model_router.route(test_db, mock_user.id, "code_review")) == 1
 
 # ---------------------------------------------------------------------------

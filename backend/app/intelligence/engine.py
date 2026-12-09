@@ -6,6 +6,7 @@ All analysis is deterministic and runs before any LLM invocation.
 
 import asyncio
 import logging
+import re
 import time
 
 from app.intelligence.architecture_detector import ArchitectureDetector
@@ -20,6 +21,7 @@ from app.intelligence.language_detector import LanguageDetector
 from app.intelligence.models import IntelligenceResult
 from app.intelligence.queue_detector import QueueDetector
 from app.intelligence.repo_walker import RepoWalker
+from app.intelligence.secret_detector import SecretDetector
 from app.intelligence.security_detector import SecurityDetector
 from app.intelligence.testing_detector import TestingDetector
 
@@ -44,6 +46,7 @@ class IntelligenceEngine:
             BuildDetector(),
             CICDDetector(),
             SecurityDetector(),
+            SecretDetector(),
             CloudDetector(),
             QueueDetector(),
         ]
@@ -142,7 +145,24 @@ class IntelligenceEngine:
         """
         # Map detector names to result data
         data_map = {}
+        detector_status: dict[str, dict] = {}
         for result in results:
+            status_entry: dict = {
+                "success": bool(result.success),
+                "confidence": float(result.confidence or 0.0),
+            }
+            if result.error:
+                # Detector errors are internal exception strings that may embed an
+                # absolute path. Keep the exception type name only, never the
+                # message, so no path or payload can reach a persisted field.
+                match = re.match(
+                    r"^([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning))",
+                    str(result.error).strip(),
+                )
+                status_entry["error_type"] = (
+                    match.group(1) if match else "detector_error"
+                )
+            detector_status[result.detector_name] = status_entry
             if result.success and result.data:
                 data_map[result.detector_name] = result.data
 
@@ -156,6 +176,7 @@ class IntelligenceEngine:
         build_data = data_map.get("build_detector", {})
         ci_data = data_map.get("cicd_detector", {})
         security_data = data_map.get("security_detector", {})
+        secrets_data = data_map.get("secret_detector", {})
         cloud_data = data_map.get("cloud_detector", {})
         queue_data = data_map.get("queue_detector", {})
 
@@ -172,6 +193,7 @@ class IntelligenceEngine:
             pattern=architecture_data.get("pattern", "standard"),
             confidence=architecture_data.get("confidence", 0.5),
             indicators=architecture_data.get("indicators", []),
+            all_scores=architecture_data.get("all_scores", {}) or {},
         )
 
         database = DatabaseInfo(
@@ -228,6 +250,12 @@ class IntelligenceEngine:
             ),
         )
 
+        caching = queue_data.get("caching", []) or []
+        queues = queue_data.get("queues", []) or []
+        cloud_providers = cloud_data.get("providers", []) or []
+        databases = database_data.get("databases", []) or []
+        orms = database_data.get("orms", []) or []
+
         return IntelligenceResult(
             languages=languages,
             frameworks=frameworks,
@@ -238,11 +266,34 @@ class IntelligenceEngine:
             build=build,
             ci=ci,
             security=security,
+            secrets=list(secrets_data.get("findings", []) or []),
             repo_type=architecture_data.get("repo_type", "standard"),
             cloud_provider=cloud_data.get("provider", ""),
-            caching=queue_data.get("caching", []),
-            queues=queue_data.get("queues", []),
+            caching=caching,
+            queues=queues,
             confidence=self._calculate_confidence(languages, frameworks, architecture),
+            language_total_files=data_map.get("language_detector", {}).get(
+                "total_files", 0
+            ),
+            language_count=data_map.get("language_detector", {}).get(
+                "language_count", 0
+            ),
+            databases=list(databases),
+            orms=list(orms),
+            ci_providers=list(ci_data.get("providers", []) or []),
+            ci_config_files=list(ci_data.get("config_files", []) or []),
+            cloud_providers=list(cloud_providers),
+            caching_providers=list(caching),
+            queue_providers=list(queues),
+            secret_stats={
+                "findings_count": int(secrets_data.get("findings_count", 0) or 0),
+                "files_scanned": int(secrets_data.get("files_scanned", 0) or 0),
+                "critical_count": int(secrets_data.get("critical_count", 0) or 0),
+                "high_count": int(secrets_data.get("high_count", 0) or 0),
+            }
+            if secrets_data
+            else {},
+            detector_status=detector_status,
         )
 
     def _calculate_confidence(self, languages, frameworks, architecture) -> float:

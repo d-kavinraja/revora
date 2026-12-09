@@ -1,6 +1,6 @@
 'use client';
 
-import { DeepSeek, Gemma, HuggingFace, Meta, Microsoft, Mistral, Qwen } from '@lobehub/icons';
+import { DeepSeek, Gemma, Meta, Microsoft, Mistral, Qwen } from '@lobehub/icons';
 
 import { ProviderIcon } from '@/components/ui/provider-icon';
 import {
@@ -37,8 +37,6 @@ export function ModelIcon({
       return <DeepSeek.Color size={size} className={className} />;
     case 'microsoft':
       return <Microsoft.Color size={size} className={className} />;
-    case 'huggingface':
-      return <HuggingFace.Color size={size} className={className} />;
     default:
       return <ProviderIcon slug={modelProviderSlug(model)} size={size} className={className} />;
   }

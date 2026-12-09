@@ -27,8 +27,31 @@ class RetrievalEngine:
         )
 
     def register_retriever(self, retriever) -> None:
+        """Register one retriever, keyed by name.
+
+        Registration is idempotent: registering the same retriever twice keeps a
+        single instance (the newest one replaces the older registration) instead
+        of appending a duplicate. Before this, importing the initializer twice
+        produced 26 retrievers and every context was fetched twice.
+        """
+        name = str(getattr(retriever, "name", "") or retriever.__class__.__name__)
+        for index, existing in enumerate(self._retrievers):
+            existing_name = str(
+                getattr(existing, "name", "") or existing.__class__.__name__
+            )
+            if existing_name == name:
+                self._retrievers[index] = retriever
+                return
         self._retrievers.append(retriever)
-        logger.info(f"Registered retriever: {retriever.name}")
+        logger.info(f"Registered retriever: {name}")
+
+    @property
+    def retriever_names(self) -> tuple[str, ...]:
+        """The registered retriever names, in registration order."""
+        return tuple(
+            str(getattr(item, "name", "") or item.__class__.__name__)
+            for item in self._retrievers
+        )
 
     def set_ranking_engine(self, engine) -> None:
         self._ranking_engine = engine
@@ -42,21 +65,33 @@ class RetrievalEngine:
         repo_path: str,
         index: RepositoryIndex | None = None,
         diff_content: str | None = None,
+        config: RetrievalConfig | None = None,
     ) -> RetrievalResult:
+        """Retrieve context for one caller, with an optional per-call config.
+
+        ``config`` overrides the engine's configured defaults for this call only.
+        Callers that need different knobs (a capability asking for security
+        context while another asks for tests) therefore no longer mutate shared
+        state, so one task's configuration can never leak into another task or
+        into a concurrent retrieval.
+        """
         start = time.time()
+        config = config or self._config
         retrieval_fallback.reset()
 
         logger.info(
             f"Retrieving context for {len(changed_files)} changed files, "
-            f"budget={self._config.budget}"
+            f"budget={config.budget}"
         )
 
         result = RetrievalResult()
-        result.budget_limit = self._config.budget
+        result.budget_limit = config.budget
 
-        cache_key = self._build_cache_key(repo_path, changed_files, diff_content)
+        cache_key = self._build_cache_key(
+            repo_path, changed_files, diff_content, config
+        )
 
-        if self._config.enable_cache:
+        if config.enable_cache:
             cached = await self._try_cache(cache_key)
             if cached is not None:
                 logger.info(f"Cache hit for {cache_key}")
@@ -67,10 +102,10 @@ class RetrievalEngine:
         result._index = index
         result._diff_content = diff_content
 
-        if index is not None and self._config.enable_graph_traversal:
-            await self._execute_with_graph(result, index)
+        if index is not None and config.enable_graph_traversal:
+            await self._execute_with_graph(result, index, config)
         else:
-            await self._execute_without_graph(result)
+            await self._execute_without_graph(result, config)
 
         if retrieval_fallback.is_failed():
             logger.warning("All retrieval strategies failed, returning minimal result")
@@ -79,7 +114,7 @@ class RetrievalEngine:
             result.fallback_used = retrieval_fallback.current_strategy
 
         if (
-            self._config.enable_ranking
+            config.enable_ranking
             and self._ranking_engine
             and not retrieval_fallback.is_failed()
         ):
@@ -90,18 +125,18 @@ class RetrievalEngine:
                 logger.warning(f"Ranking failed: {e}")
 
         if (
-            self._config.enable_compression
+            config.enable_compression
             and self._compression_engine
             and not retrieval_fallback.is_failed()
         ):
             try:
-                await self._compression_engine.compress(result, self._config.budget)
+                await self._compression_engine.compress(result, config.budget)
             except Exception as e:
                 logger.warning(f"Compression failed: {e}")
 
         self._calculate_tokens(result)
 
-        if self._config.enable_cache:
+        if config.enable_cache:
             await self._store_cache(cache_key, result)
 
         result.retrieval_time_ms = (time.time() - start) * 1000
@@ -114,12 +149,13 @@ class RetrievalEngine:
         return result
 
     async def _execute_with_graph(
-        self, result: RetrievalResult, index: RepositoryIndex
+        self, result: RetrievalResult, index: RepositoryIndex, config=None
     ) -> None:
+        config = config or self._config
         if self._retrievers:
             tasks = []
             for retriever in self._retrievers:
-                task = retriever.safe_retrieve(self._config, result)
+                task = retriever.safe_retrieve(config, result)
                 tasks.append(task)
 
             all_results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -133,9 +169,19 @@ class RetrievalEngine:
                 for ctx in retriever_results:
                     self._assign_to_result(result, ctx)
         else:
+            # No retriever is registered. This *is* a fallback, so it is recorded
+            # on the result: the previous code fell back silently, and a caller
+            # could not tell ranked retrieval from a whole-file read.
+            logger.warning(
+                "Retrieval engine has no registered retrievers; using the basic fallback"
+            )
+            result.fallback_used = result.fallback_used or "basic_no_retrievers"
             self._fallback_to_basic(result)
 
-    async def _execute_without_graph(self, result: RetrievalResult) -> None:
+    async def _execute_without_graph(
+        self, result: RetrievalResult, config=None
+    ) -> None:
+        config = config or self._config
         if retrieval_fallback.should_use_graph():
             retrieval_fallback.escalate()
 
@@ -222,6 +268,23 @@ class RetrievalEngine:
     def _apply_ranked(
         self, result: RetrievalResult, ranked: list[RetrievedContext]
     ) -> None:
+        """Re-bucket the ranked contexts, keeping any the ranker did not return.
+
+        Ranking orders contexts; it does not decide which of them exist. A
+        ranker that dropped a context (a bug, a filter added later, a partial
+        result) must not make it disappear from the retrieval result, so any
+        context missing from ``ranked`` is appended behind the ranked ones in
+        its original order instead of being silently deleted.
+        """
+        before = result.all_contexts()
+        returned = {id(ctx) for ctx in ranked}
+        missing = [ctx for ctx in before if id(ctx) not in returned]
+        if missing:
+            logger.warning(
+                f"Ranking returned {len(ranked)} of {len(before)} contexts; "
+                f"keeping {len(missing)} unranked instead of discarding them"
+            )
+            ranked = [*ranked, *missing]
         result.related_files.clear()
         result.test_files.clear()
         result.api_endpoints.clear()
@@ -243,9 +306,17 @@ class RetrievalEngine:
         result.budget_used = round(total / max(result.budget_limit, 1), 2)
 
     def _build_cache_key(
-        self, repo_path: str, changed_files: list[str], diff_content: str | None = None
+        self,
+        repo_path: str,
+        changed_files: list[str],
+        diff_content: str | None = None,
+        config=None,
     ) -> str:
-        raw = f"{repo_path}:{sorted(changed_files)}:{diff_content or ''}:{self._config.budget}"
+        effective = config or self._config
+        raw = (
+            f"{repo_path}:{sorted(changed_files)}:{diff_content or ''}:"
+            f"{effective.budget}"
+        )
         return f"retrieval:{hashlib.sha256(raw.encode()).hexdigest()[:32]}"
 
     async def _try_cache(self, key: str) -> RetrievalResult | None:

@@ -1,5 +1,4 @@
 import uuid
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -140,6 +139,7 @@ class OperationService:
         active_only: bool = False,
         operation_type: str | None = None,
         limit: int = 20,
+        repository_id: uuid.UUID | None = None,
     ) -> list[OperationJob]:
         stmt = select(OperationJob).where(OperationJob.user_id == user.id)
         if active_only:
@@ -148,7 +148,15 @@ class OperationService:
             stmt = stmt.where(OperationJob.operation_type == operation_type)
         stmt = stmt.order_by(OperationJob.created_at.desc()).limit(limit)
         result = await db.execute(stmt)
-        return list(result.scalars().all())
+        jobs = list(result.scalars().all())
+        if repository_id is not None:
+            filtered = []
+            for job in jobs:
+                payload = job.payload or {}
+                if str(payload.get("repository_id") or "") == str(repository_id):
+                    filtered.append(job)
+            jobs = filtered
+        return jobs
 
 
 operation_service = OperationService()

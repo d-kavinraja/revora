@@ -1,6 +1,7 @@
 import os
 import re
 
+from app.core.constants import filter_skip_dirs
 from app.indexing.models import CodeGraph, GraphEdge, GraphNode
 
 
@@ -9,11 +10,7 @@ def build_import_graph(repo_path: str) -> CodeGraph:
     file_imports: dict[str, set[str]] = {}
 
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = [
-            d
-            for d in dirs
-            if d not in {".git", "node_modules", "venv", "__pycache__", "dist", "build"}
-        ]
+        dirs[:] = filter_skip_dirs(dirs)
         for f in files:
             fp = os.path.join(root, f)
             rel_path = os.path.relpath(fp, repo_path)

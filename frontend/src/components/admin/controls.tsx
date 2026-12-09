@@ -181,7 +181,7 @@ type ButtonVariant =
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    'border-transparent bg-brand text-brand-foreground hover:bg-brand-hover',
+    'border-transparent bg-brand-solid text-brand-foreground hover:bg-brand-solid-hover',
   secondary:
     'border-border bg-surface-2 text-foreground hover:bg-surface-3 hover:border-[var(--admin-hairline-strong)]',
   ghost:

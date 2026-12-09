@@ -7,9 +7,8 @@ import { REVORA_MANAGEMENT_LABEL } from '@/lib/chat-state';
  * kLLM service pages and Admin model-management surfaces.
  *
  * Only render for models/services that are actually integrated and managed
- * through Revora (kLLM, Revora-managed hosted models, or Revora-managed
- * provider configuration). Never render for third-party providers or
- * independently managed services.
+ * through Revora (kLLM, kLLM Cloud, or Revora-managed provider configuration).
+ * Never render for third-party providers or independently managed services.
  */
 export function ManagedByRevora({
   className,

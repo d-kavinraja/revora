@@ -18,6 +18,10 @@ class GraphNode:
     line_start: int = 0
     line_end: int = 0
     parent_id: str | None = None
+    #: Declaration text for symbol nodes ("def handler(a, b) -> int:"). Empty
+    #: for file/module/endpoint nodes. Never derived from file content beyond
+    #: the declaration line itself.
+    signature: str | None = None
     metadata: dict = field(default_factory=dict)
 
 
@@ -145,6 +149,8 @@ class CodeGraph:
                     "file_path": n.file_path,
                     "line_start": n.line_start,
                     "line_end": n.line_end,
+                    "parent_id": n.parent_id,
+                    "signature": n.signature,
                     "metadata": n.metadata,
                 }
                 for n in self.nodes

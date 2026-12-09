@@ -5,6 +5,8 @@ from app.models.discovered_model import DiscoveredModel
 from app.models.execution import ReviewExecution
 from app.models.github import Installation, PullRequest, Repository
 from app.models.health import ApiKeyHealth, FailoverLog, ProviderHealth
+from app.models.local_review import LocalReviewSnapshot
+from app.models.local_storage import LocalAnalysisRun, LocalUsageEvent
 from app.models.knowledge import (
     RepositoryIndex,
     RepositoryIntelligence,
@@ -13,8 +15,6 @@ from app.models.knowledge import (
     ReviewEvent,
     ReviewMetrics,
 )
-from app.models.botaniq import BotaniqInferenceRun
-from app.models.mouthmap import MouthmapInferenceRun
 from app.models.observability import LLMRequestLog
 from app.models.organization import Organization, OrgMember
 from app.models.persistent_chat import ChatConversation, ChatMessage, ChatTurnRevision
@@ -48,6 +48,7 @@ from app.models.verification import (
     VerificationResultModel,
 )
 from app.models.webhook_delivery import WebhookDelivery
+from app.models.workspace import RepositoryReviewPolicy, ReviewFindingFeedback
 from app.queue.models import ReviewJob
 from app.queue.operation_models import OperationJob
 
@@ -59,7 +60,6 @@ __all__ = [
     "ApiKey",
     "ApiKeyHealth",
     "AuditLog",
-    "BotaniqInferenceRun",
     "CostBudget",
     "ChatConversation",
     "ChatMessage",
@@ -72,8 +72,8 @@ __all__ = [
     "Installation",
     "LLMRequestLog",
     "LlmTokenUsage",
+    "LocalReviewSnapshot",
     "ModelOverride",
-    "MouthmapInferenceRun",
     "OperationJob",
     "OrgMember",
     "Organization",
@@ -90,11 +90,13 @@ __all__ = [
     "RepositoryIntelligence",
     "RepositoryKnowledge",
     "RepositoryRule",
+    "RepositoryReviewPolicy",
     "Review",
     "ReviewComment",
     "ReviewEvent",
     "ReviewEvidenceModel",
     "ReviewExecution",
+    "ReviewFindingFeedback",
     "ReviewJob",
     "ReviewMetrics",
     "ReviewTimeline",

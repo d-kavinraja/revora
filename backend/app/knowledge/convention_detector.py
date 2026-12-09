@@ -1,6 +1,8 @@
 import os
 import re
 
+from app.core.constants import filter_skip_dirs
+
 
 def detect_conventions(repo_path: str) -> str:
     sections = []
@@ -31,7 +33,7 @@ def _detect_indentation(repo_path: str) -> str:
     count = 0
 
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "venv"}]
+        dirs[:] = filter_skip_dirs(dirs)
         for f in files:
             if not f.endswith((".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".java")):
                 continue
@@ -77,7 +79,7 @@ def _detect_naming_conventions(repo_path: str) -> str:
     count = 0
 
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "venv"}]
+        dirs[:] = filter_skip_dirs(dirs)
         for f in files:
             if not f.endswith((".py", ".js", ".ts", ".tsx", ".jsx")):
                 continue
@@ -122,7 +124,7 @@ def _detect_import_style(repo_path: str) -> str:
     third_first = 0
 
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "venv"}]
+        dirs[:] = filter_skip_dirs(dirs)
         for f in files:
             if not f.endswith(".py"):
                 continue
@@ -168,7 +170,7 @@ def _detect_quote_style(repo_path: str) -> str:
     double = 0
 
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "venv"}]
+        dirs[:] = filter_skip_dirs(dirs)
         for f in files:
             if not f.endswith((".py", ".js", ".ts")):
                 continue

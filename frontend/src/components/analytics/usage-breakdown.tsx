@@ -13,7 +13,6 @@ const SURFACE_LABELS: Record<string, string> = {
   review: 'Review',
   chat: 'Chat',
   persistent_chat: 'Persistent chat',
-  model_lab: 'Model lab',
   verification: 'Verification',
   unclassified: 'Unclassified',
 };

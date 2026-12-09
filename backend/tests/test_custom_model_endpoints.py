@@ -1,0 +1,99 @@
+"""Custom OpenAI-compatible endpoint creation and normalization tests."""
+
+from __future__ import annotations
+
+import ipaddress
+
+import pytest
+
+from app.core.config import settings
+from app.security import url_validator
+from app.services import model_endpoints
+
+
+def test_normalize_base_url_requires_api_prefix(monkeypatch):
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_ENABLED", True)
+    monkeypatch.setattr(
+        model_endpoints,
+        "validate_model_endpoint",
+        lambda value: value.rstrip("/"),
+    )
+    with pytest.raises(model_endpoints.EndpointValidationError) as exc:
+        model_endpoints.normalize_base_url("https://gateway.example.com")
+    assert exc.value.error_type == "missing_api_prefix"
+    with pytest.raises(model_endpoints.EndpointValidationError):
+        model_endpoints.normalize_base_url("https://gateway.example.com/v1?key=1")
+
+
+def test_cloud_mode_blocks_private_endpoint_even_if_allowlisted(monkeypatch):
+    monkeypatch.setattr(settings, "DEPLOYMENT_MODE", "cloud")
+    monkeypatch.setattr(settings, "ALLOW_PRIVATE_MODEL_ENDPOINTS", True)
+    monkeypatch.setattr(settings, "MODEL_ENDPOINT_ALLOWLIST", "internal.example.com")
+    monkeypatch.setattr(settings, "ALLOW_HTTP_SELF_HOSTED", False)
+    monkeypatch.setattr(
+        url_validator,
+        "_resolved_addresses",
+        lambda host: [ipaddress.ip_address("10.0.0.5")],
+    )
+    with pytest.raises(url_validator.SSRFValidationError):
+        url_validator.validate_model_endpoint("https://internal.example.com/v1")
+
+
+def test_self_hosted_private_endpoint_requires_opt_in(monkeypatch):
+    monkeypatch.setattr(settings, "DEPLOYMENT_MODE", "self_hosted")
+    monkeypatch.setattr(settings, "ALLOW_PRIVATE_MODEL_ENDPOINTS", False)
+    monkeypatch.setattr(settings, "MODEL_ENDPOINT_ALLOWLIST", "")
+    monkeypatch.setattr(
+        url_validator,
+        "_resolved_addresses",
+        lambda host: [ipaddress.ip_address("192.168.1.20")],
+    )
+    with pytest.raises(url_validator.SSRFValidationError):
+        url_validator.validate_model_endpoint("http://lab.local:11434/v1")
+
+    monkeypatch.setattr(settings, "ALLOW_PRIVATE_MODEL_ENDPOINTS", True)
+    assert url_validator.validate_model_endpoint("http://lab.local:11434/v1")
+
+
+def test_create_custom_endpoint_stores_metadata_and_never_returns_secret(
+    client, monkeypatch
+):
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_ENABLED", True)
+    monkeypatch.setattr(
+        model_endpoints,
+        "validate_model_endpoint",
+        lambda value: value.rstrip("/"),
+    )
+    secret = "sk-custom-super-secret-value"
+    response = client.post(
+        "/api/v1/api-keys",
+        json={
+            "provider": "openai_compatible",
+            "label": "Lab vLLM",
+            "api_key": secret,
+            "endpoint_kind": "openai_compatible",
+            "base_url": "https://gateway.example.com/v1",
+            "model_hints": ["qwen2.5-coder"],
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["endpoint_kind"] == "openai_compatible"
+    assert body["base_url"] == "https://gateway.example.com/v1"
+    assert body["model_hints"] == ["qwen2.5-coder"]
+    assert secret not in response.text
+    assert body["masked_key"] != secret
+
+
+def test_create_custom_endpoint_blocked_when_disabled(client, monkeypatch):
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_ENABLED", False)
+    response = client.post(
+        "/api/v1/api-keys",
+        json={
+            "provider": "openai_compatible",
+            "label": "Lab vLLM",
+            "api_key": "sk-anything",
+            "base_url": "https://gateway.example.com/v1",
+        },
+    )
+    assert response.status_code == 403

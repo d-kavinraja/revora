@@ -7,7 +7,11 @@ from typing import Any, ClassVar
 
 import litellm
 
-from app.ai.model_registry import CanonicalModel, canonical_registry
+from app.ai.model_registry import (
+    CanonicalModel,
+    canonical_registry,
+    resolve_token_limits,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -468,7 +472,11 @@ class ModelDiscoveryEngine:
 
     @classmethod
     async def get_available_models(
-        cls, provider: str, raw_key: str, force_refresh: bool = False
+        cls,
+        provider: str,
+        raw_key: str | None,
+        force_refresh: bool = False,
+        base_url: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Get enriched model metadata for a specific provider and API key.
@@ -483,7 +491,76 @@ class ModelDiscoveryEngine:
         Only successful, non-empty discoveries are cached. Failures are never
         cached as success. Pass force_refresh=True for explicit user-triggered
         revalidation (e.g. Validate All) to bypass a stale success cache.
+
+        OpenAI-compatible credentials have no fixed catalogue: base_url is
+        required and the endpoint is probed with the same bounded, SSRF-safe
+        path used by the probe endpoint. No model list is inferred from a
+        provider default.
         """
+        if provider.lower() == "openai_compatible":
+            from app.services.model_endpoints import (
+                probe_openai_compatible,
+            )
+
+            if not base_url:
+                raise ProviderConfigError(
+                    "An OpenAI-compatible endpoint requires a base URL.",
+                    error_type="configuration_error",
+                )
+            custom_cache_key = (
+                f"openai_compatible:{_hash_api_key(base_url)}:"
+                f"{_hash_api_key(raw_key or '')}"
+            )
+            now = datetime.now(UTC)
+            cached = _MODEL_CACHE.get(custom_cache_key)
+            if (
+                not force_refresh
+                and cached
+                and (now - cached["timestamp"]) < CACHE_TTL
+            ):
+                return cached["models"]
+
+            result = await probe_openai_compatible(base_url, raw_key)
+            if not result.valid or not result.models:
+                if result.error_type in {"invalid_key", "authorization_error"}:
+                    raise ProviderAuthError(
+                        result.message,
+                        error_type=result.error_type,
+                    )
+                if result.error_type in {
+                    "rate_limited",
+                    "timeout",
+                    "provider_unavailable",
+                    "empty_models",
+                }:
+                    raise ProviderBusyError(
+                        result.message,
+                        error_type=result.error_type,
+                    )
+                raise ProviderUnavailableError(
+                    result.message,
+                    error_type=result.error_type or "provider_unavailable",
+                )
+
+            custom_models = [
+                CanonicalModel(
+                    provider=provider,
+                    provider_model_name=model_name,
+                    canonical_model_name=model_name,
+                    litellm_model_name=model_name,
+                    model_name=model_name,
+                    accessible=True,
+                    status="available",
+                    supports_streaming=True,
+                ).model_dump()
+                for model_name in result.models
+            ]
+            _MODEL_CACHE[custom_cache_key] = {
+                "timestamp": now,
+                "models": custom_models,
+            }
+            return custom_models
+
         litellm_prov = cls.LITELLM_PROVIDER_MAP.get(provider.lower())
         if not litellm_prov:
             raise ProviderConfigError(
@@ -952,8 +1029,9 @@ class ModelDiscoveryEngine:
             ProviderUnavailableError,
             ProviderConfigError,
         ):
-            # Never cache failures. Propagate typed errors so callers can
+            # Never cache failures: typed errors propagate so callers can
             # distinguish invalid vs busy vs unavailable.
+            logger.debug("Model discovery failed for provider %s", provider)
             raise
 
         if not live_models:
@@ -1151,7 +1229,13 @@ class ModelDiscoveryEngine:
         if not info and litellm_model_name != canonical_model_name:
             info = litellm.model_cost.get(canonical_model_name, {})
 
-        context_window = info.get("max_tokens") or info.get("max_input_tokens") or None
+        # The LiteLLM catalogue has swapped its key over time: current entries
+        # publish ``max_input_tokens``/``max_output_tokens`` while older ones
+        # used ``max_tokens``. Read both through the shared resolver so an
+        # output cap is never mistaken for an input window, and an unknown
+        # window stays unknown instead of being silently invented.
+        context_window, max_output_tokens = resolve_token_limits(info)
+        context_window_source = "metadata" if context_window is not None else None
         input_cost = (
             info.get("input_cost_per_token")
             or info.get("input_cost_per_prompt_token")
@@ -1184,6 +1268,14 @@ class ModelDiscoveryEngine:
             if meta:
                 if meta.get("context_window"):
                     context_window = meta["context_window"]
+                    context_window_source = "override"
+                # The official Groq tables call the output cap
+                # ``max_completion_tokens``; keep it, but never as the window.
+                groq_output = meta.get("max_output_tokens") or meta.get(
+                    "max_completion_tokens"
+                )
+                if groq_output and not max_output_tokens:
+                    max_output_tokens = int(groq_output)
                 if meta.get("input_per_1m") is not None:
                     input_cost = float(meta["input_per_1m"]) / 1_000_000
                 if meta.get("output_per_1m") is not None:
@@ -1216,6 +1308,8 @@ class ModelDiscoveryEngine:
             enterprise_only=is_enterprise,
             region_supported=True,
             context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            context_window_source=context_window_source,
             input_cost=input_cost,
             output_cost=output_cost,
             supports_streaming=supports_streaming,

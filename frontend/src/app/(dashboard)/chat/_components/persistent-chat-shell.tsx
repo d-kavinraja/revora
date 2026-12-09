@@ -6,7 +6,6 @@ import { Check, MessageCircle, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { api, type PersistentChatMessage } from '@/lib/api';
 import { streamPersistentTurn } from '@/lib/persistent-chat-api';
 import {
-  CHAT_MAX_MESSAGE_CHARS,
   computeContextUsed,
   isModelSelectable,
   nextRequestContextMeter,
@@ -17,20 +16,18 @@ import {
   type ResponseMetrics,
   type TemporaryChat,
 } from '@/lib/chat-state';
-import { formatSpeechError, insertTranscript } from '@/lib/speech';
+import { ChatComposer } from './chat-composer';
 import type { ReasoningEffort } from '@/lib/chat-api';
 import {
   activityLabelFor,
   mergeBackendStatus,
   type LiveChatActivity,
 } from '@/lib/chat-activity';
-import { ChatComposer } from './chat-composer';
 import { ChatMessageList } from './chat-message-list';
 import { PersistentChatTabs } from './persistent-chat-tabs';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { useToast } from '@/components/ui/toaster';
 import { ChatTopBar } from './chat-top-bar';
-import { useSpeechToText } from './use-speech-to-text';
 
 function currentTime(): number {
   return Date.now();
@@ -72,12 +69,6 @@ export function PersistentChatShell({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draft = drafts[activeId ?? 'new'] ?? '';
-  const [speechTranscript, setSpeechTranscript] = useState<string | null>(null);
-  const [prevActiveId, setPrevActiveId] = useState<string | null>(activeId);
-  if (activeId !== prevActiveId) {
-    setPrevActiveId(activeId);
-    setSpeechTranscript(null);
-  }
   const setDraft = useCallback((value: string, chatId = activeId ?? 'new') => {
     setDrafts((current) => ({ ...current, [chatId]: value }));
   }, [activeId]);
@@ -93,7 +84,6 @@ export function PersistentChatShell({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [openMenu, setOpenMenu] = useState<'context' | 'model' | 'effort' | null>(null);
   const contextOpen = openMenu === 'context';
-  const [speechInsertToken, setSpeechInsertToken] = useState(0);
   const [confirm, setConfirm] = useState<{ message: ChatMessage; kind: 'edit' | 'regenerate'; content?: string } | null>(null);
   const controllersRef = useRef(new Map<string, AbortController>());
   const messageListRef = useRef<HTMLDivElement | null>(null);
@@ -115,16 +105,6 @@ export function PersistentChatShell({
     queryFn: () => api.getPersistentChat(activeId!),
     enabled: isActive && !!activeId,
     retry: false,
-  });
-  const speechStatus = useQuery({
-    queryKey: ['speech', 'status'],
-    queryFn: ({ signal }) => api.getSpeechStatus(signal),
-    staleTime: 0,
-    refetchInterval: (query) => (query.state.data?.state && query.state.data.state !== 'ready' ? 5_000 : 15_000),
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
-    retry: 0,
-    enabled: isActive,
   });
   const catalog = useQuery({
     queryKey: ['chat', 'models'],
@@ -204,27 +184,6 @@ export function PersistentChatShell({
       }),
     [contextChat, selectedModelIdentity?.context_window, lastAssistantId, metrics],
   );
-
-  const speechEnabled = isActive && enabled && !speechStatus.isError && speechStatus.data?.enabled === true;
-  const speechChatKey = activeId ?? 'persistent-new-conversation';
-  const handleSpeechTranscript = useCallback((text: string, chatId: string): string | null => {
-    if (chatId !== (activeId ?? 'persistent-new-conversation')) return formatSpeechError('speech_unavailable');
-    const result = insertTranscript(draft, text, CHAT_MAX_MESSAGE_CHARS);
-    if (!result.ok) return formatSpeechError(result.reason === 'empty' ? 'no_speech' : 'message_too_long');
-    setDraft(result.value, chatId);
-    if (chatId === (activeId ?? 'persistent-new-conversation')) setSpeechTranscript(result.value);
-    setErrors((current) => { const next = { ...current }; delete next[chatId]; return next; });
-    setSpeechInsertToken((token) => token + 1);
-    return null;
-  }, [activeId, draft, setDraft]);
-  const speech = useSpeechToText({
-    enabled: speechEnabled,
-    disabled: !isActive || !enabled || busy || !selectedModelReady,
-    chatId: speechChatKey,
-    maxRecordingSeconds: speechStatus.data?.max_recording_seconds ?? 60,
-    readiness: speechStatus.data?.state ?? 'unavailable',
-    onTranscript: handleSpeechTranscript,
-  });
 
   const handleRename = async (id: string) => {
     const title = renameTitle.trim();
@@ -387,10 +346,8 @@ export function PersistentChatShell({
   };
 
   const send = async () => {
-    setSpeechTranscript(null);
     const content = draft.trim();
     if (!content || !enabled || busy || !selectedModelReady) return;
-    speech.cancel();
     setDraft('');
     let conversationId = activeId;
     if (!conversationId) setBusyChats((current) => ({ ...current, new: true }));
@@ -649,7 +606,7 @@ export function PersistentChatShell({
           {error && <p className="mx-auto mt-3 max-w-3xl text-sm text-error" role="alert">{error}</p>}
         </div>
         <ChatComposer
-          value={speechTranscript ?? draft}
+          value={draft}
           disabled={!enabled || busy || !selectedModelReady}
           sending={busy}
           canStop={busy}
@@ -661,7 +618,6 @@ export function PersistentChatShell({
           onModelChange={(value) => setModelByConversation((current) => ({ ...current, [activeId ?? 'new']: value }))}
           onChange={(value) => {
             setDraft(value);
-            setSpeechTranscript(null);
             if (error) setErrors((current) => { const next = { ...current }; delete next[activeId ?? 'new']; return next; });
           }}
           onSend={() => void send()}
@@ -669,18 +625,6 @@ export function PersistentChatShell({
           generationPhase={generationPhase}
           openMenu={openMenu}
           onOpenMenuChange={setOpenMenu}
-          caretRequest={speechInsertToken}
-          speech={speechEnabled ? {
-            enabled: true,
-            phase: speech.phase,
-            error: speech.error,
-            readiness: speechStatus.data?.state ?? 'unavailable',
-            elapsedMs: speech.elapsedMs,
-            maxSeconds: speech.maxSeconds,
-            onStart: speech.start,
-            onStop: speech.stop,
-            onCancel: speech.cancel,
-          } : undefined}
         />
       </section>
       <ConfirmDialog

@@ -136,7 +136,7 @@ export function coalesceMetricsPatch(
 
 export type ChatRole = 'user' | 'assistant';
 /** Canonical provider ids. Routing is derived from the model key only. */
-export type ChatProviderId = 'kllm' | 'kllm-cloud' | 'hosted-ollama';
+export type ChatProviderId = 'kllm' | 'kllm-cloud';
 /**
  * `streaming` is the only non-terminal status. Every other status is final and
  * keeps whatever content the model (or the user) produced:
@@ -542,14 +542,16 @@ export function messageAttribution(
   };
   if (message.role !== 'assistant') return empty;
   const requested = message.model?.trim() || null;
-  const provider = message.provider ?? (requested ? providerForKey(requested) : null);
+  const provider = isRetiredProvider(requested, message.provider)
+    ? null
+    : message.provider ?? (requested ? providerForKey(requested) : null);
   const confirmed = message.upstreamModel?.trim() || null;
-  // Strip every accepted routing prefix, including the legacy hosted spelling,
-  // so a stored key can never leak into the visible attribution.
+  // Strip every known routing prefix, including retired provider spellings, so a
+  // stored key can never leak into the visible attribution.
   const bare = requested ? stripModelRoutingPrefix(requested) : null;
   const display = confirmed ?? bare;
   const identity: ModelIdentity = { key: requested, provider };
-  const source = provider || requested ? providerSourceLabel(identity) : null;
+  const source = provider ? providerSourceLabel(identity) : null;
   const management = source ? managementLabelForModel(identity) : null;
   if (!display) {
     return { provider, requested, confirmed, name: null, source, management, label: source, title: null };
@@ -720,9 +722,9 @@ export function buildChatContext(
     selected.pop();
   }
 
-  // The kLLM relay accepts repeated same-role turns; the hosted Ollama path opts
-  // into strict alternation because some model chat templates are rendered from
-  // an alternating turn list. Merging (not dropping) keeps every user message.
+  // The kLLM relay accepts repeated same-role turns; strict alternation stays
+  // available for providers whose chat templates are rendered from an
+  // alternating turn list. Merging (not dropping) keeps every user message.
   if (strictAlternation) {
     selected = enforceAlternation(selected, maxChars);
   }
@@ -730,7 +732,7 @@ export function buildChatContext(
   return selected;
 }
 
-/** Collapse consecutive same-role turns so a hosted prompt alternates strictly. */
+/** Collapse consecutive same-role turns so a prompt alternates strictly. */
 export function enforceAlternation(
   messages: Array<{ role: ChatRole; content: string }>,
   maxChars = CHAT_MAX_CONTEXT_CHARS,
@@ -891,18 +893,11 @@ export interface KllmModelLike {
   runtime_reason?: string | null;
 }
 
-export const HOSTED_PROVIDER = 'hosted-ollama';
 export const KLLM_PROVIDER = 'kllm';
 export const CLOUD_PROVIDER = 'kllm-cloud';
-export const HOSTED_CATEGORY_LABEL = 'Hosted models managed by Revora';
 export const CLOUD_CATEGORY_LABEL = 'Cloud models managed by Revora';
-export const HOSTED_PROVIDER_LABEL = 'Hosted Models';
 export const KLLM_PROVIDER_LABEL = 'kLLM';
 export const CLOUD_PROVIDER_LABEL = 'kLLM Cloud';
-
-export function isHostedModel(model: KllmModelLike | null | undefined): boolean {
-  return !!model && (model.provider === HOSTED_PROVIDER || model.category === 'hosted');
-}
 
 /**
  * kLLM Cloud rows carry their own provider and category. A stored key keeps the
@@ -920,7 +915,7 @@ export function isCloudModel(model: KllmModelLike | null | undefined): boolean {
 /** Provider section heading for a model, derived from backend identity only. */
 export function providerLabel(model: KllmModelLike | null | undefined): string {
   if (isCloudModel(model)) return CLOUD_PROVIDER_LABEL;
-  return isHostedModel(model) ? HOSTED_PROVIDER_LABEL : KLLM_PROVIDER_LABEL;
+  return KLLM_PROVIDER_LABEL;
 }
 
 /** Canonical provider identity for routing assertions. */
@@ -928,11 +923,15 @@ export function providerOf(
   model: KllmModelLike | null | undefined,
 ): ChatProviderId {
   if (isCloudModel(model)) return CLOUD_PROVIDER;
-  return isHostedModel(model) ? HOSTED_PROVIDER : KLLM_PROVIDER;
+  return KLLM_PROVIDER;
 }
 
-/** Hosted routing prefixes accepted from stored keys, including legacy spellings. */
-const HOSTED_ROUTING_PREFIXES = ['hosted-ollama:', 'hosted_ollama:'] as const;
+/**
+ * Routing prefixes Retired providers used to write into stored chat keys.
+ * They are kept for display and canonicalisation only: a historical turn must
+ * still render its model name, but it can never route to a provider again.
+ */
+const RETIRED_ROUTING_PREFIXES = ['hosted-ollama:', 'hosted_ollama:'] as const;
 /** Cloud routing prefix. The provider also travels separately in the request. */
 const CLOUD_ROUTING_PREFIXES = ['kllm-cloud:', 'kllm_cloud:'] as const;
 
@@ -943,9 +942,7 @@ export function providerForKey(key: string | null | undefined): ChatProviderId {
   if (CLOUD_ROUTING_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
     return CLOUD_PROVIDER;
   }
-  return HOSTED_ROUTING_PREFIXES.some((prefix) => lower.startsWith(prefix))
-    ? HOSTED_PROVIDER
-    : KLLM_PROVIDER;
+  return KLLM_PROVIDER;
 }
 
 /** Minimal identity needed to label or icon a model without importing React. */
@@ -957,11 +954,27 @@ export interface ModelIdentity {
 }
 
 /**
- * Revora prefixes a hosted model's routing key with its provider. Strip only
- * those known internal prefixes; never guess about arbitrary model names.
+ * A historical turn can still carry the identity of a provider that no longer
+ * exists in the product. It keeps its model name, but never a provider claim:
+ * attributing an old turn to the wrong provider would be worse than none.
+ */
+export function isRetiredProvider(
+  key?: string | null,
+  provider?: string | null,
+): boolean {
+  const slug = (provider ?? '').trim().toLowerCase();
+  if (slug === 'hosted-ollama' || slug === 'hosted_ollama') return true;
+  const text = (key ?? '').trim().toLowerCase();
+  return RETIRED_ROUTING_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+/**
+ * Revora prefixes a managed model's routing key with its provider. Strip only
+ * those known internal prefixes (current and retired); never guess about
+ * arbitrary model names.
  */
 const MODEL_ROUTING_PREFIXES = [
-  ...HOSTED_ROUTING_PREFIXES,
+  ...RETIRED_ROUTING_PREFIXES,
   ...CLOUD_ROUTING_PREFIXES,
   'kllm:',
 ] as const;
@@ -977,20 +990,18 @@ export function stripModelRoutingPrefix(value: string | null | undefined): strin
 }
 
 /**
- * Canonical key sent to the backend. A hosted key always uses the one prefix the
- * API accepts (`hosted-ollama:`); a kLLM key is sent bare because the provider
+ * Canonical key sent to the backend. A kLLM Cloud key keeps the one prefix the
+ * API accepts (`kllm-cloud:`); a kLLM key is sent bare because the provider
  * travels separately in the request. The original requested key stays on the
  * message for attribution, so canonicalising never rewrites history.
+ *
+ * A retired prefix is deliberately left untouched: it must not be normalised
+ * into a live key, or a historical turn could restart on a different provider.
  */
 export function canonicalModelKey(value: string | null | undefined): string {
   const trimmed = (value ?? '').trim();
   if (!trimmed) return '';
   const lower = trimmed.toLowerCase();
-  for (const prefix of HOSTED_ROUTING_PREFIXES) {
-    if (lower.startsWith(prefix)) {
-      return `${HOSTED_PROVIDER}:${trimmed.slice(prefix.length)}`;
-    }
-  }
   for (const prefix of CLOUD_ROUTING_PREFIXES) {
     if (lower.startsWith(prefix)) {
       return `${CLOUD_PROVIDER}:${trimmed.slice(prefix.length)}`;
@@ -1021,19 +1032,15 @@ export function fallbackModelForKey(key: string): KllmModelLike {
     readiness: 'unknown',
     reason_code: 'not_in_catalog',
     provider,
-    category:
-      provider === CLOUD_PROVIDER
-        ? CLOUD_PROVIDER
-        : provider === HOSTED_PROVIDER
-          ? 'hosted'
-          : 'kllm',
+    category: provider === CLOUD_PROVIDER ? CLOUD_PROVIDER : 'kllm',
   };
 }
 
 /**
  * Resolve a selected key against the catalog. Canonical routing keys are
- * compared so a legacy `hosted_ollama:`/`kllm:` key still finds its live row;
- * a key that is truly gone keeps an equivalent, non-selectable identity.
+ * compared so a legacy `kllm:` key still finds its live row; a key that is truly
+ * gone (including a retired provider's key) keeps an equivalent,
+ * non-selectable identity.
  */
 export function resolveSelectedModel(
   models: KllmModelLike[] | null | undefined,
@@ -1047,10 +1054,8 @@ export function resolveSelectedModel(
 
 /**
  * Full identity for an assistant response header. The bare confirmed model id
- * from telemetry is not enough to resolve an icon: a hosted model such as
- * `smollm:135m` has no routed prefix there and would fall back to the kLLM
- * logo. Combining the stored provenance with the confirmed id keeps every
- * surface on the same icon.
+ * from telemetry is not enough to resolve an icon on its own: combining the
+ * stored provenance with the confirmed id keeps every surface on the same icon.
  */
 export function responseModelIdentity(
   message: Pick<ChatMessage, 'model' | 'provider' | 'upstreamModel'> | null | undefined,
@@ -1065,12 +1070,7 @@ export function responseModelIdentity(
     key: requested ?? confirmed,
     display_name: confirmed ?? undefined,
     provider,
-    category:
-      provider === CLOUD_PROVIDER
-        ? CLOUD_PROVIDER
-        : provider === HOSTED_PROVIDER
-          ? 'hosted'
-          : undefined,
+    category: provider === CLOUD_PROVIDER ? CLOUD_PROVIDER : undefined,
   };
 }
 
@@ -1080,8 +1080,7 @@ export type ModelFamily =
   | 'gemma'
   | 'mistral'
   | 'deepseek'
-  | 'microsoft'
-  | 'huggingface';
+  | 'microsoft';
 
 /** Family logo to use from @lobehub/icons when the model name is unambiguous. */
 export function modelFamily(model: ModelIdentity | null | undefined): ModelFamily | null {
@@ -1098,7 +1097,6 @@ export function modelFamily(model: ModelIdentity | null | undefined): ModelFamil
   }
   if (/\bdeepseek(?:[-_.:]|\d|$)/.test(text)) return 'deepseek';
   if (/\bphi(?:-?\d+(?:\.\d+)?)?\b/i.test(text)) return 'microsoft';
-  if (/\bsmollm\b/i.test(text)) return 'huggingface';
   return null;
 }
 
@@ -1118,14 +1116,6 @@ export function modelProviderSlug(
     CLOUD_ROUTING_PREFIXES.some((prefix) => key.startsWith(prefix))
   ) {
     return CLOUD_PROVIDER;
-  }
-  if (
-    model.category === 'hosted' ||
-    provider === HOSTED_PROVIDER ||
-    provider === 'hosted_ollama' ||
-    HOSTED_ROUTING_PREFIXES.some((prefix) => key.startsWith(prefix))
-  ) {
-    return 'ollama';
   }
   // Admin overrides carry the registered provider slug. Let the shared
   // ProviderIcon resolve its own brand (OpenAI, Gemini, Anthropic, …) instead of
@@ -1155,21 +1145,19 @@ export const CLOUD_SUPPORT_DESCRIPTION =
 
 export function managementLabelForModel(model: ModelIdentity | null | undefined): string {
   const slug = modelProviderSlug(model);
-  if (slug === 'ollama') return REVORA_MANAGEMENT_LABEL;
   if (slug === CLOUD_PROVIDER) return REVORA_MANAGEMENT_LABEL;
   if (slug === 'kllm') return KLLM_MANAGEMENT_LABEL;
   return `Managed by ${slug}`;
 }
 
 /**
- * Readable provider source for a model: "kLLM", "Hosted Models" or "kLLM Cloud".
+ * Readable provider source for a model: "kLLM" or "kLLM Cloud".
  * Derived from provider, category or routing prefix, so the same model name from
  * different providers always gets a different label. Never returns a raw prefix.
  */
 export function providerSourceLabel(model: ModelIdentity | null | undefined): string {
   const slug = modelProviderSlug(model);
   if (slug === CLOUD_PROVIDER) return CLOUD_PROVIDER_LABEL;
-  if (slug === 'ollama') return HOSTED_PROVIDER_LABEL;
   if (slug === 'kllm') return KLLM_PROVIDER_LABEL;
   // Unknown provider id: show it as a readable word rather than a slug.
   return slug
@@ -1191,7 +1179,7 @@ export function turnProvenance(
     !!catalogModel && canonicalModelKey(catalogModel.key) === canonicalModelKey(chatModel);
   return {
     model: chatModel,
-    provider: providerForKey(chatModel),
+    provider: isRetiredProvider(chatModel, null) ? null : providerForKey(chatModel),
     displayName: matches ? modelDisplayName(catalogModel) || null : null,
   };
 }
@@ -1288,11 +1276,10 @@ export function nextRequestContextMeter(
       ? Math.floor(options.maxTokens)
       : null;
   const clampedRequest = requested == null ? null : contextOutputReserve(window, requested);
-  const provider = providerForKey(chat?.model);
   const messages = buildChatContext(chat, {
     contextWindow: window,
     maxTokens: clampedRequest,
-    strictAlternation: provider === HOSTED_PROVIDER,
+    strictAlternation: false,
     includeIncompleteMarkers: options?.includeIncompleteMarkers,
   });
   const promptTokens = Math.ceil(
@@ -1396,8 +1383,6 @@ const REASON_TEXT: Record<string, string> = {
   no_ready_backend: 'No healthy backend is serving this model.',
   kllm_unreachable: 'kLLM is unreachable.',
   kllm_state_stale: 'kLLM status is stale.',
-  hosted_unreachable: 'Hosted Ollama is unreachable.',
-  hosted_state_stale: 'Hosted model status is stale.',
   admin_disabled: 'Disabled by an administrator.',
   kllm_cloud_disabled: 'kLLM Cloud is currently unavailable.',
   kllm_cloud_unreachable: 'kLLM Cloud is unreachable.',
@@ -1422,7 +1407,6 @@ export function readinessReason(model: KllmModelLike | null | undefined): string
 export interface CatalogGroups {
   kllm: GroupedModels;
   cloud: GroupedModels;
-  hosted: GroupedModels;
 }
 
 /** Partition the unified catalog by provider, then group each by readiness. */
@@ -1431,16 +1415,13 @@ export function groupCatalogModels(
 ): CatalogGroups {
   const kllm: KllmModelLike[] = [];
   const cloud: KllmModelLike[] = [];
-  const hosted: KllmModelLike[] = [];
   for (const model of models ?? []) {
     if (isCloudModel(model)) cloud.push(model);
-    else if (isHostedModel(model)) hosted.push(model);
     else kllm.push(model);
   }
   return {
     kllm: groupModels(kllm),
     cloud: groupModels(cloud),
-    hosted: groupModels(hosted),
   };
 }
 
@@ -1466,7 +1447,7 @@ export function isManagedProviderReachable(
 
 /**
  * Models shown in Chat. Offline/unconfigured kLLM and kLLM Cloud models are
- * hidden entirely; hosted and third-party BYOK models stay visible.
+ * hidden entirely; third-party BYOK models stay visible.
  */
 export function visibleChatModels(catalog: ChatCatalogLike | null | undefined): KllmModelLike[] {
   const models = catalog?.models ?? [];
@@ -1474,7 +1455,6 @@ export function visibleChatModels(catalog: ChatCatalogLike | null | undefined): 
   const cloudOk = isManagedProviderReachable(catalog, CLOUD_PROVIDER);
   return models.filter((model) => {
     if (isCloudModel(model)) return cloudOk;
-    if (isHostedModel(model)) return true;
     // Independently configured BYOK providers are not managed by kLLM.
     const provider = (model.provider ?? '').trim().toLowerCase();
     if (provider && provider !== KLLM_PROVIDER && provider !== 'ollama') return true;

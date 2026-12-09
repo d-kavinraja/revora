@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import get_optional_session
 from app.db.session import get_db
 from app.models.platform import Announcement, FeatureFlag
@@ -32,6 +33,7 @@ from app.schemas.platform import (
     PublicMaintenanceState,
     PublicPlatformStatus,
 )
+from app.services.local_workspace import local_workspace_enabled
 from app.services.announcements import (
     DEVICE_COOKIE_NAME,
     DEVICE_SINCE_COOKIE_NAME,
@@ -287,6 +289,41 @@ async def get_platform_features(db: AsyncSession = Depends(get_db)):
         result[key] = PublicFeatureState(
             status=item["status"], message=item.get("message")
         )
+
+    # Deployment-derived capabilities. These are computed from the running
+    # configuration rather than admin-editable flags so the UI never offers a
+    # capability the backend cannot honour on this host.
+    local_enabled = (
+        settings.deployment_mode() != "cloud" and settings.ALLOW_LOCAL_REPOSITORIES
+    )
+    result["local_repositories"] = PublicFeatureState(
+        status="enabled" if local_enabled else "disabled",
+        message=(
+            None
+            if local_enabled
+            else "Local repositories are not available in this deployment."
+        ),
+    )
+    # Zero-sign-in local workspace: same host-only capability as local repos,
+    # further gated by the explicit no-auth switch.
+    local_workspace = local_workspace_enabled()
+    result["local_workspace"] = PublicFeatureState(
+        status="enabled" if local_workspace else "disabled",
+        message=(
+            None
+            if local_workspace
+            else "Local workspace sign-in is not available in this deployment."
+        ),
+    )
+    compatible_enabled = settings.OPENAI_COMPATIBLE_ENABLED
+    result["openai_compatible"] = PublicFeatureState(
+        status="enabled" if compatible_enabled else "disabled",
+        message=(
+            None
+            if compatible_enabled
+            else "Custom OpenAI-compatible endpoints are disabled."
+        ),
+    )
     return result
 
 

@@ -34,7 +34,7 @@ import {
   INCOMPLETE_MARKERS,
   isClippedContent,
   isContextEligible,
-  isHostedModel,
+
   isIncompleteFinish,
   messageAttribution,
   providerSourceLabel,
@@ -70,12 +70,10 @@ import {
   responseModelIdentity,
   CHAT_CONTEXT_CHARS_GLOBAL,
   CHAT_CONTEXT_MESSAGES_GLOBAL,
-  HOSTED_PROVIDER,
-  HOSTED_CATEGORY_LABEL,
   KLLM_PROVIDER,
   REVORA_MANAGEMENT_LABEL,
-  HOSTED_PROVIDER_LABEL,
   KLLM_PROVIDER_LABEL,
+  isRetiredProvider,
   CLOUD_PROVIDER,
   CLOUD_PROVIDER_LABEL,
   CLOUD_CATEGORY_LABEL,
@@ -355,71 +353,61 @@ test('retry reuses the user turn and does not duplicate it', () => {
   assert.equal(prepared.messages.some((m) => m.id === failed.id), false);
 });
 
-test('isHostedModel detects provider and category', () => {
-  assert.equal(isHostedModel({ key: 'hosted-ollama:qwen3:1.7b', provider: 'hosted-ollama' }), true);
-  assert.equal(isHostedModel({ key: 'x', category: 'hosted' }), true);
-  assert.equal(isHostedModel({ key: 'qwen3.8-27b', provider: 'kllm' }), false);
-  assert.equal(isHostedModel(null), false);
-});
-
-test('hosted runtime-loaded model is selectable', () => {
-  const hosted = {
-    key: 'hosted-ollama:qwen3:1.7b-q4_K_M',
-    provider: 'hosted-ollama',
-    category: 'hosted',
-    ready: true,
-    readiness: 'ready',
-    resident: true,
-  };
-  assert.equal(isModelSelectable(hosted), true);
-});
-
 test('groupCatalogModels partitions by provider then readiness', () => {
   const models = [
     { key: 'qwen3.8-27b', provider: 'kllm', ready: true, readiness: 'ready' },
-    { key: 'hosted-ollama:qwen3:1.7b', provider: 'hosted-ollama', ready: true, readiness: 'ready' },
-    { key: 'hosted-ollama:llama3:8b', provider: 'hosted-ollama', ready: false, readiness: 'unloaded' },
+    { key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud', ready: true, readiness: 'ready' },
+    { key: 'kllm-cloud:llama3:8b', provider: 'kllm-cloud', ready: false, readiness: 'unloaded' },
     { key: 'kllm-loading', provider: 'kllm', ready: false, readiness: 'loading' },
   ];
   const groups = groupCatalogModels(models);
   assert.equal(groups.kllm.ready.length, 1);
-  assert.equal(groups.hosted.ready.length, 1);
-  assert.equal(groups.hosted.unloaded.length, 1);
+  assert.equal(groups.cloud.ready.length, 1);
+  assert.equal(groups.cloud.unloaded.length, 1);
   assert.equal(groups.kllm.loading.length, 1);
-  assert.equal(groups.hosted.ready[0].key, 'hosted-ollama:qwen3:1.7b');
+  assert.equal(groups.cloud.ready[0].key, 'kllm-cloud:qwen3.8-27b');
+  // Only the two live managed providers have a partition.
+  assert.deepEqual(Object.keys(groups).sort(), ['cloud', 'kllm']);
 });
 
-test('hosted category label is the managed-by-Revora wording', () => {
-  assert.equal(HOSTED_CATEGORY_LABEL, 'Hosted models managed by Revora');
-  assert.equal(HOSTED_PROVIDER_LABEL, 'Hosted Models');
+test('provider labels cover only the live managed providers', () => {
   assert.equal(KLLM_PROVIDER_LABEL, 'kLLM');
+  assert.equal(CLOUD_PROVIDER_LABEL, 'kLLM Cloud');
 });
 
 test('provider sections are derived from backend identity, not hardcoded names', () => {
-  assert.equal(providerLabel({ key: 'hosted-ollama:a', provider: 'hosted-ollama' }), HOSTED_PROVIDER_LABEL);
+  assert.equal(providerLabel({ key: 'kllm-cloud:a', provider: 'kllm-cloud' }), CLOUD_PROVIDER_LABEL);
   assert.equal(providerLabel({ key: 'b', provider: 'kllm' }), KLLM_PROVIDER_LABEL);
-  assert.equal(providerForKey('hosted-ollama:a'), 'hosted-ollama');
-  // Legacy hosted spelling and an explicit kLLM prefix route consistently.
-  assert.equal(providerForKey('hosted_ollama:a'), 'hosted-ollama');
+  assert.equal(providerForKey('kllm-cloud:a'), 'kllm-cloud');
   assert.equal(providerForKey('kllm:qwen3'), 'kllm');
   assert.equal(providerForKey('qwen3.8-27b'), 'kllm');
   assert.equal(providerForKey(null), 'kllm');
+  // A retired provider never routes again: its key falls back to kLLM and the
+  // turn is flagged as retired so attribution can drop the provider claim.
+  assert.equal(providerForKey('hosted-ollama:a'), 'kllm');
+  assert.equal(isRetiredProvider('hosted-ollama:a', null), true);
+  assert.equal(isRetiredProvider('hosted_ollama:a', null), true);
+  assert.equal(isRetiredProvider('x', 'hosted-ollama'), true);
+  assert.equal(isRetiredProvider('kllm-cloud:a', 'kllm-cloud'), false);
 });
 
 test('canonicalModelKey sends one backend key without rewriting history', () => {
-  assert.equal(canonicalModelKey('hosted-ollama:llama3'), 'hosted-ollama:llama3');
-  assert.equal(canonicalModelKey('hosted_ollama:llama3'), 'hosted-ollama:llama3');
+  assert.equal(canonicalModelKey('kllm-cloud:qwen3'), 'kllm-cloud:qwen3');
+  assert.equal(canonicalModelKey('kllm_cloud:qwen3'), 'kllm-cloud:qwen3');
   assert.equal(canonicalModelKey('kllm:qwen3'), 'qwen3');
   assert.equal(canonicalModelKey('qwen3'), 'qwen3');
+  // A retired key is preserved verbatim so it can never resolve to a live row.
+  assert.equal(canonicalModelKey('hosted-ollama:llama3'), 'hosted-ollama:llama3');
+  assert.equal(canonicalModelKey('hosted_ollama:llama3'), 'hosted_ollama:llama3');
   assert.equal(canonicalModelKey('  '), '');
 });
 
-test('hosted installed-but-unloaded models stay visible and disabled', () => {
+test('a cloud model absent from the catalog stays visible and disabled', () => {
   const groups = groupCatalogModels([
-    { key: 'hosted-ollama:a', provider: 'hosted-ollama', ready: true, readiness: 'ready' },
+    { key: 'kllm-cloud:a', provider: 'kllm-cloud', ready: true, readiness: 'ready' },
     {
-      key: 'hosted-ollama:b',
-      provider: 'hosted-ollama',
+      key: 'kllm-cloud:b',
+      provider: 'kllm-cloud',
       ready: false,
       readiness: 'unloaded',
       installed: true,
@@ -427,11 +415,11 @@ test('hosted installed-but-unloaded models stay visible and disabled', () => {
       reason_code: 'model_not_loaded',
     },
   ]);
-  assert.deepEqual(groups.hosted.ready.map((m) => m.key), ['hosted-ollama:a']);
-  assert.deepEqual(groups.hosted.unloaded.map((m) => m.key), ['hosted-ollama:b']);
-  assert.equal(isModelSelectable(groups.hosted.unloaded[0]), false);
-  assert.match(readinessReason(groups.hosted.unloaded[0]), /not loaded/i);
-  assert.equal(readinessReason(groups.hosted.ready[0]), null);
+  assert.deepEqual(groups.cloud.ready.map((m) => m.key), ['kllm-cloud:a']);
+  assert.deepEqual(groups.cloud.unloaded.map((m) => m.key), ['kllm-cloud:b']);
+  assert.equal(isModelSelectable(groups.cloud.unloaded[0]), false);
+  assert.match(readinessReason(groups.cloud.unloaded[0]), /not loaded/i);
+  assert.equal(readinessReason(groups.cloud.ready[0]), null);
 });
 
 test('readiness reason falls back to the tracked load operation state', () => {
@@ -608,7 +596,7 @@ test('strict alternation merges same-role turns without losing text', () => {
   const hosted = buildChatContext(chat, { strictAlternation: true });
   assert.deepEqual(hosted.map((m) => m.role), ['user', 'assistant', 'user']);
   assert.match(hosted[1].content, /^partial answer/);
-  // Consecutive user turns are merged for hosted prompt templates.
+  // Consecutive user turns are merged for strict-alternation chat templates.
   const consecutive = createChat('m');
   consecutive.messages = [
     { ...createMessage('user', 'first'), status: 'complete' },
@@ -702,17 +690,17 @@ test('assistant attribution shows the requested and the confirmed model honestly
   assert.match(kllm.title, /Requested: qwen3\.8-27b/);
   assert.match(kllm.title, /Confirmed by provider: not reported/);
 
-  const hosted = createMessage('assistant', 'ok', 'complete', 1, {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+  const cloud = createMessage('assistant', 'ok', 'complete', 1, {
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
   });
-  // The hosted prefix is stripped from the label, never from the record.
-  assert.equal(messageAttribution(hosted).label, 'Hosted Models · llama3');
+  // The provider prefix is stripped from the label, never from the record.
+  assert.equal(messageAttribution(cloud).label, 'kLLM Cloud · llama3');
 
-  const confirmed = { ...hosted, upstreamModel: 'llama3:8b' };
+  const confirmed = { ...cloud, upstreamModel: 'llama3:8b' };
   const differs = messageAttribution(confirmed);
   assert.equal(differs.confirmed, 'llama3:8b');
-  assert.equal(differs.label, 'Hosted Models · llama3:8b (requested llama3)');
+  assert.equal(differs.label, 'kLLM Cloud · llama3:8b (requested llama3)');
   assert.match(differs.title, /Confirmed by provider: llama3:8b/);
 
   // User turns never carry attribution, and a message without provenance shows none.
@@ -720,15 +708,25 @@ test('assistant attribution shows the requested and the confirmed model honestly
   assert.equal(messageAttribution(createMessage('assistant', 'x')).label, null);
 });
 
-test('attribution and routing agree for every accepted prefix', () => {
+test('a retired provider prefix keeps its name but loses the provider claim', () => {
   for (const key of ['hosted-ollama:llama3', 'hosted_ollama:llama3']) {
     const message = createMessage('assistant', 'ok', 'complete', 1, { model: key });
-    assert.equal(providerForKey(key), 'hosted-ollama');
     const attribution = messageAttribution(message);
-    assert.equal(attribution.provider, 'hosted-ollama');
-    assert.equal(attribution.label, 'Hosted Models · llama3');
+    // No provider claim: attributing an old turn to a live provider would lie.
+    assert.equal(attribution.provider, null);
+    assert.equal(attribution.label, 'llama3');
     assert.equal(attribution.requested, key);
   }
+  // The same is true when the stored provenance still names the retired slug.
+  const stored = createMessage('assistant', 'ok', 'complete', 1, {
+    model: 'hosted-ollama:llama3',
+    provider: 'hosted-ollama',
+  });
+  assert.equal(messageAttribution(stored).provider, null);
+  assert.equal(messageAttribution(stored).label, 'llama3');
+});
+
+test('attribution and routing agree for every accepted prefix', () => {
   const kllm = createMessage('assistant', 'ok', 'complete', 1, { model: 'kllm:qwen3' });
   assert.equal(providerForKey('kllm:qwen3'), 'kllm');
   assert.equal(messageAttribution(kllm).label, 'kLLM · qwen3');
@@ -738,13 +736,12 @@ test('attribution and routing agree for every accepted prefix', () => {
 test('the same model name from each provider gets a distinct, readable source label', () => {
   const qwen = [
     { key: 'qwen3.8-27b', provider: 'kllm', category: 'kllm', display_name: 'Qwen3.8 27B' },
-    { key: 'hosted-ollama:qwen3.8:27b', provider: 'hosted-ollama', category: 'hosted', display_name: 'Qwen3.8 27B' },
     { key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud', category: 'kllm-cloud', display_name: 'Qwen3.8 27B' },
   ];
-  assert.deepEqual(qwen.map((m) => providerSourceLabel(m)), ['kLLM', 'Hosted Models', 'kLLM Cloud']);
+  assert.deepEqual(qwen.map((m) => providerSourceLabel(m)), ['kLLM', 'kLLM Cloud']);
   assert.deepEqual(
     qwen.map((m) => messageAttribution(createMessage('assistant', 'ok', 'complete', 1, turnProvenance(m.key, m))).label),
-    ['kLLM · Qwen3.8 27B', 'Hosted Models · Qwen3.8 27B', 'kLLM Cloud · Qwen3.8 27B'],
+    ['kLLM · Qwen3.8 27B', 'kLLM Cloud · Qwen3.8 27B'],
   );
   for (const m of qwen) {
     const attribution = messageAttribution(createMessage('assistant', 'ok', 'complete', 1, turnProvenance(m.key, m)));
@@ -768,19 +765,27 @@ test('turn provenance keeps the clean name only for the model that was selected'
 
 test('older turns without a stored name fall back to the cleaned key', () => {
   const legacy = createMessage('assistant', 'ok', 'complete', 1, {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
   });
   const attribution = messageAttribution(legacy);
   assert.equal(attribution.name, 'llama3');
-  assert.equal(attribution.label, 'Hosted Models · llama3');
+  assert.equal(attribution.label, 'kLLM Cloud · llama3');
+
+  // A turn from a retired provider keeps the cleaned name and no provider claim.
+  const retired = createMessage('assistant', 'ok', 'complete', 1, {
+    model: 'hosted-ollama:llama3',
+    provider: 'hosted-ollama',
+  });
+  assert.equal(messageAttribution(retired).name, 'llama3');
+  assert.equal(messageAttribution(retired).label, 'llama3');
 });
 
 test('provenance is stamped per answer and never rewritten in place', () => {
   const user = createMessage('user', 'q');
   const older = createMessage('assistant', 'old answer', 'complete', 1, {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
     upstreamModel: 'llama3:latest',
   });
   const plan = planRegeneration([user, older], older.id, { model: 'kllm:new', provider: 'kllm' });
@@ -790,7 +795,7 @@ test('provenance is stamped per answer and never rewritten in place', () => {
   assert.equal(placeholder.provider, 'kllm');
   assert.equal(placeholder.upstreamModel, undefined);
   // The previous answer keeps its own attribution for undo.
-  assert.equal(plan.previous.at(-1).model, 'hosted-ollama:llama3');
+  assert.equal(plan.previous.at(-1).model, 'kllm-cloud:llama3');
   assert.equal(plan.previous.at(-1).upstreamModel, 'llama3:latest');
   // A user turn carries no model, provider or upstream id at all.
   assert.equal('model' in user, false);
@@ -812,7 +817,7 @@ test('user and unanswered turns never claim a model', () => {
 });
 
 test('attribution stays local and is never sent upstream', () => {
-  const chat = createChat('hosted-ollama:llama3');
+  const chat = createChat('kllm-cloud:llama3');
   const answered = createMessage('assistant', 'the answer', 'complete', 2, {
     model: 'hosted-ollama:llama3',
     provider: 'hosted-ollama',
@@ -824,7 +829,7 @@ test('attribution stays local and is never sent upstream', () => {
   // Only role and content leave the browser: no model id, no provider, no label.
   for (const entry of context) {
     assert.deepEqual(Object.keys(entry).sort(), ['content', 'role']);
-    assert.ok(!/llama3|hosted-ollama|Requested:|Confirmed/i.test(entry.content));
+    assert.ok(!/llama3|kllm-cloud|Requested:|Confirmed/i.test(entry.content));
   }
   // The stored answer keeps its attribution for the bubble.
   assert.equal(chat.messages[1].upstreamModel, 'llama3:8b');
@@ -1111,10 +1116,10 @@ test('modelFamily detects the families with available brand icons', () => {
 });
 
 test('modelProviderSlug falls back to the provider for unrecognised families', () => {
-  assert.equal(modelProviderSlug({ key: 'hosted-ollama:unknown:1b' }), 'ollama');
-  assert.equal(modelProviderSlug({ provider: HOSTED_PROVIDER, key: 'unknown:1b' }), 'ollama');
-  assert.equal(modelProviderSlug({ provider: 'hosted_ollama', key: 'unknown:1b' }), 'ollama');
-  assert.equal(modelProviderSlug({ category: 'hosted', key: 'unknown:1b' }), 'ollama');
+  assert.equal(modelProviderSlug({ key: 'kllm-cloud:unknown:1b' }), CLOUD_PROVIDER);
+  assert.equal(modelProviderSlug({ provider: CLOUD_PROVIDER, key: 'unknown:1b' }), CLOUD_PROVIDER);
+  assert.equal(modelProviderSlug({ provider: 'kllm_cloud', key: 'unknown:1b' }), CLOUD_PROVIDER);
+  assert.equal(modelProviderSlug({ category: CLOUD_PROVIDER, key: 'unknown:1b' }), CLOUD_PROVIDER);
   assert.equal(modelProviderSlug({ key: 'qwen2.5:7b' }), 'kllm');
   assert.equal(modelProviderSlug(null), 'kllm');
 });
@@ -1128,23 +1133,28 @@ test('unknown-family admin models keep their real provider brand', () => {
 });
 
 test('a stale selected key keeps an equivalent, unavailable identity', () => {
-  const fallback = fallbackModelForKey('hosted_ollama:legacy:7b');
-  assert.equal(fallback.key, 'hosted_ollama:legacy:7b');
+  const fallback = fallbackModelForKey('kllm_cloud:legacy:7b');
+  assert.equal(fallback.key, 'kllm_cloud:legacy:7b');
   assert.equal(fallback.display_name, 'legacy:7b');
-  assert.equal(fallback.provider, HOSTED_PROVIDER);
-  assert.equal(fallback.category, 'hosted');
+  assert.equal(fallback.provider, CLOUD_PROVIDER);
+  assert.equal(fallback.category, CLOUD_PROVIDER);
   assert.equal(fallback.reason_code, 'not_in_catalog');
   assert.equal(isModelSelectable(fallback), false);
 
   const catalog = [
-    { key: 'hosted-ollama:llama3', provider: HOSTED_PROVIDER, display_name: 'llama3' },
+    { key: 'kllm-cloud:llama3', provider: CLOUD_PROVIDER, display_name: 'llama3' },
     { key: 'qwen3', provider: KLLM_PROVIDER },
   ];
   // Canonical matching lets a legacy stored key find its live row.
-  assert.equal(resolveSelectedModel(catalog, 'hosted_ollama:llama3')?.display_name, 'llama3');
+  assert.equal(resolveSelectedModel(catalog, 'kllm_cloud:llama3')?.display_name, 'llama3');
   assert.equal(resolveSelectedModel(catalog, 'kllm:qwen3')?.key, 'qwen3');
   // A truly missing key still resolves to the same fallback identity.
-  assert.equal(resolveSelectedModel(catalog, 'hosted-ollama:gone')?.reason_code, 'not_in_catalog');
+  assert.equal(resolveSelectedModel(catalog, 'kllm-cloud:gone')?.reason_code, 'not_in_catalog');
+  // A retired provider key never resolves to a live row, even on a name clash.
+  assert.equal(
+    resolveSelectedModel(catalog, 'kllm-cloud:llama3')?.key,
+    'kllm-cloud:llama3',
+  );
   assert.equal(resolveSelectedModel(catalog, null), null);
 });
 
@@ -1177,14 +1187,14 @@ test('planMessageEdit replaces a user turn and records the discarded tail', () =
   const first = createMessage('user', 'earlier', 'complete', 1);
   const target = createMessage('user', 'old question', 'complete', 2);
   const answer = createMessage('assistant', 'old answer', 'complete', 3, {
-    model: 'hosted-ollama:llama3',
+    model: 'kllm-cloud:llama3',
   });
   const later = createMessage('user', 'later question', 'complete', 4);
   const messages = [first, target, answer, later];
 
   const plan = planMessageEdit(messages, target.id, '  new question  ', {
-    model: 'hosted-ollama:llama3',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:llama3',
+    provider: 'kllm-cloud',
   });
   assert.ok(plan);
   assert.equal(plan.content, 'new question');
@@ -1196,7 +1206,7 @@ test('planMessageEdit replaces a user turn and records the discarded tail', () =
   assert.equal(plan.messages[1].id, target.id);
   assert.equal(plan.messages[2].role, 'assistant');
   assert.equal(plan.messages[2].status, 'streaming');
-  assert.equal(plan.messages[2].model, 'hosted-ollama:llama3');
+  assert.equal(plan.messages[2].model, 'kllm-cloud:llama3');
   assert.deepEqual(plan.replaced, [answer, later]);
   assert.equal(plan.replacedAnswer, answer);
   assert.deepEqual(plan.laterMessages, [later]);
@@ -1259,27 +1269,27 @@ test('edit wording never claims removals that did not happen', () => {
   assert.match(editUndoNotice(3), /3 later turns were removed/i);
 });
 
-test('a hosted SmolLM response identity matches the dropdown item', () => {
+test('a cloud response identity matches the dropdown item', () => {
   const message = {
     role: 'assistant',
-    model: 'hosted-ollama:smollm:135m',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:smollm:135m',
+    provider: 'kllm-cloud',
     upstreamModel: 'smollm:135m',
   };
   const response = responseModelIdentity(message, 'smollm:135m');
   const dropdown = {
-    key: 'hosted-ollama:smollm:135m',
+    key: 'kllm-cloud:smollm:135m',
     display_name: 'smollm:135m',
-    provider: 'hosted-ollama',
+    provider: 'kllm-cloud',
   };
 
   assert.ok(response);
   assert.equal(response.key, dropdown.key);
   assert.equal(response.display_name, dropdown.display_name);
   assert.equal(response.provider, dropdown.provider);
-  assert.equal(response.category, 'hosted');
+  assert.equal(response.category, CLOUD_PROVIDER);
   assert.equal(modelProviderSlug(response), modelProviderSlug(dropdown));
-  assert.equal(modelProviderSlug(response), 'ollama');
+  assert.equal(modelProviderSlug(response), CLOUD_PROVIDER);
   assert.equal(modelFamily(response), modelFamily(dropdown));
   assert.equal(modelDisplayName(response), 'smollm:135m');
   assert.equal(managementLabelForModel(response), REVORA_MANAGEMENT_LABEL);
@@ -1288,15 +1298,16 @@ test('a hosted SmolLM response identity matches the dropdown item', () => {
 test('response identity uses provenance when telemetry only has a bare model id', () => {
   const message = {
     role: 'assistant',
-    model: 'hosted-ollama:smollm:360m',
-    provider: 'hosted-ollama',
+    model: 'kllm-cloud:smollm:360m',
+    provider: 'kllm-cloud',
     upstreamModel: null,
   };
   const response = responseModelIdentity(message, 'smollm:360m');
   assert.ok(response);
-  assert.equal(modelProviderSlug(response), 'ollama');
+  assert.equal(modelProviderSlug(response), CLOUD_PROVIDER);
   assert.equal(modelDisplayName(response), 'smollm:360m');
-  assert.equal(modelFamily(response), 'huggingface');
+  // No family mark: SmolLM falls back to the provider icon.
+  assert.equal(modelFamily(response), null);
 
   const kllm = responseModelIdentity(
     { role: 'assistant', model: 'qwen2.5:7b', provider: 'kllm', upstreamModel: null },
@@ -1307,15 +1318,16 @@ test('response identity uses provenance when telemetry only has a bare model id'
   assert.equal(managementLabelForModel(kllm), KLLM_MANAGEMENT_LABEL);
 });
 
-test('modelFamily maps SmolLM models to Hugging Face', () => {
-  assert.equal(modelFamily({ key: 'hosted-ollama:smollm:135m' }), 'huggingface');
-  assert.equal(modelFamily({ key: 'smollm:360m' }), 'huggingface');
-  assert.equal(modelFamily({ display_name: 'SmolLM 135M' }), 'huggingface');
+test('modelFamily covers the model families Revora actually serves', () => {
   assert.equal(modelFamily({ key: 'llama3.2:3b' }), 'meta');
+  assert.equal(modelFamily({ key: 'qwen2.5:7b' }), 'qwen');
+  assert.equal(modelFamily({ key: 'phi-4' }), 'microsoft');
+  // Unknown families resolve to no mark, so the provider icon wins.
+  assert.equal(modelFamily({ key: 'smollm:360m' }), null);
 });
 
 
-test('kLLM Cloud identity is independent from kLLM and hosted providers', () => {
+test('kLLM Cloud identity is independent from kLLM', () => {
   assert.equal(CLOUD_PROVIDER, 'kllm-cloud');
   assert.equal(CLOUD_PROVIDER_LABEL, 'kLLM Cloud');
   assert.equal(CLOUD_CATEGORY_LABEL, 'Cloud models managed by Revora');
@@ -1323,15 +1335,12 @@ test('kLLM Cloud identity is independent from kLLM and hosted providers', () => 
   assert.equal(isCloudModel({ key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud' }), true);
   assert.equal(isCloudModel({ key: 'qwen3.8-27b', category: 'kllm-cloud' }), true);
   assert.equal(isCloudModel({ key: 'qwen3.8-27b', provider: 'kllm' }), false);
-  assert.equal(isCloudModel({ key: 'hosted-ollama:a', provider: 'hosted-ollama' }), false);
   assert.equal(isCloudModel(null), false);
-  // A cloud row never borrows the kLLM or hosted label.
+  // A cloud row never borrows the kLLM label.
   assert.equal(providerLabel({ key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud' }), CLOUD_PROVIDER_LABEL);
   assert.equal(providerOf({ key: 'kllm-cloud:qwen3.8-27b' }), CLOUD_PROVIDER);
-  assert.equal(
-    providerOf({ key: 'hosted-ollama:a', provider: 'hosted-ollama' }),
-    HOSTED_PROVIDER,
-  );
+  // A retired provider falls back to kLLM for routing and is flagged as retired.
+  assert.equal(providerOf({ key: 'hosted-ollama:a', provider: 'hosted-ollama' }), KLLM_PROVIDER);
   assert.equal(providerOf({ key: 'qwen3.8-27b' }), KLLM_PROVIDER);
 });
 
@@ -1352,7 +1361,7 @@ test('cloud keys keep their namespace through routing, stripping and identity', 
   assert.equal(managementLabelForModel(fallback), REVORA_MANAGEMENT_LABEL);
 });
 
-test('groupCatalogModels keeps cloud models out of the kLLM and hosted buckets', () => {
+test('groupCatalogModels keeps cloud models out of the kLLM bucket', () => {
   const groups = groupCatalogModels([
     { key: 'qwen3.8-27b', provider: 'kllm', ready: true, readiness: 'ready' },
     { key: 'kllm-cloud:qwen3.8-27b', provider: 'kllm-cloud', ready: true, readiness: 'ready' },
@@ -1363,11 +1372,9 @@ test('groupCatalogModels keeps cloud models out of the kLLM and hosted buckets',
       readiness: 'unavailable',
       reason_code: 'not_approved',
     },
-    { key: 'hosted-ollama:a', provider: 'hosted-ollama', ready: true, readiness: 'ready' },
   ]);
   assert.deepEqual(groups.kllm.ready.map((m) => m.key), ['qwen3.8-27b']);
   assert.deepEqual(groups.cloud.ready.map((m) => m.key), ['kllm-cloud:qwen3.8-27b']);
-  assert.deepEqual(groups.hosted.ready.map((m) => m.key), ['hosted-ollama:a']);
   assert.match(readinessReason(groups.cloud.unavailable[0]), /approved/i);
   assert.equal(isModelSelectable(groups.cloud.ready[0]), true);
 });

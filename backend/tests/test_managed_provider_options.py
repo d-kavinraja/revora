@@ -199,7 +199,7 @@ async def test_models_per_provider_never_fabricates_cloud_options_when_disabled(
     assert response.json()["kllm-cloud"] == []
 
 
-async def test_models_listing_uses_cloud_catalogue_not_local_kllm(test_db, anon_client, user_auth_token, monkeypatch):
+async def test_available_models_uses_cloud_catalogue_not_local_kllm(test_db, anon_client, user_auth_token, monkeypatch):
     await _seed_provider(test_db, "kllm-cloud", managed=True)
     _patch_cloud(monkeypatch)
 
@@ -209,7 +209,7 @@ async def test_models_listing_uses_cloud_catalogue_not_local_kllm(test_db, anon_
     monkeypatch.setattr(kllm_service, "get_model_options", local_options_must_not_run)
     client = _as_user(anon_client, user_auth_token)
 
-    response = client.get("/api/v1/models")
+    response = client.get("/api/v1/repositories/available-models")
     assert response.status_code == 200, response.text
     options = response.json()["kllm-cloud"]
     assert [option["canonical_model_name"] for option in options] == [CLOUD_KEY]
@@ -219,7 +219,7 @@ async def test_models_listing_uses_cloud_catalogue_not_local_kllm(test_db, anon_
     assert options[0]["litellm_model_name"] == f"kllm-cloud/{CLOUD_MODEL}"
 
 
-async def test_models_listing_keeps_local_kllm_on_its_own_source(test_db, anon_client, user_auth_token, monkeypatch):
+async def test_available_models_keeps_local_kllm_on_its_own_source(test_db, anon_client, user_auth_token, monkeypatch):
     await _seed_provider(test_db, "kllm", managed=True, priority=1)
     await _seed_provider(test_db, "kllm-cloud", managed=True, priority=2)
     _patch_cloud(monkeypatch)
@@ -237,10 +237,11 @@ async def test_models_listing_keeps_local_kllm_on_its_own_source(test_db, anon_c
 
     monkeypatch.setattr(kllm_service, "get_model_options", fake_local_options)
     client = _as_user(anon_client, user_auth_token)
-    response = client.get("/api/v1/models")
+    response = client.get("/api/v1/repositories/available-models")
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["kllm"] == [local_option]
+    # The endpoint annotates each option; the local catalogue entry is kept as-is.
+    assert body["kllm"] == [{**local_option, "admin_disabled": False}]
     assert [option["canonical_model_name"] for option in body["kllm-cloud"]] == [CLOUD_KEY]
 
 

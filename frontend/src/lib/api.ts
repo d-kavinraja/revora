@@ -119,6 +119,48 @@ apiClient.interceptors.request.use((config) => {
  * `unreachable` means no answer arrived at all (backend asleep, cold
  * start, timeout, network error) — never treat this as expiry.
  */
+export interface LocalSessionResult {
+  access_token: string;
+  token_type: string;
+  is_local_mode: boolean;
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    github_username?: string | null;
+    avatar_url?: string | null;
+    image?: string | null;
+    onboarding_completed?: boolean | null;
+  };
+}
+
+/**
+ * Start the zero-sign-in local workspace session.
+ *
+ * Goes through the same-origin BFF (`/api/auth/local-session`) so the HttpOnly
+ * session cookie is written for the frontend host and survives reloads.
+ */
+export async function createLocalSession(): Promise<LocalSessionResult> {
+  const res = await fetch('/api/auth/local-session', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const data = (await res.json().catch(() => ({}))) as LocalSessionResult & {
+    detail?: string;
+  };
+  if (!res.ok) {
+    throw new Error(
+      typeof data.detail === 'string'
+        ? data.detail
+        : 'Local workspace sign-in is not available on this deployment.',
+    );
+  }
+  return data;
+}
+
 export type RestoreOutcome =
   | { ok: true }
   | { ok: false; reason: 'unauthorized' | 'unreachable' | 'disabled' };
@@ -171,12 +213,14 @@ async function performSessionRestore(requestId: number): Promise<RestoreOutcome>
       avatar_url?: string | null;
       github_username?: string;
       onboarding_completed?: boolean | null;
+      is_local_mode?: boolean;
     };
     if (isCurrentRequest()) {
       useAuthStore.setState({
         token: null, // never reintroduce a JS-readable token
         user: normalizeUserProfile(data),
         isAuthenticated: true,
+        isLocalMode: data.is_local_mode === true,
         restoreReason: null,
       });
     }
@@ -232,7 +276,6 @@ const PROTECTED_ROUTE_PREFIXES = [
   '/repositories',
   '/reviews',
   '/chat',
-  '/model-lab',
 ];
 
 function isProtectedPath(pathname: string): boolean {
@@ -306,7 +349,8 @@ export type ReviewStatus = 'pending' | 'running' | 'completed' | 'failed' | 'can
 
 export interface PullRequestInfo {
   id: string;
-  pr_number: number;
+  /** Null for a Local Review: there is no pull request to number. */
+  pr_number: number | null;
   title: string;
   author: string;
   status: string;
@@ -347,8 +391,149 @@ export interface ReviewSelection {
   kllm_readiness?: KllmReadinessProjection | null;
 }
 
+/** One file in a local change set (notes the side it came from). */
+export interface LocalChangeFile {
+  path: string;
+  old_path?: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  sources: string[];
+}
+
+/** The local change set a Local Review evaluated (no host path, no diff body). */
+export interface LocalReviewChanges {
+  review_id: string;
+  execution_id: string;
+  repository_id: string;
+  base_ref: string;
+  head_ref: string;
+  head_sha: string;
+  detached: boolean;
+  changed_files: number;
+  additions: number;
+  deletions: number;
+  by_source: Record<string, number>;
+  truncated: boolean;
+  truncation_reasons: string[];
+  diff_digest: string;
+  collected_at: string | null;
+  files: LocalChangeFile[];
+}
+
+/** Response of the change-set preview (same shape as LocalReviewChanges minus ids). */
+export interface LocalChangePreview {
+  base_ref: string;
+  head_ref: string;
+  head_sha: string;
+  detached: boolean;
+  changed_files: number;
+  additions: number;
+  deletions: number;
+  by_source: Record<string, number>;
+  truncated: boolean;
+  truncation_reasons: string[];
+  files: LocalChangeFile[];
+}
+
+export interface LocalReviewStart {
+  status: string;
+  review_id: string;
+  execution_id: string;
+  repository_id: string;
+  changes: LocalChangePreview;
+}
+
+export interface LocalReviewFindings {
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+}
+
+export interface LocalReviewLatestExecution {
+  id: string;
+  execution_number: number;
+  status: ReviewStatus | string;
+  trigger: string;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+  summary: string | null;
+  provider: string | null;
+  model: string | null;
+  error_message: string | null;
+}
+
+/** One persisted Local Review in a repository's history. */
+export interface LocalReviewHistoryItem {
+  id: string;
+  title: string;
+  source: 'local';
+  repository_id: string;
+  status: ReviewStatus;
+  created_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+  current_branch: string | null;
+  target_branch: string | null;
+  head_sha: string | null;
+  additions: number | null;
+  deletions: number | null;
+  changed_files: number | null;
+  truncated: boolean | null;
+  execution_count: number;
+  latest_execution: LocalReviewLatestExecution | null;
+  findings: LocalReviewFindings;
+  pull_request: null;
+}
+
+export interface LocalReviewHistorySummary {
+  total_reviews: number;
+  completed: number;
+  in_progress: number;
+  failed: number;
+  cancelled: number;
+  total_findings: number;
+  critical_findings: number;
+  high_findings: number;
+}
+
+export interface LocalReviewHistoryPagination {
+  limit: number;
+  offset: number;
+  total: number;
+  has_more: boolean;
+}
+
+export interface LocalReviewHistoryRepository {
+  id: string;
+  name: string;
+  full_name: string;
+  description: string | null;
+  source_kind: string | null;
+  root_label: string | null;
+  visibility: string | null;
+  is_private: boolean | null;
+  reviews_enabled: boolean;
+}
+
+export interface LocalReviewHistory {
+  repository: LocalReviewHistoryRepository;
+  summary: LocalReviewHistorySummary;
+  reviews: LocalReviewHistoryItem[];
+  pagination: LocalReviewHistoryPagination;
+}
+
 export interface Review extends ReviewSelection {
   id: string;
+  /** Where the reviewed change set came from. */
+  source?: 'github' | 'local';
+  /** Present for Local Reviews only. */
+  local_changes?: LocalReviewChanges | null;
   status: ReviewStatus;
   summary: string | null;
   stats: Record<string, unknown>;
@@ -395,16 +580,285 @@ export interface ReviewExecution extends ReviewSelection {
   error_message?: string | null;
 }
 
+export type FindingVerdict = 'acknowledged' | 'false_positive' | 'resolved';
+
+export interface ReviewFindingEvidence {
+  evidence_type: string;
+  content: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface ReviewFindingFeedback {
+  id: string;
+  finding_id: string;
+  user_id: string;
+  verdict: FindingVerdict | string;
+  note: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ReviewFinding {
+  id: string;
+  execution_id: string | null;
+  file_path: string;
+  line_number: number | null;
+  category: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | string;
+  title: string | null;
+  description: string;
+  suggested_fix: string | null;
+  is_verified: boolean;
+  confidence: number;
+  rejection_reason: string | null;
+  evidence: ReviewFindingEvidence[];
+  feedback: ReviewFindingFeedback[];
+}
+
+export interface ReviewStoryFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  risk: string;
+  finding_count: number;
+}
+
+export interface ReviewStoryChapter {
+  title: string;
+  kind: string;
+  files: ReviewStoryFile[];
+  additions: number;
+  deletions: number;
+  risk: string;
+  narrative: string;
+  order: number;
+}
+
+export interface ReviewStory {
+  review_id: string;
+  source: string;
+  github_available: boolean;
+  finding_count: number;
+  total_files: number;
+  total_additions: number;
+  total_deletions: number;
+  chapters: ReviewStoryChapter[];
+}
+
+export interface MissingTestSuggestion {
+  source_file: string;
+  suggested_test_files: string[];
+  reason: string;
+}
+
+export interface TestIntelligence {
+  review_id: string;
+  changed_source_files: number;
+  indexed_test_relations: number;
+  coverage_estimate: number;
+  existing_tests: Array<{ source_file: string; tests: string[] }>;
+  missing_tests: MissingTestSuggestion[];
+  findings_without_tests: Array<{
+    finding_id: string;
+    file_path: string;
+    severity: string;
+  }>;
+  summary: string;
+}
+
+export interface ReviewPolicyCatalogEntry {
+  id: string;
+  label: string;
+  description: string;
+  focus: string[];
+}
+
+export interface ReviewPolicyCatalog {
+  personas: ReviewPolicyCatalogEntry[];
+  agents: ReviewPolicyCatalogEntry[];
+  skills: ReviewPolicyCatalogEntry[];
+  categories: string[];
+  strictness_levels: string[];
+}
+
+export interface ReviewPolicy {
+  repository_id: string;
+  persona: string;
+  strictness: string;
+  custom_instructions: string | null;
+  enabled_agents: string[];
+  enabled_skills: string[];
+  enabled_categories: string[];
+  ignore_patterns: string[];
+  updated_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface GitHubIdentity {
+  owner: string;
+  repo: string;
+  avatar_url?: string | null;
+  visibility?: 'public' | 'private' | 'internal' | 'unknown' | string | null;
+  is_private?: boolean | null;
+}
+
+export interface HealthCheckState {
+  url: string;
+  last_checked_at?: string | null;
+  last_ok?: boolean | null;
+  last_status_code?: number | null;
+  last_error_type?: string | null;
+}
+
+export interface LocalBrowseEntry {
+  name: string;
+  path: string;
+  is_git_repo: boolean;
+  is_already_connected: boolean;
+}
+
+/** Local-workspace telemetry (zero-sign-in mode). */
+export interface LocalUsageTotals {
+  runs: number;
+  completed_runs: number;
+  capability_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  avg_run_ms: number;
+}
+
+export interface LocalUsageProviderRow {
+  provider: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  local: boolean;
+}
+
+export interface LocalUsageModelRow {
+  model: string;
+  provider: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
+export interface LocalUsageEvent {
+  id: string | null;
+  timestamp: string | null;
+  repository: string | null;
+  capability: string | null;
+  provider: string | null;
+  model: string | null;
+  total_tokens: number;
+  latency_ms: number | null;
+  status: string | null;
+}
+
+export interface LocalUsageResponse {
+  source: 'local_workspace';
+  totals: LocalUsageTotals;
+  by_provider: LocalUsageProviderRow[];
+  by_model: LocalUsageModelRow[];
+  recent: LocalUsageEvent[];
+  window: { start: string | null; end: string | null };
+  storage: { root: string; repositories: number };
+}
+
+export interface LocalAnalyticsCapability {
+  capability: string;
+  label: string;
+  runs: number;
+  completed: number;
+  failed: number;
+  skipped: number;
+  completion_rate: number;
+}
+
+export interface LocalAnalyticsRepository {
+  repository: string;
+  runs: number;
+  capabilities: number;
+  total_duration_ms: number;
+  avg_duration_ms: number;
+}
+
+export interface LocalAnalyticsResponse {
+  source: 'local_workspace';
+  totals: { runs: number; repositories: number; capabilities: number };
+  trend: Array<{ date: string; runs: number; capabilities: number; completed: number }>;
+  capabilities: LocalAnalyticsCapability[];
+  repositories: LocalAnalyticsRepository[];
+  models: Array<{ model: string; calls: number }>;
+  provider_split: { local: number; cloud: number };
+  window: { start: string | null; end: string | null };
+}
+
+export interface LocalBrowseRoot {
+  label: string;
+  path: string;
+}
+
+export interface LocalBrowseResponse {
+  /** Null on the roots overview. */
+  current_path: string | null;
+  /** Null when the current directory is already a configured root. */
+  parent_path: string | null;
+  is_git_repo: boolean;
+  can_select: boolean;
+  entries: LocalBrowseEntry[];
+  roots: LocalBrowseRoot[];
+}
+
+export interface LocalGitInfo {
+  has_remote: boolean;
+  origin?: string | null;
+  branch?: string | null;
+  latest_commit?: string | null;
+  status?: string | null;
+  github?: GitHubIdentity | null;
+  health_check?: HealthCheckState | null;
+  visibility?: 'public' | 'private' | 'internal' | 'unknown' | string | null;
+  is_private?: boolean | null;
+}
+
+export interface HealthCheckResult {
+  ok: boolean;
+  status_code?: number | null;
+  error_type?: string | null;
+  latency_ms?: number | null;
+  checked_at: string;
+}
+
 export interface Repository {
   id: string;
   name: string;
   full_name: string;
   description: string | null;
   language: string | null;
-  is_private: boolean;
+  /** Null when nothing verified it (local checkout, unknown remote). */
+  is_private: boolean | null;
+  /** Single source of truth; never default 'private'/'public' when unknown. */
+  visibility?: 'public' | 'private' | 'internal' | 'unknown' | string;
   is_archived: boolean;
   reviews_enabled: boolean;
   total_reviews: number;
+  source_kind?: 'github' | 'local_fs' | string;
+  root_label?: string | null;
+  local_root_label?: string | null;
+  local_root?: string | null;
+  is_git?: boolean | null;
+  file_count?: number | null;
+  total_bytes?: number | null;
+  last_analyzed_at?: string | null;
+  analysis_status?: string | null;
+  analysis_error?: string | null;
+  analysis_duration_ms?: number | null;
   active_review_status?: 'queued' | 'pending' | 'running' | null;
   last_synced_at: string | null;
   last_reviewed_at: string | null;
@@ -480,6 +934,9 @@ export interface ApiKey {
   masked_key: string;
   is_valid: boolean;
   is_enabled: boolean;
+  endpoint_kind?: 'provider' | 'openai_compatible' | string;
+  base_url?: string | null;
+  model_hints?: string[];
   last_used_at: string | null;
   created_at: string;
 }
@@ -487,12 +944,17 @@ export interface ApiKey {
 export interface ApiKeyCreate {
   provider: string;
   label: string;
-  api_key: string;
+  api_key?: string | null;
+  endpoint_kind?: 'provider' | 'openai_compatible' | string;
+  base_url?: string | null;
+  model_hints?: string[];
 }
 
 export interface ApiKeyUpdate {
   label?: string;
   api_key?: string;
+  base_url?: string | null;
+  model_hints?: string[];
 }
 
 export interface ThemeConfig {
@@ -655,11 +1117,11 @@ export interface KllmStatus {
   autoscale: boolean;
 }
 
-// Unified Chat model catalog (kLLM + Revora-managed hosted Ollama).
+// Unified Chat model catalog (kLLM + kLLM Cloud).
 export interface ChatCatalogModel {
   key: string;
-  provider: 'kllm' | 'hosted-ollama' | string;
-  category: 'kllm' | 'hosted' | string;
+  provider: 'kllm' | 'kllm-cloud' | string;
+  category: 'kllm' | string;
   display_name: string;
   status: string;
   loaded: boolean;
@@ -734,21 +1196,6 @@ export interface CloudModelStatus {
   runtime_reason?: string | null;
 }
 
-export interface CloudStatus {
-  provider: string;
-  name: string;
-  attribution: string;
-  enabled: boolean;
-  configured: boolean;
-  reachable: boolean;
-  stale: boolean;
-  state: string;
-  reason: string;
-  last_success_at: string | null;
-  models: CloudModelStatus[];
-  counts: Record<string, number>;
-}
-
 export interface AdminCloudModel extends CloudModelStatus {
   classification: string;
   canonical: string | null;
@@ -803,105 +1250,6 @@ export interface AdminCloudModelUpdate {
   review_enabled?: boolean;
   message?: string | null;
 }
-export interface SpeechConfig {
-  enabled: boolean;
-  max_recording_seconds: number;
-  max_audio_mb: number;
-}
-
-export interface SpeechStatus {
-  enabled: boolean;
-  state: 'disabled' | 'ready' | 'unavailable' | 'recovering' | 'authentication_error' | 'configuration_error' | 'error';
-  ready: boolean;
-  max_recording_seconds: number;
-  max_audio_mb: number;
-}
-
-export interface AdminSpeechEngine {
-  model: string;
-  device: string;
-  compute_type: string;
-  language: string;
-  max_concurrent_inferences: number;
-}
-
-export interface AdminSpeechService {
-  configured: boolean;
-  reachable: boolean;
-  ready: boolean;
-  active: number;
-  queued: number;
-  capacity: number;
-  error: string | null;
-}
-
-export interface AdminSpeechStatus {
-  enabled: boolean;
-  environment_enabled: boolean;
-  version: number;
-  max_recording_seconds: number;
-  max_audio_mb: number;
-  queue_timeout_s: number;
-  engine: AdminSpeechEngine;
-  service: AdminSpeechService;
-}
-
-export interface AdminSpeechUpdate {
-  enabled: boolean;
-  max_recording_seconds?: number;
-  max_audio_mb?: number;
-  queue_timeout_s?: number;
-  version: number;
-}
-
-// Admin hosted-Ollama controls.
-export interface AdminHostedModel {
-  key: string;
-  model: string;
-  status: string;
-  loaded: boolean;
-  ready: boolean;
-  readiness: string;
-  reason_code: string;
-  context_window: number | null;
-  vision: boolean;
-  tags: string[];
-  resident: boolean;
-}
-
-export interface AdminHostedConcurrency {
-  max_concurrent_requests: number;
-  max_concurrent_requests_per_model: number;
-  queue_timeout_s: number;
-  inflight: number;
-  queued: number;
-  inflight_by_model: Record<string, number>;
-  distributed: boolean;
-}
-
-export interface AdminHostedWake {
-  enabled: boolean;
-  configured: boolean;
-  waking: boolean;
-  last_error: string | null;
-}
-
-export interface AdminHostedStatus {
-  enabled: boolean;
-  env_enabled: boolean;
-  selection_enabled: boolean;
-  configured: boolean;
-  reachable: boolean;
-  stale: boolean;
-  generated_at: string;
-  age_seconds: number;
-  error: string | null;
-  version: string | null;
-  models: AdminHostedModel[];
-  concurrency: AdminHostedConcurrency;
-  wake: AdminHostedWake;
-}
-
 export interface KllmAutoloadGroup {
   enabled: boolean;
   allowed_models: string[];
@@ -1114,6 +1462,120 @@ export interface OperationJob {
   error_text: string | null;
 }
 
+export type DiffLineType = 'context' | 'added' | 'removed' | 'empty';
+export type DiffFileStatus =
+  | 'added'
+  | 'modified'
+  | 'deleted'
+  | 'renamed'
+  | 'copied'
+  | 'untracked'
+  | 'binary'
+  | 'unchanged';
+
+export interface DiffLine {
+  type: DiffLineType;
+  content: string;
+  old_line_number?: number | null;
+  new_line_number?: number | null;
+}
+
+export interface DiffHunk {
+  header: string;
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  lines: DiffLine[];
+  collapsed: boolean;
+}
+
+export interface DiffFile {
+  path: string | null;
+  old_path: string | null;
+  new_path: string | null;
+  status: DiffFileStatus;
+  insertions: number;
+  deletions: number;
+  binary: boolean;
+  too_large: boolean;
+  language: string | null;
+  hunks: DiffHunk[];
+}
+
+/** Structured git diff — no raw unified diff; backend does the parsing. */
+export interface StructuredDiff {
+  files: DiffFile[];
+  too_large: boolean;
+  truncated: boolean;
+  is_binary_only: boolean;
+}
+
+export interface Branch {
+  name: string;
+  ref: string;
+  kind: string;
+  is_remote: boolean;
+  is_current: boolean;
+  short_sha?: string | null;
+  last_commit_message?: string | null;
+  last_commit_author?: string | null;
+  last_commit_date?: string | null;
+  upstream?: string | null;
+  ahead?: number | null;
+  behind?: number | null;
+}
+
+export interface Commit {
+  sha?: string | null;
+  short_sha?: string | null;
+  subject?: string | null;
+  author_name?: string | null;
+  author_email?: string | null;
+  author_avatar?: string | null;
+  author_date?: string | null;
+  committer_name?: string | null;
+  committer_email?: string | null;
+  committer_date?: string | null;
+  parents: string[];
+  refs: string[];
+  files_changed: number;
+  insertions: number;
+  deletions: number;
+}
+
+export interface CommitDetail {
+  sha?: string | null;
+  short_sha?: string | null;
+  subject?: string | null;
+  author_name?: string | null;
+  author_email?: string | null;
+  author_avatar?: string | null;
+  author_date?: string | null;
+  committer_name?: string | null;
+  committer_email?: string | null;
+  committer_date?: string | null;
+  parents: string[];
+  message?: string | null;
+  body?: string | null;
+  files: Array<{ status: string; path: string | null; old_path: string | null; new_path: string | null; insertions: number; deletions: number }>;
+  files_changed: number;
+}
+
+export interface RepoAbout {
+  name?: string | null;
+  description?: string | null;
+  current_branch?: string | null;
+  total_commits?: number | null;
+  total_branches?: number | null;
+  total_contributors?: number | null;
+  first_commit_date?: string | null;
+  latest_commit_date?: string | null;
+  remote_url?: string | null;
+  language?: string | null;
+  primary_language?: string | null;
+}
+
 export interface UsageSummary {
   period: string;
   total_cost_usd: number;
@@ -1282,6 +1744,43 @@ export const api = {
       .then((r) => r.data),
   getReviewTimeline: (id: string) => apiClient.get<{ review_id: string; timeline: Array<{ id: string; stage: string; status: string; started_at: string | null; completed_at: string | null; duration_ms: number | null; message: string | null; metrics: Record<string, unknown> }> }>(`/reviews/${id}/timeline`).then((r) => r.data),
 
+  getReviewFindings: (id: string) =>
+    apiClient.get<ReviewFinding[]>(`/reviews/${id}/findings`).then((r) => r.data),
+  submitFindingFeedback: (reviewId: string, findingId: string, data: { verdict: FindingVerdict; note?: string | null }) =>
+    apiClient
+      .post<ReviewFindingFeedback>(
+        `/reviews/${reviewId}/findings/${encodeURIComponent(findingId)}/feedback`,
+        data,
+      )
+      .then((r) => r.data),
+  clearFindingFeedback: (reviewId: string, findingId: string) =>
+    apiClient
+      .delete(`/reviews/${reviewId}/findings/${encodeURIComponent(findingId)}/feedback`)
+      .then((r) => r.data),
+  getReviewStory: (id: string) =>
+    apiClient.get<ReviewStory>(`/reviews/${id}/story`).then((r) => r.data),
+  getReviewTestIntelligence: (id: string) =>
+    apiClient.get<TestIntelligence>(`/reviews/${id}/test-intelligence`).then((r) => r.data),
+  getReviewPolicyCatalog: () =>
+    apiClient.get<ReviewPolicyCatalog>('/repositories/review-policy/catalog').then((r) => r.data),
+  getRepositoryReviewPolicy: (id: string) =>
+    apiClient.get<ReviewPolicy>(`/repositories/${id}/review-policy`).then((r) => r.data),
+  updateRepositoryReviewPolicy: (
+    id: string,
+    data: {
+      persona: string;
+      strictness: string;
+      custom_instructions?: string | null;
+      enabled_agents?: string[];
+      enabled_skills?: string[];
+      enabled_categories?: string[];
+      ignore_patterns?: string[];
+    },
+  ) =>
+    apiClient
+      .put<ReviewPolicy>(`/repositories/${id}/review-policy`, data)
+      .then((r) => r.data),
+
   // Existing
   getStats: () => apiClient.get<DashboardStats>('/dashboard/stats').then((r) => r.data),
   getReviews: (limit = 20) => apiClient.get<Review[]>(`/reviews?limit=${limit}`).then((r) => r.data),
@@ -1294,13 +1793,103 @@ export const api = {
   syncRepository: (id: string) => apiClient.post<{ status: string; message: string }>(`/repositories/${id}/sync`).then((r) => r.data),
   syncAllRepositories: () => apiClient.post<{ status: string; message: string }>('/repositories/sync-all').then((r) => r.data),
   getRepoGithubStats: (id: string) => apiClient.get<RepoGithubStats>(`/repositories/${id}/github-stats`).then((r) => r.data),
+
+  // Local Review: the Review Engine applied to a local Git change set.
+  /** What would be reviewed right now - no review row is created. */
+  previewLocalChanges: (repositoryId: string, baseRef: string) =>
+    apiClient
+      .get<LocalChangePreview>(`/repositories/local/${repositoryId}/changes`, {
+        params: { base_ref: baseRef },
+      })
+      .then((r) => r.data),
+  startLocalReview: (
+    repositoryId: string,
+    data: { base_ref: string; title?: string | null },
+  ) =>
+    apiClient
+      .post<LocalReviewStart>(
+        `/repositories/local/${repositoryId}/reviews`,
+        data,
+      )
+      .then((r) => r.data),
+  /** Persisted review history for one local repository (newest first). */
+  getLocalReviews: (
+    repositoryId: string,
+    params?: { status?: string; limit?: number; offset?: number },
+  ) =>
+    apiClient
+      .get<LocalReviewHistory>(`/repositories/local/${repositoryId}/reviews`, {
+        params,
+      })
+      .then((r) => r.data),
+  getLocalReviewChanges: (reviewId: string) =>
+    apiClient
+      .get<LocalReviewChanges>(`/reviews/${reviewId}/local-changes`)
+      .then((r) => r.data),
+
+  // Local repository sources (host capability; disabled in cloud mode)
+  getLocalRepositories: () => apiClient.get<Repository[]>('/repositories/local').then((r) => r.data),
+  registerLocalRepository: (data: { path: string; label?: string | null }) =>
+    apiClient.post<Repository>('/repositories/local', data).then((r) => r.data),
+  /** Sandboxed, read-only host folder listing used by the Connect picker. */
+  browseLocalDirectories: (path?: string | null) =>
+    apiClient
+      .get<LocalBrowseResponse>('/repositories/local/browse', {
+        params: path ? { path } : undefined,
+      })
+      .then((r) => r.data),
+  validateLocalRepository: (id: string) =>
+    apiClient.post<{ repository_id: string; source_kind: string; display_name: string; read_only: boolean; root_label?: string | null; is_git?: boolean | null; file_count?: number | null; total_bytes?: number | null }>(`/repositories/local/${id}/validate`, {}).then((r) => r.data),
+  disconnectLocalRepository: (id: string) =>
+    apiClient.delete(`/repositories/local/${id}`).then((r) => r.data),
+  /** Git metadata; `refresh` re-verifies the GitHub remote instead of using the cache. */
+  getLocalRepoGit: (id: string, options?: { refresh?: boolean }) =>
+    apiClient
+      .get<LocalGitInfo>(`/repositories/local/${id}/git`, {
+        params: options?.refresh ? { refresh: true } : undefined,
+      })
+      .then((r) => r.data),
+  getLocalRepositoryBranches: (id: string) =>
+    apiClient.get<{ current_branch: string | null; branch_count: number; branches: Branch[] }>(
+      `/repositories/local/${id}/git/branches`,
+    ).then((r) => r.data),
+  getLocalRepositoryCommits: (id: string, params?: { branch?: string; limit?: number; skip?: number }) =>
+    apiClient
+      .get<{ branch: string | null; total: number | null; limit: number; skip: number; commits: Commit[] }>(
+        `/repositories/local/${id}/git/commits`,
+        { params },
+      )
+      .then((r) => r.data),
+  getLocalRepositoryCommit: (id: string, sha: string) =>
+    apiClient.get<CommitDetail>(`/repositories/local/${id}/git/commits/${encodeURIComponent(sha)}`).then((r) => r.data),
+  getLocalRepositoryCommitFiles: (id: string, sha: string) =>
+    apiClient.get<{ sha?: string | null; files: CommitDetail['files'] }>(
+      `/repositories/local/${id}/git/commits/${encodeURIComponent(sha)}/files`,
+    ).then((r) => r.data),
+  getLocalRepositoryAbout: (id: string) =>
+    apiClient.get<RepoAbout>(`/repositories/local/${id}/git/about`).then((r) => r.data),
+  getLocalRepositoryDiff: (
+    id: string,
+    params?: { sha?: string | null; path?: string | null; context?: number },
+  ) =>
+    apiClient.get<StructuredDiff>(`/repositories/local/${id}/git/diff`, { params }).then((r) => r.data),
+  setLocalRepoHealthConfig: (id: string, url: string | null) =>
+    apiClient.patch<{ health_check_url: string | null }>(`/repositories/local/${id}/health-config`, { url }).then((r) => r.data),
+  verifyLocalRepoHealth: (id: string, url?: string | null) =>
+    apiClient.post<HealthCheckResult>(`/repositories/local/${id}/health-check`, url ? { url } : {}).then((r) => r.data),
   getApiKeys: () => apiClient.get<ApiKey[]>('/api-keys').then((r) => r.data),
   createApiKey: (data: ApiKeyCreate) => apiClient.post<ApiKey>('/api-keys', data).then((r) => r.data),
   updateApiKey: (id: string, data: ApiKeyUpdate) => apiClient.put<ApiKey>(`/api-keys/${id}`, data).then((r) => r.data),
   deleteApiKey: (id: string) => apiClient.delete<void>(`/api-keys/${id}`).then((r) => r.data),
   testApiKey: (id: string) => apiClient.post<OperationJob>(`/api-keys/${id}/test`).then((r) => r.data),
   getThemeConfig: () => apiClient.get<ThemeConfig>('/ui/settings/theme').then((r) => r.data),
-  validateForm: (data: { provider: string; api_key: string; label: string }) =>
+  validateForm: (data: {
+    provider: string;
+    api_key?: string | null;
+    label: string;
+    base_url?: string | null;
+    model_hints?: string[];
+  }) =>
     apiClient.post<{ valid: boolean; errors: Record<string, string> }>('/ui/settings/validate-form', data).then((r) => r.data),
   getAvailableModels: () =>
     apiClient.get<Record<string, ModelMetadata[]>>(
@@ -1357,8 +1946,6 @@ export const api = {
     apiClient
       .get<ChatCatalog>('/chat/models', { signal })
       .then((r) => r.data),
-  getCloudStatus: (signal?: AbortSignal) =>
-    apiClient.get<CloudStatus>('/kllm-cloud/status', { signal }).then((r) => r.data),
   getChatModes: (signal?: AbortSignal) =>
     apiClient.get<ChatModeSettings>('/platform/chat-modes', { signal }).then((r) => r.data),
   listPersistentChats: () =>
@@ -1375,14 +1962,6 @@ export const api = {
     apiClient.put(`/persistent-chat/conversations/${chatId}/messages/${messageId}`, data),
   regeneratePersistentMessage: (chatId: string, messageId: string, model?: string) =>
     apiClient.post(`/persistent-chat/conversations/${chatId}/messages/${messageId}/regenerate`, { model }),
-  getSpeechConfig: (signal?: AbortSignal) =>
-    apiClient
-      .get<SpeechConfig>('/stt/config', { signal })
-      .then((r) => r.data),
-  getSpeechStatus: (signal?: AbortSignal) =>
-    apiClient
-      .get<SpeechStatus>('/stt/status', { signal })
-      .then((r) => r.data),
   getKllmStatus: (signal?: AbortSignal) =>
     apiClient
       .get<KllmStatus>('/kllm/status', { signal })
@@ -1473,6 +2052,27 @@ export const api = {
       // Same live-probe path as getAvailableModels — generous per-call cap.
       { timeout: 90_000 },
     ).then((r) => r.data),
+
+  // Local workspace telemetry: computed from runs that actually executed on
+  // this machine (analysis_runs/ + usage_events.json), never from the cloud.
+  getLocalUsage: (params?: { start?: string; end?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.start) query.set('start', params.start);
+    if (params?.end) query.set('end', params.end);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return apiClient
+      .get<LocalUsageResponse>(`/workspace/local/usage${suffix}`)
+      .then((r) => r.data);
+  },
+  getLocalAnalytics: (params?: { start?: string; end?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.start) query.set('start', params.start);
+    if (params?.end) query.set('end', params.end);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return apiClient
+      .get<LocalAnalyticsResponse>(`/workspace/local/analytics${suffix}`)
+      .then((r) => r.data);
+  },
 
   // Analytics
   getRequestLogs: (limit = 50, offset = 0, filters?: UsageFilters) => {    let query = `/platform-analytics/requests?limit=${limit}&offset=${offset}`;
@@ -1900,7 +2500,8 @@ export interface AdminUserList {
 export interface AdminUserRepository {
   id: string;
   full_name: string;
-  is_private: boolean;
+  is_private: boolean | null;
+  visibility?: 'public' | 'private' | 'internal' | 'unknown' | string;
   is_archived: boolean;
   removed_at: string | null;
   last_synced_at: string | null;
@@ -1990,11 +2591,21 @@ export interface AdminUserStatus {
 export interface AdminRepositoryItem {
   id: string;
   full_name: string;
-  is_private: boolean;
+  is_private: boolean | null;
+  visibility?: 'public' | 'private' | 'internal' | 'unknown' | string;
   is_archived: boolean;
   removed_at: string | null;
   created_at: string;
   last_synced_at: string | null;
+  source_kind: string;
+  local_root_label: string | null;
+  last_analyzed_at: string | null;
+  is_git: boolean;
+  file_count: number | null;
+  total_bytes: number | null;
+  analysis_status: string | null;
+  analysis_error: string | null;
+  analysis_duration_ms: number | null;
   owner_id: string;
   owner_email: string;
   owner_github_username: string | null;
@@ -2014,6 +2625,104 @@ export interface AdminRepositoryList {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface AdminCustomEndpointItem {
+  id: string;
+  user_id: string;
+  user_email: string;
+  label: string;
+  provider: string;
+  endpoint_kind: string;
+  base_url_origin: string | null;
+  model_hints: string[];
+  is_valid: boolean;
+  is_enabled: boolean;
+  last_used_at: string | null;
+  created_at: string;
+  last_health_status: string | null;
+  last_health_at: string | null;
+}
+
+export interface AdminCustomEndpointList {
+  items: AdminCustomEndpointItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AdminCapabilityRead {
+  key: string;
+  label: string;
+  enabled: boolean;
+  enforced_by: string;
+  description: string;
+  reason: string | null;
+}
+
+export interface AdminPlatformConfig {
+  local_repo_roots_count: number;
+  local_repo_follow_symlinks: boolean;
+  local_repo_allow_unc: boolean;
+  local_repo_max_files: number;
+  local_repo_max_bytes: number;
+  local_repo_max_path_depth: number;
+  openai_compatible_enabled: boolean;
+  allow_private_model_endpoints: boolean;
+  model_endpoint_allowlist_count: number;
+  model_endpoint_timeout_s: number;
+  model_endpoint_max_redirects: number;
+  github_app_configured: boolean;
+  github_client_configured: boolean;
+  github_webhook_configured: boolean;
+  review_worker_enabled: boolean;
+  operation_worker_enabled: boolean;
+  redis_configured: boolean;
+}
+
+export interface AdminPlatform {
+  deployment_mode: string;
+  environment: string;
+  allowed_deployment_modes: string[];
+  capabilities: AdminCapabilityRead[];
+  configuration: AdminPlatformConfig;
+  feature_flags: Record<string, string>;
+  repository_sources: Record<string, number>;
+  custom_endpoints_total: number;
+  custom_endpoints_enabled: number;
+  review_policies_total: number;
+  feedback_total: number;
+  database: string;
+  generated_at: string;
+}
+
+export interface AdminReviewWorkspace {
+  catalog: {
+    personas: { id: string; label: string; description: string }[];
+    agents: { id: string; label: string; description: string }[];
+    skills: { id: string; label: string; description: string }[];
+    categories: string[];
+    strictness_levels: string[];
+  };
+  review_feature_status: string;
+  review_feature_message: string | null;
+  reviews_total: number;
+  reviews_by_status: Record<string, number>;
+  repositories_with_policies: number;
+  policies_by_persona: Record<string, number>;
+  policies_by_strictness: Record<string, number>;
+  reviews_enabled_by_source: Record<string, number>;
+  agent_usage_counts: Record<string, number>;
+  skill_usage_counts: Record<string, number>;
+  feedback_total: number;
+  feedback_by_verdict: Record<string, number>;
+  generated_at: string;
+}
+
+export interface AdminCustomEndpointListParams {
+  q?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export interface AdminInstallationItem {
@@ -2170,6 +2879,7 @@ export interface AdminRepositoryListParams {
   user?: string;
   provider?: string;
   mapping?: 'ok' | 'stale' | 'missing';
+  source?: 'github' | 'local_fs';
   limit?: number;
   offset?: number;
 }
@@ -2217,6 +2927,14 @@ export const adminApi = {
     apiClient.get<AdminInstallationList>('/admin/installations', { params }).then((r) => r.data),
   reviews: (params?: AdminReviewListParams) =>
     apiClient.get<AdminReviewList>('/admin/reviews', { params }).then((r) => r.data),
+  platform: () =>
+    apiClient.get<AdminPlatform>('/admin/platform').then((r) => r.data),
+  customEndpoints: (params?: AdminCustomEndpointListParams) =>
+    apiClient
+      .get<AdminCustomEndpointList>('/admin/custom-endpoints', { params })
+      .then((r) => r.data),
+  reviewWorkspace: () =>
+    apiClient.get<AdminReviewWorkspace>('/admin/review-workspace').then((r) => r.data),
 
   // Phase 4 — provider / credential controls
   providers: () =>
@@ -2375,262 +3093,4 @@ export const adminApi = {
         `/admin/kllm-cloud/models/${encodeURIComponent(modelId)}`,
       )
       .then((r) => r.data),
-  // Hosted Ollama controls (admin namespace only; isolated from kLLM)
-  hostedOllama: () =>
-    apiClient
-      .get<AdminHostedStatus>('/admin/hosted-ollama')
-      .then((r) => r.data),
-  setHostedSelection: (enabled: boolean) =>
-    apiClient
-      .put<AdminHostedStatus>('/admin/hosted-ollama/selection', { enabled })
-      .then((r) => r.data),
-  refreshHosted: () =>
-    apiClient
-      .post<AdminHostedStatus>('/admin/hosted-ollama/refresh')
-      .then((r) => r.data),
-  wakeHosted: () =>
-    apiClient
-      .post<AdminHostedStatus>('/admin/hosted-ollama/wake')
-      .then((r) => r.data),
-  hostedSpeech: (signal?: AbortSignal) =>
-    apiClient
-      .get<AdminSpeechStatus>('/admin/hosted-ollama/speech', { signal })
-      .then((r) => r.data),
-  updateHostedSpeech: (data: AdminSpeechUpdate) =>
-    apiClient
-      .put<AdminSpeechStatus>('/admin/hosted-ollama/speech', data)
-      .then((r) => r.data),
 };
-
-export interface MouthMapConfig {
-  model: string;
-  model_version: string;
-  input_frames: number;
-  input_resolution: string;
-  provider: string;
-  compute: string;
-  max_upload_mb: number;
-  allowed_extensions: string[];
-}
-
-export interface MouthMapTestVideo {
-  id: string;
-  filename: string;
-  duration_s: number | null;
-  resolution: string | null;
-  size_bytes: number | null;
-  ground_truth: string | null;
-  has_alignment: boolean;
-  status: string;
-}
-
-export interface MouthMapInferenceResult {
-  prediction: string;
-  model: string;
-  model_version: string | null;
-  confidence: number | null;
-  inference_time_ms: number | null;
-  frames_processed: number | null;
-  status: string;
-  expected: string | null;
-  is_match: boolean | null;
-  raw: Record<string, unknown>;
-}
-
-export interface MouthMapHistoryItem {
-  id: string;
-  video_filename: string;
-  source: string;
-  test_video_id: string | null;
-  prediction: string | null;
-  expected: string | null;
-  is_match: boolean | null;
-  confidence: number | null;
-  inference_time_ms: number | null;
-  frames_processed: number | null;
-  model_version: string | null;
-  status: string;
-  created_at: string | null;
-}
-
-// ─── BotaniQ types ───────────────────────────────────────────
-
-export interface BotaniQTop5Item {
-  rank: number;
-  label: string;
-  confidence: number;
-}
-
-export interface BotaniQConfig {
-  model: string;
-  model_version: string;
-  input_resolution: string;
-  provider: string;
-  compute: string;
-  max_upload_mb: number;
-  allowed_extensions: string[];
-  classes_available: number | null;
-}
-
-export interface BotaniQSampleImage {
-  id: string;
-  filename: string;
-  size_bytes: number | null;
-  label: string | null;
-  plant_name: string | null;
-  plant_type: string | null;
-  status: string;
-}
-
-export interface BotaniQInferenceResult {
-  prediction: string;
-  predicted_class: string | null;
-  plant_name: string | null;
-  plant_type: string | null;
-  confidence: number | null;        // 0–100
-  model: string;
-  model_version: string | null;
-  classes_available: number | null;
-  top_5_predictions: BotaniQTop5Item[];
-  inference_time_ms: number | null;
-  status: string;
-  raw: Record<string, unknown>;
-}
-
-export interface BotaniQHistoryItem {
-  id: string;
-  image_filename: string;
-  source: string;
-  test_image_id: string | null;
-  prediction: string | null;
-  predicted_class: string | null;
-  plant_name: string | null;
-  plant_type: string | null;
-  confidence: number | null;
-  top_5_predictions: BotaniQTop5Item[];
-  inference_time_ms: number | null;
-  model_version: string | null;
-  status: string;
-  created_at: string | null;
-}
-
-export const botaniqApi = {
-  getConfig: () => apiClient.get<BotaniQConfig>('/botaniq/config').then((r) => r.data),
-  getHealth: () =>
-    apiClient.get<{ status: string; endpoint: string; detail: string | null }>('/botaniq/health').then((r) => r.data),
-  warm: (opts?: { signal?: AbortSignal }) =>
-    apiClient
-      .post<{ status: string }>('/botaniq/warm', null, { timeout: 200000, signal: opts?.signal })
-      .then((r) => r.data),
-  getDataset: () => apiClient.get<BotaniQSampleImage[]>('/botaniq/dataset').then((r) => r.data),
-  streamUrl: (id: string) => `${API_BASE}/botaniq/dataset/${encodeURIComponent(id)}/stream`,
-  getDatasetBlob: (id: string) =>
-    apiClient
-      .get<Blob>(`/botaniq/dataset/${encodeURIComponent(id)}/stream`, {
-        responseType: 'blob',
-      })
-      .then((r) => r.data),
-  runInferenceUrl: (imageUrl: string, opts?: { test_image_id?: string; signal?: AbortSignal }) => {
-    const form = new FormData();
-    form.append('image_url', imageUrl);
-    if (opts?.test_image_id) form.append('test_image_id', opts.test_image_id);
-    return apiClient
-      .post<BotaniQInferenceResult>('/botaniq/inference/url', form, {
-        transformRequest: [(data, headers) => {
-          const h = headers as unknown as { delete?: (k: string) => void };
-          if (typeof h?.delete === 'function') h.delete('Content-Type');
-          else if (headers) delete (headers as Record<string, unknown>)['Content-Type'];
-          return data;
-        }],
-        timeout: 200000,
-        signal: opts?.signal,
-      })
-      .then((r) => r.data);
-  },
-  runInference: (
-    file: Blob,
-    filename: string,
-    opts?: { test_image_id?: string; source?: string; signal?: AbortSignal },
-    onUploadProgress?: (pct: number, uploadComplete: boolean) => void,
-  ) => {
-    const form = new FormData();
-    form.append('image', file, filename);
-    if (opts?.test_image_id) form.append('test_image_id', opts.test_image_id);
-    form.append('source', opts?.source ?? 'upload');
-    return apiClient
-      .post<BotaniQInferenceResult>('/botaniq/inference', form, {
-        transformRequest: [(data, headers) => {
-          const h = headers as unknown as { delete?: (k: string) => void };
-          if (typeof h?.delete === 'function') h.delete('Content-Type');
-          else if (headers) delete (headers as Record<string, unknown>)['Content-Type'];
-          return data;
-        }],
-        timeout: 200000,
-        signal: opts?.signal,
-        onUploadProgress: (e) => {
-          if (onUploadProgress && e.total) {
-            onUploadProgress(Math.round((e.loaded / e.total) * 100), e.loaded >= e.total);
-          }
-        },
-      })
-      .then((r) => r.data);
-  },
-  getHistory: (limit = 20, offset = 0) =>
-    apiClient.get<BotaniQHistoryItem[]>(`/botaniq/history?limit=${limit}&offset=${offset}`).then((r) => r.data),
-};
-
-export const mouthmapApi = {
-  getConfig: () => apiClient.get<MouthMapConfig>('/mouthmap/config').then((r) => r.data),
-  getHealth: () =>
-    apiClient.get<{ status: string; endpoint: string; detail: string | null }>('/mouthmap/health').then((r) => r.data),
-  // Wake the hosted HF Space and confirm readiness. Called on demand when a
-  // run starts (never on page load). The backend holds the request while the
-  // Space boots, bounded by MOUTHMAP_WAKE_TIMEOUT_S; a warm Space returns fast.
-  warm: (opts?: { signal?: AbortSignal }) =>
-    apiClient
-      .post<{ status: string }>('/mouthmap/warm', null, { timeout: 200000, signal: opts?.signal })
-      .then((r) => r.data),
-  getDataset: () => apiClient.get<MouthMapTestVideo[]>('/mouthmap/dataset').then((r) => r.data),
-  streamUrl: (id: string) => `${API_BASE}/mouthmap/dataset/${encodeURIComponent(id)}/stream`,
-  runInference: (file: Blob, filename: string, opts?: { test_video_id?: string; source?: string; signal?: AbortSignal }, onUploadProgress?: (pct: number, uploadComplete: boolean) => void) => {
-    const form = new FormData();
-    form.append('video', file, filename);
-    if (opts?.test_video_id) form.append('test_video_id', opts.test_video_id);
-    form.append('source', opts?.source ?? 'upload');
-    return apiClient
-      .post<MouthMapInferenceResult>('/mouthmap/inference', form, {
-        // Do NOT set Content-Type manually: the browser must generate the
-        // multipart boundary automatically. A hardcoded
-        // 'multipart/form-data' header (without boundary) makes FastAPI
-        // reject the request at form parsing, before it reaches the endpoint.
-        // axios's default 'application/json' header is overridden here by
-        // deleting it so the browser/XHR sets the correct multipart header.
-        transformRequest: [(data, headers) => {
-          const h = headers as unknown as {
-            delete?: (k: string) => void;
-          };
-          if (typeof h?.delete === 'function') h.delete('Content-Type');
-          else if (headers) delete (headers as Record<string, unknown>)['Content-Type'];
-          return data;
-        }],
-        timeout: 200000,
-        signal: opts?.signal,
-        onUploadProgress: (e) => {
-          if (onUploadProgress && e.total) {
-            // uploadComplete is observed from the raw XHR event (all bytes
-            // delivered) — never inferred from elapsed time or animation.
-            onUploadProgress(Math.round((e.loaded / e.total) * 100), e.loaded >= e.total);
-          }
-        },
-      })
-      .then((r) => r.data);
-  },
-  getHistory: (limit = 20, offset = 0) =>
-    apiClient.get<MouthMapHistoryItem[]>(`/mouthmap/history?limit=${limit}&offset=${offset}`).then((r) => r.data),
-};
-
-
-
-
-
-

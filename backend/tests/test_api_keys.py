@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import encryption_service
 from app.models.api_key import ApiKey
+from app.models.provider import ProviderRegistry
+from app.services.model_endpoints import EndpointProbeResult
 
 
 @pytest.mark.asyncio
@@ -137,6 +139,80 @@ async def test_delete_api_key(client: TestClient, test_db: AsyncSession, mock_us
     result = await test_db.execute(select(ApiKey).where(ApiKey.id == key.id))
     db_key = result.scalars().first()
     assert db_key is None
+
+
+@pytest.mark.asyncio
+@patch("app.services.model_discovery.model_discovery_engine.get_available_models")
+async def test_available_models_ignores_failed_probe(
+    mock_get_models, client: TestClient, test_db: AsyncSession, mock_user
+):
+    """A failed provider probe must be skipped, never crash the catalogue."""
+    mock_get_models.side_effect = Exception("provider unreachable")
+
+    key = ApiKey(
+        user_id=mock_user.id,
+        provider="openai",
+        label="Unreachable Key",
+        encrypted_key=encryption_service.encrypt("sk-unreachable-key-1234567890"),
+        is_valid=True,
+        is_enabled=True,
+    )
+    test_db.add(key)
+    await test_db.commit()
+
+    response = client.get("/api/v1/repositories/available-models")
+    assert response.status_code == 200
+    assert response.json() == {}
+
+
+@pytest.mark.asyncio
+@patch("app.services.model_endpoints.probe_openai_compatible")
+async def test_available_models_includes_custom_endpoint(
+    mock_probe, client: TestClient, test_db: AsyncSession, mock_user
+):
+    """Custom endpoints advertise their own /models catalogue, not a fixed list."""
+    mock_probe.return_value = EndpointProbeResult(
+        valid=True,
+        status="available",
+        message="ok",
+        models=["ui-model-b", "ui-model-a"],
+    )
+
+    test_db.add(
+        ProviderRegistry(
+            name="openai_compatible",
+            display_name="Custom OpenAI-compatible",
+            slug="openai_compatible",
+            litellm_provider="openai",
+            default_model="ui-model-a",
+            status="available",
+            is_enabled=True,
+            allow_key_addition=True,
+        )
+    )
+    key = ApiKey(
+        user_id=mock_user.id,
+        provider="openai_compatible",
+        endpoint_kind="openai_compatible",
+        label="UI endpoint",
+        base_url="http://127.0.0.1:9899/v1",
+        encrypted_key="",
+        is_valid=True,
+        is_enabled=True,
+    )
+    test_db.add(key)
+    await test_db.commit()
+
+    response = client.get("/api/v1/repositories/available-models")
+    assert response.status_code == 200
+    custom = response.json().get("openai_compatible")
+    assert [model["model_name"] for model in custom] == [
+        "ui-model-a",
+        "ui-model-b",
+    ]
+    mock_probe.assert_awaited_once()
+    assert mock_probe.await_args.kwargs.get("base_url") is None
+    assert mock_probe.await_args.args[0] == "http://127.0.0.1:9899/v1"
 
 
 @pytest.mark.asyncio

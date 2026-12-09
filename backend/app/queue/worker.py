@@ -4,7 +4,9 @@ import asyncio
 import logging
 import signal
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, func, select, text, update
 
@@ -13,6 +15,9 @@ from app.db.session import AsyncSessionLocal
 from app.queue.models import JobStatus, ReviewJob
 from app.security.error_sanitizer import sanitize_error_message
 from app.services.installation_lifecycle import require_attemptable_installation
+from app.services.local_review_workspace import (
+    materialize as materialize_local_review_workspace,
+)
 from app.services.platform_settings import platform_settings_service
 
 logger = logging.getLogger(__name__)
@@ -173,6 +178,264 @@ async def _mark_review_failed(job, error_str: str):
         logger.error(f"Failed to update Review status to failed: {inner_e}")
 
 
+@dataclass(frozen=True)
+class _LocalReviewContext:
+    """Primitive inputs for one Local Review execution.
+
+    Built while the database session is open so the execution never reads a
+    detached ORM instance (no lazy load, no dependence on
+    expire_on_commit=False).
+    """
+
+    review_id: uuid.UUID
+    execution_id: uuid.UUID
+    repo_id: uuid.UUID
+    repo_name: str
+    repo_full_name: str | None
+    user_id: str
+    pr_title: str
+    live_workspace: str
+    head_sha: str
+    base_ref: str
+    head_ref: str
+    diff_text: str
+    files: tuple[dict[str, Any], ...]
+    file_contents: dict[str, Any] = field(default_factory=dict)
+    provider: str | None = None
+    model: str | None = None
+    api_key_id: uuid.UUID | None = None
+    config_source: str | None = None
+    fallback_routes: tuple = ()
+
+
+async def _execute_local_review(job_row) -> bool:
+    """Run the Review Engine on a local change set (Local Review).
+
+    Everything after workspace resolution is the SAME pipeline a GitHub pull
+    request uses. The only differences are inputs: no installation, no clone
+    (the developer's checkout is used read-only), no GitHub check run and no
+    publication back to GitHub.
+    """
+    from app.models.execution import ReviewExecution
+    from app.models.github import Repository
+    from app.models.local_review import LocalReviewSnapshot
+    from app.models.review import Review
+    from app.pipeline.orchestrator import review_pipeline
+    from app.repositories.local import local_filesystem_source
+    from app.repositories.local_paths import LocalRepositoryError
+    from app.services.review_execution_service import mark_execution_running
+
+    job_id = job_row[0]
+    payload = job_row[5] or {}
+    local = payload.get("_local") or {}
+    review_id_s = local.get("review_id") or _extract_review_id(job_row)
+    execution_id_s = local.get("execution_id")
+    if not review_id_s or not execution_id_s:
+        raise ValueError("Local review job is missing its review/execution identity")
+
+    review_id = uuid.UUID(str(review_id_s))
+    execution_id = uuid.UUID(str(execution_id_s))
+
+    # Same cancellation contract as the GitHub path: a cancelled review or a
+    # cancelled queue row must never start another inference.
+    async def _local_cancelled() -> bool:
+        try:
+            async with AsyncSessionLocal() as cancel_db:
+                res = await cancel_db.execute(
+                    select(Review).where(Review.id == review_id)
+                )
+                current = res.scalars().first()
+                if current is not None and current.status == "cancelled":
+                    return True
+                job_res = await cancel_db.execute(
+                    select(ReviewJob).where(ReviewJob.id == job_id)
+                )
+                job = job_res.scalars().first()
+                if job is not None and job.status == JobStatus.CANCELLED:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    # Everything the execution needs is captured as primitive values while the
+    # session is still open. Nothing below touches a detached ORM instance, so
+    # the local path no longer depends on expire_on_commit=False or on
+    # attributes that happened to be loaded.
+    context: _LocalReviewContext | None = None
+
+    async with AsyncSessionLocal() as db:
+        review = await db.get(Review, review_id)
+        execution = await db.get(ReviewExecution, execution_id)
+        snapshot_result = await db.execute(
+            select(LocalReviewSnapshot).where(
+                LocalReviewSnapshot.execution_id == execution_id
+            )
+        )
+        snapshot = snapshot_result.scalars().first()
+        if review is None or execution is None or snapshot is None:
+            raise ValueError(
+                "Local review snapshot is missing; the review cannot be reproduced."
+            )
+        if review.status not in ("queued", "pending", "running"):
+            logger.warning(
+                f"Local review {review.id} is already {review.status} — skipping execution"
+            )
+            return False
+
+        repo = await db.get(Repository, snapshot.repository_id)
+        if repo is None or repo.owner_id is None:
+            raise ValueError("Local repository for this review no longer exists.")
+        user_id = str(repo.owner_id)
+
+        selection = await _resolve_execution_selection(db, execution, user_id, repo)
+        fallback_routes = None
+        if selection.is_resolved:
+            try:
+                from app.orchestrator.models import FallbackRoute
+                from app.services.model_router import model_router
+
+                repo_settings = dict(repo.settings or {})
+                if repo_settings.get("fallback_enabled"):
+                    routes = await model_router.route(
+                        db, uuid.UUID(user_id), "code_review"
+                    )
+                    fallback_routes = [
+                        FallbackRoute(
+                            provider=r.provider,
+                            model=r.model,
+                            api_key_id=r.api_key_id,
+                        )
+                        for r in routes
+                        if (r.provider, r.model) != (selection.provider, selection.model)
+                    ][:2]
+            except Exception as route_e:
+                logger.warning(
+                    f"Fallback route discovery failed for local review {review.id}: {route_e}"
+                )
+                fallback_routes = None
+        await db.commit()
+
+        if not selection.is_resolved:
+            raise RuntimeError(
+                sanitize_error_message(selection.error)
+                if selection.error
+                else "No AI configuration found for this repository. Add an API "
+                "key and select a provider and model, then run the review again."
+            )
+        if execution.status == "cancelled" or review.status == "cancelled":
+            logger.info(f"Local review {review.id} was cancelled before start")
+            return False
+
+        try:
+            live_workspace = local_filesystem_source.resolve_path(repo)
+        except LocalRepositoryError as exc:
+            raise RuntimeError(
+                f"Local workspace is no longer available: {exc.message}"
+            ) from exc
+
+        # Decrypt (and thereby detach) the snapshot payloads now: the review
+        # must use exactly the change set recorded for this execution.
+        context = _LocalReviewContext(
+            review_id=review.id,
+            execution_id=execution.id,
+            repo_id=repo.id,
+            repo_name=repo.name,
+            repo_full_name=repo.full_name,
+            user_id=user_id,
+            pr_title=(
+                (payload.get("pull_request") or {}).get("title")
+                or f"Local changes in {repo.name}"
+            ),
+            live_workspace=live_workspace,
+            head_sha=snapshot.head_sha,
+            base_ref=snapshot.base_ref,
+            head_ref=snapshot.head_ref,
+            diff_text=snapshot.plaintext_diff,
+            files=tuple(dict(item) for item in (snapshot.files or [])),
+            file_contents=dict(snapshot.file_contents),
+            provider=selection.provider,
+            model=selection.model,
+            api_key_id=selection.api_key_id,
+            config_source=selection.source,
+            fallback_routes=tuple(fallback_routes or ()),
+        )
+
+        review.status = "running"
+        if review.started_at is None:
+            review.started_at = datetime.now(UTC)
+        db.add(review)
+        await mark_execution_running(db, review.id)
+        await db.commit()
+
+    assert context is not None  # every early return above happens first
+
+    changed_files = [
+        str(item.get("path"))
+        for item in context.files
+        if isinstance(item, dict) and item.get("path")
+    ]
+
+    # Isolated analysis workspace: the captured commit tree plus the captured
+    # working-tree edits. Indexing, retrieval and knowledge then read the state
+    # that was collected, not whatever the checkout looks like now.
+    materialized = await materialize_local_review_workspace(
+        context.live_workspace,
+        context.head_sha,
+        list(context.files),
+        context.file_contents,
+    )
+    workspace = materialized.path if materialized is not None else context.live_workspace
+    if materialized is None:
+        logger.warning(
+            "Local review %s could not be isolated; the pipeline will read the "
+            "live workspace instead of the captured snapshot.",
+            context.review_id,
+        )
+
+    try:
+        result = await review_pipeline.execute(
+            review_id=context.review_id,
+            installation_id=None,
+            owner=str(context.repo_full_name or "local").split("/")[0],
+            repo_name=context.repo_name,
+            pr_number=None,
+            pr_title=context.pr_title,
+            pr_description="",
+            head_sha=context.head_sha,
+            diff_content=context.diff_text,
+            user_id=context.user_id,
+            provider=context.provider,
+            model=context.model,
+            clone_url=None,
+            token=None,
+            api_key_id=context.api_key_id,
+            config_source=context.config_source,
+            fallback_routes=list(context.fallback_routes) or None,
+            cancel_check=_local_cancelled,
+            workspace_path=workspace,
+            changed_files=changed_files,
+            review_source="local",
+            repository_id=context.repo_id,
+            repository_full_name=context.repo_full_name,
+        )
+    finally:
+        # Failure and cancellation paths must not leave a tree behind.
+        if materialized is not None:
+            materialized.cleanup()
+
+    if not await _local_cancelled():
+        try:
+            await _record_kllm_readiness(
+                context.review_id, context.provider, context.model
+            )
+        except Exception as readiness_error:  # pragma: no cover - advisory only
+            logger.debug(
+                f"Local review readiness probe failed for {context.review_id}: "
+                f"{readiness_error}"
+            )
+    return result.get("status") == "success"
+
+
 async def _resolve_execution_selection(db, current_execution, user_id, db_repo):
     """Restore (or resolve) the selection for one review execution.
 
@@ -243,6 +506,11 @@ async def process_job(job_row) -> bool:
     logger.info(f"Worker {_worker_id} processing job {job_id}")
 
     try:
+        # Local Review: the change set is already collected and snapshotted.
+        # No GitHub installation, token, PR diff or clone is involved.
+        if payload.get("_local"):
+            return await _execute_local_review(job_row)
+
         # Import the pipeline
         from app.github.auth import github_app_auth
         from app.github.errors import GitHubAuthError

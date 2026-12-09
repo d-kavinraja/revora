@@ -1,0 +1,1616 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    One-command launcher for Revora on Windows.
+
+.DESCRIPTION
+    Starts the whole local stack: preflight, storage, migrations, the backend
+    API (Uvicorn + embedded review worker) and the Next.js dev UI, with live
+    step-by-step output and a clean teardown of every child process.
+
+    Nothing is installed silently except the two dependency trees it reports:
+    backend/venv and frontend/node_modules (both only when missing).
+
+.PARAMETER NoBrowser
+    Do not open the web UI in the default browser once it is ready.
+
+.PARAMETER Check
+    Run the preflight (steps 1-3, including migrations) and exit without
+    starting any server.
+
+.PARAMETER Reload
+    Start Uvicorn with --reload (backend auto-restart on source changes).
+
+.PARAMETER Force
+    Stop whatever currently listens on the backend/frontend port first.
+    Without it an occupied port is reported and the launcher exits.
+
+.PARAMETER NoAnim
+    Skip the logo animation and print the final blue banner immediately.
+
+.PARAMETER NoInput
+    Never prompt. Use when a migration is due in a non-interactive context
+    (CI, scheduled task): the launcher prints instructions and exits instead of
+    waiting for input.
+
+.PARAMETER StorageUrlFile
+    Path to a file holding the previous PostgreSQL connection URL. Used instead
+    of the masked prompt. The URL is never echoed or logged.
+
+.PARAMETER BackendPort
+    Backend API port. Default 8000.
+
+.PARAMETER FrontendPort
+    Frontend port. Default 3000.
+
+.EXAMPLE
+    .\run.ps1
+
+.EXAMPLE
+    .\run.ps1 -Check
+
+.EXAMPLE
+    .\run.ps1 -NoBrowser -Reload
+#>
+[CmdletBinding()]
+param(
+    [switch]$NoBrowser,
+    [switch]$Check,
+    [switch]$Reload,
+    [switch]$Force,
+    [switch]$NoAnim,
+    [switch]$NoInput,
+    [string]$StorageUrlFile = '',
+    [switch]$Help,
+    [int]$BackendPort = 8000,
+    [int]$FrontendPort = 3000
+)
+
+$ErrorActionPreference = 'Stop'
+
+$script:RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:Backend  = Join-Path $script:RepoRoot 'backend'
+$script:Frontend = Join-Path $script:RepoRoot 'frontend'
+$script:TotalSteps = 6
+
+$script:StateRoot = if ($env:LOCALAPPDATA) {
+    Join-Path $env:LOCALAPPDATA 'Revora'
+} else {
+    Join-Path $env:TEMP 'Revora'
+}
+$script:LogDir = Join-Path $script:StateRoot 'logs'
+
+$script:Cancelled = $false
+$script:BackendProc = $null
+$script:FrontendProc = $null
+$script:CancelHandler = $null
+$script:Python = $null
+$script:Npm = $null
+$script:LocalWorkspaceDir = ''
+$script:LogOffsets = @{}
+$script:StartedServices = @{ backend = $false; frontend = $false }
+
+# ---------------------------------------------------------------------------
+# Console: UTF-8 + ANSI virtual terminal + graceful colour fallback
+# ---------------------------------------------------------------------------
+try {
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [Console]::OutputEncoding = $utf8
+    $OutputEncoding = $utf8
+} catch { }
+
+if ($env:NO_COLOR) { $script:UseColor = $false } else { $script:UseColor = $true }
+
+# Windows 10 1511+ only understands ANSI after ENABLE_VIRTUAL_TERMINAL_PROCESSING
+# is set on the console handle; older hosts refuse it and we fall back to text.
+function Enable-VirtualTerminal {
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and $env:OS -ne 'Windows_NT') { return $true }
+    $signature = @'
+using System;
+using System.Runtime.InteropServices;
+public static class RevoraAnsi {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetConsoleMode(IntPtr handle, uint mode);
+    public static bool Enable() {
+        IntPtr handle = GetStdHandle(-11);
+        uint mode;
+        if (!GetConsoleMode(handle, out mode)) { return false; }
+        return SetConsoleMode(handle, mode | 0x0004u);
+    }
+}
+'@
+    try {
+        Add-Type -TypeDefinition $signature -ErrorAction Stop
+        return [RevoraAnsi]::Enable()
+    } catch {
+        return $false
+    }
+}
+
+if ($script:UseColor) { $script:UseColor = Enable-VirtualTerminal }
+
+# Colour capability tiers. Order matters: truecolor is preferred everywhere it is
+# available because it is the only tier that always renders the intended RGB.
+#
+# The old code fell back to xterm-256 on Windows PowerShell 5.1. Legacy conhost
+# clamps ``38;5;N`` for N > 15 to the 16-colour palette (N % 16), so the sky-blue
+# stop 81 became index 1 = RED and 105 became 9 = bright red: the "red banner"
+# bug. Truecolor first, and a real 16-colour tier when only 16 colours exist.
+$script:ESC = [string][char]27
+$script:ColorMode = 'none'
+if ($script:UseColor) {
+    $requested = "$($env:REVORA_COLOR_MODE)".Trim().ToLowerInvariant()
+    if ($requested -eq 'truecolor' -or $requested -eq '24bit') {
+        $script:ColorMode = 'truecolor'
+    } elseif ($requested -eq '256') {
+        $script:ColorMode = '256'
+    } elseif ($requested -eq '16' -or $requested -eq 'basic') {
+        $script:ColorMode = '16'
+    } elseif ($requested -eq 'none' -or $requested -eq 'off') {
+        $script:ColorMode = 'none'
+    } elseif ($env:WT_SESSION -or $env:TERM_PROGRAM -or $env:COLORTERM -eq 'truecolor' -or $env:COLORTERM -eq '24bit') {
+        $script:ColorMode = 'truecolor'
+    } elseif ($env:TERM -and $env:TERM -match '256color') {
+        $script:ColorMode = '256'
+    } else {
+        # Windows with VT enabled (conhost 1703+ / Windows Terminal) is safe for
+        # 24-bit SGR and is exactly where 256-colour clamping used to happen.
+        $script:ColorMode = 'truecolor'
+    }
+}
+
+function Get-Ansi256Index([int]$r, [int]$g, [int]$b) {
+    if ($r -eq $g -and $g -eq $b) {
+        if ($r -lt 8) { return 16 }
+        if ($r -gt 248) { return 231 }
+        return [int](16 + [math]::Round(($r - 8) / 10))
+    }
+    $ri = [int][math]::Round($r / 255 * 5)
+    $gi = [int][math]::Round($g / 255 * 5)
+    $bi = [int][math]::Round($b / 255 * 5)
+    return 16 + (36 * $ri) + (6 * $gi) + $bi
+}
+
+# Strict SGR construction (no interpolation next to a bracket) so the emitted
+# bytes are always exactly ``ESC[38;2;R;G;Bm``.
+function Format-Fg([int]$r, [int]$g, [int]$b, [int]$Index256 = -1, [int]$Ansi16 = 0) {
+    $e = $script:ESC
+    switch ($script:ColorMode) {
+        'truecolor' {
+            return $e + '[38;2;' + $r + ';' + $g + ';' + $b + 'm'
+        }
+        '256' {
+            $idx = $Index256
+            if ($idx -lt 0) { $idx = Get-Ansi256Index $r $g $b }
+            return $e + '[38;5;' + $idx + 'm'
+        }
+        '16' {
+            $code = $Ansi16
+            if ($code -le 0) { $code = 94 }
+            return $e + '[' + $code + 'm'
+        }
+        default { return '' }
+    }
+}
+
+function Format-Bold {
+    if ($script:ColorMode -eq 'none') { return '' }
+    return $script:ESC + '[1m'
+}
+
+function Format-Reset {
+    if ($script:ColorMode -eq 'none') { return '' }
+    return $script:ESC + '[0m'
+}
+
+# Colour a string by RGB, with optional explicit 256 / 16-colour fallbacks.
+function PaintEx([int[]]$Rgb, [int]$Index256, [int]$Ansi16, [string]$Text) {
+    if ($script:ColorMode -eq 'none') { return $Text }
+    return (Format-Fg $Rgb[0] $Rgb[1] $Rgb[2] $Index256 $Ansi16) + $Text + (Format-Reset)
+}
+
+function Paint([int]$r, [int]$g, [int]$b, [string]$Text) {
+    return (PaintEx @($r, $g, $b) -1 94 $Text)
+}
+
+# Revora blue: deep royal -> electric -> sky. ``Idx`` values are the canonical
+# xterm blue ramp (21/27/33/39/45); ``Ansi`` is the conhost-safe 16-colour code.
+$script:BlueRamp = @(
+    @{ Rgb = @(29, 78, 216);  Idx = 21; Ansi = 94 }   # #1D4ED8
+    @{ Rgb = @(37, 99, 235);  Idx = 27; Ansi = 94 }   # #2563EB
+    @{ Rgb = @(59, 130, 246); Idx = 33; Ansi = 94 }   # #3B82F6
+    @{ Rgb = @(96, 165, 250); Idx = 39; Ansi = 96 }   # #60A5FA
+    @{ Rgb = @(56, 189, 248); Idx = 45; Ansi = 96 }   # #38BDF8
+)
+
+# Ice-blue shimmer buckets (#93C5FD -> #E0F2FE).
+$script:GlowRamp = @(
+    @{ Rgb = @(147, 197, 253); Idx = 153; Ansi = 96 }  # #93C5FD
+    @{ Rgb = @(224, 242, 254); Idx = 195; Ansi = 97 }  # #E0F2FE
+)
+
+$script:Palette = @{
+    Sky      = @(56, 189, 248)
+    Blue     = @(59, 130, 246)
+    DeepBlue = @(37, 99, 235)
+    Ice      = @(147, 197, 253)
+    Indigo   = @(96, 165, 250)
+    Emerald  = @(52, 211, 153)
+    Amber    = @(251, 191, 36)
+    Rose     = @(251, 113, 133)
+    Slate    = @(147, 197, 253)
+    Muted    = @(100, 116, 139)
+    White    = @(226, 232, 240)
+}
+
+function Write-ColorLine([int[]]$Rgb, [string]$Text) {
+    Write-Host (Paint $Rgb[0] $Rgb[1] $Rgb[2] $Text)
+}
+
+# ---------------------------------------------------------------------------
+# Banner
+# ---------------------------------------------------------------------------
+# The wordmark keeps "#" placeholders so the script source stays pure ASCII:
+# PowerShell 5.1 reads a BOM-less .ps1 in the system codepage and would
+# otherwise mangle the block glyphs.
+# The wordmark keeps "#" placeholders so the script source stays pure ASCII:
+# PowerShell 5.1 reads a BOM-less .ps1 in the system codepage and would
+# otherwise mangle the block glyphs.
+$script:BannerSource = @(
+    '######  ######  ##   ##   ####   ######    ##  '
+    '##   ## ##      ##   ##  ##  ##  ##   ##  #### '
+    '######  #####   ##   ##  ##  ##  ######  ##  ##'
+    '##   ## ##       ## ##   ##  ##  ##   ## ######'
+    '##   ## ######    ###     ####   ##   ## ##  ##'
+)
+
+$script:BannerWidth = 0
+foreach ($row in $script:BannerSource) {
+    if ($row.Length -gt $script:BannerWidth) { $script:BannerWidth = $row.Length }
+}
+$script:BannerRows = @()
+foreach ($row in $script:BannerSource) {
+    $script:BannerRows += $row.PadRight($script:BannerWidth, ' ')
+}
+
+# One row segment: base blue ramp for the row, ice-blue for the shimmer band.
+function Format-BannerSegment([int]$Row, [int]$Bucket, [string]$Text) {
+    if ($Text.Length -eq 0) { return '' }
+    if ($Bucket -ge 100) {
+        $glow = $script:GlowRamp[$Bucket - 100]
+        return (PaintEx $glow.Rgb $glow.Idx $glow.Ansi $Text)
+    }
+    $stop = $script:BlueRamp[$Row]
+    return (PaintEx $stop.Rgb $stop.Idx $stop.Ansi $Text)
+}
+
+# Renders five banner lines. <Reveal> = visible column count (wipe phase),
+# <Shimmer> = leading column of the highlight band, or -1 for the settled logo.
+function New-BannerFrame([int]$Reveal, [int]$Shimmer) {
+    $block = [string][char]0x2588
+    $lines = @()
+
+    for ($row = 0; $row -lt $script:BannerRows.Count; $row++) {
+        $text = $script:BannerRows[$row]
+        $visible = $Reveal
+        if ($visible -gt $script:BannerWidth) { $visible = $script:BannerWidth }
+        if ($visible -lt 0) { $visible = 0 }
+
+        # At most three runs per row: before the band, the band, after it.
+        $bandStart = -1
+        $bandEnd = -1
+        if ($Shimmer -ge 0) {
+            $bandStart = $Shimmer + ($row * 4)
+            $bandEnd = $bandStart + 4
+        }
+
+        $line = '   '
+        $firstEnd = $visible
+        if ($bandStart -ge 0 -and $bandStart -lt $firstEnd) { $firstEnd = $bandStart }
+        if ($firstEnd -gt 0) {
+            $segment = $text.Substring(0, $firstEnd).Replace('#', $block)
+            $line += (Format-BannerSegment $row $row $segment)
+        }
+
+        if ($bandStart -ge 0) {
+            $bandFrom = $bandStart
+            if ($bandFrom -lt 0) { $bandFrom = 0 }
+            $bandTo = $bandEnd
+            if ($bandTo -gt $visible) { $bandTo = $visible }
+            if ($bandTo -gt $bandFrom) {
+                $half = [int](($bandTo - $bandFrom) / 2)
+                $coldEnd = $bandTo - $half
+                if ($coldEnd -lt $bandFrom) { $coldEnd = $bandFrom }
+                if ($coldEnd -gt $bandFrom) {
+                    $segment = $text.Substring($bandFrom, $coldEnd - $bandFrom).Replace('#', $block)
+                    $line += (Format-BannerSegment $row 100 $segment)
+                }
+                if ($bandTo -gt $coldEnd) {
+                    $segment = $text.Substring($coldEnd, $bandTo - $coldEnd).Replace('#', $block)
+                    $line += (Format-BannerSegment $row 101 $segment)
+                }
+            }
+            $afterFrom = $bandEnd
+            if ($afterFrom -lt 0) { $afterFrom = 0 }
+            if ($afterFrom -lt $visible) {
+                $segment = $text.Substring($afterFrom, $visible - $afterFrom).Replace('#', $block)
+                $line += (Format-BannerSegment $row $row $segment)
+            }
+        } elseif ($visible -gt $firstEnd) {
+            $segment = $text.Substring($firstEnd, $visible - $firstEnd).Replace('#', $block)
+            $line += (Format-BannerSegment $row $row $segment)
+        }
+
+        if ($visible -lt $script:BannerWidth) {
+            $line += (' ' * ($script:BannerWidth - $visible))
+        }
+        $lines += $line
+    }
+
+    return $lines
+}
+
+function Use-BannerAnimation {
+    if ($NoAnim) { return $false }
+    if ($env:NO_COLOR) { return $false }
+    if ($script:ColorMode -eq 'none') { return $false }
+    try {
+        if ([Console]::IsOutputRedirected) { return $false }
+    } catch {
+        return $false
+    }
+    return $true
+}
+
+# ~0.7s: 6 wipe frames (~300ms) + 8 shimmer frames (~400ms). The cursor is
+# hidden for the whole animation and always restored, even on Ctrl+C.
+function Show-BannerAnimation {
+    $e = $script:ESC
+    $hideCursor = $e + '[?25l'
+    $showCursor = $e + '[?25h'
+    $up5 = $e + '[5A'
+
+    try {
+        Write-Host -NoNewline $hideCursor
+
+        $wipeFrames = 6
+        for ($frame = 1; $frame -le $wipeFrames; $frame++) {
+            $reveal = [int](($script:BannerWidth * $frame) / $wipeFrames)
+            $lines = New-BannerFrame $reveal -1
+            if ($frame -gt 1) { Write-Host -NoNewline $up5 }
+            foreach ($line in $lines) {
+                Write-Host -NoNewline ("`r" + $line + "`n")
+            }
+            Start-Sleep -Milliseconds 50
+        }
+
+        $shimmerFrames = 8
+        $span = $script:BannerWidth + 16
+        for ($frame = 1; $frame -le $shimmerFrames; $frame++) {
+            $shimmer = -8 + [int](($span * $frame) / $shimmerFrames)
+            $lines = New-BannerFrame $script:BannerWidth $shimmer
+            Write-Host -NoNewline $up5
+            foreach ($line in $lines) {
+                Write-Host -NoNewline ("`r" + $line + "`n")
+            }
+            Start-Sleep -Milliseconds 50
+        }
+
+        # Settle on the final gradient.
+        $settled = New-BannerFrame $script:BannerWidth -1
+        Write-Host -NoNewline $up5
+        foreach ($line in $settled) {
+            Write-Host -NoNewline ("`r" + $line + "`n")
+        }
+    } finally {
+        Write-Host -NoNewline $showCursor
+    }
+}
+
+function Write-Banner {
+    $hair = [string][char]0x2500      # BOX DRAWINGS LIGHT HORIZONTAL
+
+    Write-Host ''
+    if (Use-BannerAnimation) {
+        Show-BannerAnimation
+    } else {
+        foreach ($line in (New-BannerFrame $script:BannerWidth -1)) {
+            Write-Host $line
+        }
+    }
+    Write-Host ''
+    Write-ColorLine $script:Palette.Slate '   OpenSource AI Code Review & Repository Intelligence'
+    Write-Host ('   ' + (Paint $script:Palette.DeepBlue[0] $script:Palette.DeepBlue[1] $script:Palette.DeepBlue[2] ($hair * 62)))
+    Write-Host ''
+}
+
+# ---------------------------------------------------------------------------
+# Status badges
+# ---------------------------------------------------------------------------
+function Write-Badge([string]$Kind, [string]$Text) {
+    $label = 'INFO'
+    $rgb = $script:Palette.Sky
+    if ($Kind -eq 'OK')   { $label = ' OK '; $rgb = $script:Palette.Emerald }
+    if ($Kind -eq 'WARN') { $label = 'WARN'; $rgb = $script:Palette.Amber }
+    if ($Kind -eq 'ERR')  { $label = 'ERR '; $rgb = $script:Palette.Rose }
+    Write-Host ("   " + (Paint $rgb[0] $rgb[1] $rgb[2] "[$label]") + " " + $Text)
+}
+
+function Write-StepHeader([int]$Number, [string]$Title) {
+    $mark = [string][char]0x258C       # LEFT HALF BLOCK
+    $counter = "[$Number/$($script:TotalSteps)]"
+    Write-Host ''
+    if ($script:UseColor) {
+        Write-Host ('   ' + (Format-Bold) + (Paint 96 165 250 "$mark $counter  $Title") + (Format-Reset))
+    } else {
+        Write-Host ('   ' + "$mark $counter  $Title")
+    }
+}
+
+function Write-Hint([string]$Text) {
+    Write-ColorLine $script:Palette.Muted "      $Text"
+}
+
+function Test-Command([string]$Name) {
+    return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+}
+
+function Get-Stamp { return (Get-Date -Format 'HH:mm:ss') }
+
+function Get-Elapsed([datetime]$Since) {
+    return ('{0:0.0}s' -f ((Get-Date) - $Since).TotalSeconds)
+}
+
+# ---------------------------------------------------------------------------
+# Process / port / HTTP helpers
+# ---------------------------------------------------------------------------
+function Get-ListenerOwners([int]$Port) {
+    if (-not (Test-Command 'Get-NetTCPConnection')) { return @() }
+    try {
+        return @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+    } catch {
+        return @()
+    }
+}
+
+function Get-ProcessLabel([int]$OwnerPid) {
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$OwnerPid" -ErrorAction SilentlyContinue
+    if (-not $proc) { return "PID $OwnerPid (exited; its listening socket is still held)" }
+    $cmd = $proc.CommandLine
+    if ($cmd -and $cmd.Length -gt 110) { $cmd = $cmd.Substring(0, 110) + '...' }
+    if ($cmd) { return "PID $OwnerPid  $($proc.Name)  $cmd" }
+    return "PID $OwnerPid  $($proc.Name)"
+}
+
+# ---------------------------------------------------------------------------
+# Windows Job Object: kernel-enforced process-tree cleanup
+#
+# ``cmd.exe`` intercepts CTRL_C_EVENT before PowerShell sees it, prints
+# "Terminate batch job (Y/N)?" and hard-terminates powershell.exe. When that
+# happens the managed finally block never runs, so taskkill /T never fires and
+# python.exe (uvicorn, :8000) + node.exe (next dev, :3000) survive as orphans.
+#
+# A Job Object fixes this at ring 0: every child is assigned to a job that is
+# created with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, so when the last handle to
+# the job closes - clean exit, hard kill, or the console window being closed -
+# the kernel terminates the whole subtree instantly. No user-mode cleanup code
+# has to run for that guarantee to hold.
+# ---------------------------------------------------------------------------
+$script:JobHandle = [IntPtr]::Zero
+$script:JobAssigned = @{}
+
+function Initialize-ServiceJob {
+    if ($script:JobHandle -ne [IntPtr]::Zero) { return $true }
+    $signature = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class RevoraJob
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, IntPtr info, uint length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    public const int JobObjectExtendedLimitInformation = 9;
+    public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    public const int ProcessSetQuota = 0x0100;
+    public const int ProcessTerminate = 0x0001;
+
+    public static IntPtr CreateKillOnCloseJob()
+    {
+        IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) { return IntPtr.Zero; }
+
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        int length = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            Marshal.StructureToPtr(info, buffer, false);
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, buffer, (uint)length))
+            {
+                CloseHandle(job);
+                return IntPtr.Zero;
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+        return job;
+    }
+
+    public static bool Assign(IntPtr job, IntPtr process)
+    {
+        return AssignProcessToJobObject(job, process);
+    }
+}
+'@
+    try {
+        Add-Type -TypeDefinition $signature -ErrorAction Stop
+        $script:JobHandle = [RevoraJob]::CreateKillOnCloseJob()
+    } catch {
+        $script:JobHandle = [IntPtr]::Zero
+    }
+    return ($script:JobHandle -ne [IntPtr]::Zero)
+}
+
+function Add-ToServiceJob($Process) {
+    if ($null -eq $Process) { return $false }
+    if ($script:JobHandle -eq [IntPtr]::Zero) { return $false }
+    $key = [int]$Process.Id
+    if ($script:JobAssigned.ContainsKey($key)) { return $true }
+    try {
+        $handle = $Process.Handle
+    } catch {
+        # The process already exited, or we lack PROCESS_SET_QUOTA.
+        return $false
+    }
+    $ok = $false
+    try {
+        $ok = [RevoraJob]::Assign($script:JobHandle, $handle)
+    } catch {
+        $ok = $false
+    }
+    if ($ok) { $script:JobAssigned[$key] = $true }
+    return $ok
+}
+
+function Close-ServiceJob {
+    if ($script:JobHandle -eq [IntPtr]::Zero) { return }
+    try { [RevoraJob]::CloseHandle($script:JobHandle) | Out-Null } catch { }
+    $script:JobHandle = [IntPtr]::Zero
+    $script:JobAssigned = @{}
+}
+
+function Stop-ProcessTree([int]$OwnerPid) {
+    # /T also removes children that inherited the listening socket.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'SilentlyContinue'
+    try {
+        if (Get-Process -Id $OwnerPid -ErrorAction SilentlyContinue) {
+            & taskkill.exe /PID $OwnerPid /T /F *> $null
+        }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+function Test-Http([string]$Url, [int]$TimeoutSec = 2) {
+    try {
+        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+        return ($response.StatusCode -ge 200 -and $response.StatusCode -lt 400)
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-Captured([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory = '') {
+    # Native stderr would otherwise become a terminating NativeCommandError
+    # under $ErrorActionPreference = 'Stop'.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($WorkingDirectory) {
+            Push-Location $WorkingDirectory
+            try { $out = & $FilePath @Arguments 2>&1; $code = $LASTEXITCODE }
+            finally { Pop-Location }
+        } else {
+            $out = & $FilePath @Arguments 2>&1
+            $code = $LASTEXITCODE
+        }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return @{ Output = @($out); Code = $code }
+}
+
+# Reads one key from backend/.env without ever printing the file or a value.
+function Get-EnvSetting([string]$Key) {
+    # An explicit process environment variable wins over backend/.env, matching
+    # the backend's settings loader. An empty value still counts as "set", so
+    # `$env:DATABASE_URL = ''` means "run without PostgreSQL".
+    $process = [Environment]::GetEnvironmentVariable($Key, 'Process')
+    if ($null -ne $process) { return $process }
+    $envFile = Join-Path $script:Backend '.env'
+    if (-not (Test-Path -LiteralPath $envFile)) { return '' }
+    try {
+        $match = Select-String -LiteralPath $envFile -Pattern "^\s*$([regex]::Escape($Key))\s*=" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $match) { return '' }
+        $value = $match.Line.Substring($match.Line.IndexOf('=') + 1).Trim()
+        if ($value.Length -ge 2 -and
+            (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+            return $value.Substring(1, $value.Length - 2)
+        }
+        return $value
+    } catch {
+        return ''
+    }
+}
+
+# Dead-subsystem audit: the launcher must never advertise what it no longer
+# starts. These tokens stay at zero in application source.
+function Get-LegacyReferences {
+    $patterns = 'whisper[-_ ]?tunnel', 'REVORA_SPEECH', 'speech_(client|admission|settings)', 'model[-_]lab'
+    $roots = @((Join-Path $script:Backend 'app'), (Join-Path $script:Frontend 'src'))
+    $hits = @()
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        $hits += @(Get-ChildItem -LiteralPath $root -Recurse -File -Include *.py, *.ts, *.tsx -ErrorAction SilentlyContinue |
+            Select-String -Pattern $patterns -List -ErrorAction SilentlyContinue)
+    }
+    return $hits
+}
+
+function Show-LogTail([string]$Path, [int]$Lines) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $tail = @(Get-Content -LiteralPath $Path -Tail $Lines -ErrorAction SilentlyContinue)
+    if ($tail.Count -eq 0) { return }
+    Write-Host ''
+    foreach ($line in $tail) {
+        Write-ColorLine $script:Palette.Muted "      $line"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# [1/6] Environment & runtimes
+# ---------------------------------------------------------------------------
+function Resolve-VenvPython {
+    $candidate = Join-Path $script:Backend 'venv\Scripts\python.exe'
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
+    return $null
+}
+
+function Initialize-Venv {
+    $bootstrap = $null
+    foreach ($name in @('python', 'python3', 'py')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) { $bootstrap = $cmd.Source; break }
+    }
+    if (-not $bootstrap) {
+        Write-Badge 'ERR' 'Python 3.11+ was not found on PATH.'
+        Write-Hint 'Install Python from https://python.org (tick "Add python.exe to PATH"), then rerun.'
+        return $false
+    }
+
+    Write-Badge 'INFO' 'backend/venv is missing; creating it'
+    $created = Invoke-Captured $bootstrap @('-m', 'venv', (Join-Path $script:Backend 'venv'))
+    if ($created.Code -ne 0) {
+        foreach ($line in $created.Output) { Write-Host "      $line" }
+        Write-Badge 'ERR' 'Could not create backend/venv.'
+        return $false
+    }
+
+    $python = Resolve-VenvPython
+    if (-not $python) {
+        Write-Badge 'ERR' 'backend/venv was created but its interpreter is missing.'
+        return $false
+    }
+
+    $requirements = Join-Path $script:Backend 'requirements.txt'
+    if (Test-Path -LiteralPath $requirements) {
+        Write-Badge 'INFO' 'Installing backend dependencies (pip install -r requirements.txt)'
+        $installed = Invoke-Captured $python @('-m', 'pip', 'install', '--disable-pip-version-check', '-q', '-r', $requirements)
+        if ($installed.Code -ne 0) {
+            foreach ($line in $installed.Output) { Write-Host "      $line" }
+            Write-Badge 'ERR' 'Installing backend dependencies failed.'
+            return $false
+        }
+        Write-Badge 'OK' 'Backend dependencies installed'
+    }
+    return $true
+}
+
+function Step-Environment {
+    Write-StepHeader 1 'Environment & Runtimes'
+    $started = Get-Date
+
+    Write-Badge 'OK' 'Operating system: Windows'
+    Write-Badge 'INFO' "Repository: $($script:RepoRoot)"
+
+    $script:Python = Resolve-VenvPython
+    if (-not $script:Python) {
+        if (-not (Initialize-Venv)) { return $false }
+        $script:Python = Resolve-VenvPython
+    }
+    if (-not $script:Python) {
+        Write-Badge 'ERR' 'backend/venv/Scripts/python.exe is missing.'
+        return $false
+    }
+
+    $pyVersion = (& $script:Python --version 2>&1 | Out-String).Trim()
+    if ($pyVersion -match '(\d+)\.(\d+)\.(\d+)') {
+        $major = [int]$Matches[1]
+        $minor = [int]$Matches[2]
+        if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 11)) {
+            Write-Badge 'OK' "Python $pyVersion (backend/venv)"
+        } else {
+            Write-Badge 'WARN' "Python $pyVersion is below the supported 3.11+ baseline."
+        }
+    }
+
+    if (-not (Test-Command 'node')) {
+        Write-Badge 'ERR' 'Node.js was not found on PATH.'
+        Write-Hint 'Install Node.js 22 LTS from https://nodejs.org, then rerun.'
+        return $false
+    }
+    $nodeVersion = (& node --version 2>&1 | Out-String).Trim()
+    $nodeMajor = 0
+    if ($nodeVersion -match 'v?(\d+)\.') { $nodeMajor = [int]$Matches[1] }
+    if ($nodeMajor -ge 22) {
+        Write-Badge 'OK' "Node $nodeVersion"
+    } elseif ($nodeMajor -ge 18) {
+        Write-Badge 'WARN' "Node $nodeVersion works, but Node 22 LTS is recommended."
+    } else {
+        Write-Badge 'ERR' "Node $nodeVersion is too old (Next.js needs 18.18+)."
+        return $false
+    }
+
+    $envFile = Join-Path $script:Backend '.env'
+    $envExample = Join-Path $script:Backend '.env.example'
+    if (Test-Path -LiteralPath $envFile) {
+        Write-Badge 'OK' 'backend/.env present'
+    } elseif (Test-Path -LiteralPath $envExample) {
+        Copy-Item -LiteralPath $envExample -Destination $envFile
+        Write-Badge 'OK' 'backend/.env created from backend/.env.example'
+        Write-Hint 'Add provider keys and GitHub App credentials when you are ready to use them.'
+    } else {
+        Write-Badge 'WARN' 'backend/.env and backend/.env.example are both missing.'
+    }
+
+    $nodeModules = Join-Path $script:Frontend 'node_modules'
+    $npmCmd = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
+    if (-not $npmCmd) { $npmCmd = Get-Command 'npm' -ErrorAction SilentlyContinue }
+    if (-not $npmCmd) {
+        Write-Badge 'ERR' 'npm was not found on PATH.'
+        return $false
+    }
+    $script:Npm = $npmCmd.Source
+
+    if (Test-Path -LiteralPath $nodeModules) {
+        Write-Badge 'OK' 'frontend node_modules present'
+    } else {
+        Write-Badge 'INFO' 'frontend/node_modules is missing; installing (npm install)'
+        $installed = Invoke-Captured $script:Npm @('install', '--no-audit', '--no-fund') $script:Frontend
+        if ($installed.Code -ne 0) {
+            foreach ($line in $installed.Output) { Write-Host "      $line" }
+            Write-Badge 'ERR' 'npm install failed.'
+            return $false
+        }
+        Write-Badge 'OK' 'Frontend dependencies installed'
+    }
+
+    Write-Badge 'INFO' "Preflight finished in $(Get-Elapsed $started)"
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# [2/6] Local workspace & storage
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Storage migration (terminal flow)
+#
+# A machine that used PostgreSQL and then lost DATABASE_URL must not boot onto
+# empty JSON storage: every repository, review and analysis run would look
+# deleted. The backend refuses to serve data in that state; this is where the
+# user fixes it - in the terminal, before any server starts.
+#
+# The connection URL is typed into a masked prompt (Read-Host -AsSecureString)
+# and piped to the migration CLI over stdin, so it never appears in argv, in a
+# log file, or in storage_state.json / migration_checkpoint.json.
+# ---------------------------------------------------------------------------
+function Show-StorageMigrationExplanation([string]$Target) {
+    Write-Host ''
+    Write-ColorLine $script:Palette.Amber '   Revora will not start: your PostgreSQL data has not been exported yet'
+    Write-Host ''
+    Write-Host '   This machine was running on PostgreSQL, and DATABASE_URL is now empty.'
+    Write-Host '   Local storage does not hold a copy of that data, so starting now would'
+    Write-Host '   look like every repository, review and analysis run had been deleted.'
+    Write-Host ''
+    if (-not [string]::IsNullOrWhiteSpace($Target)) {
+        Write-Host ('   Previously used: ' + $Target)
+        Write-Host ''
+    }
+    Write-Host '   What the migration does:'
+    Write-Host '     - connects to that database READ-ONLY (nothing is edited or deleted)'
+    Write-Host '     - copies users, repositories, reviews, analysis runs and settings'
+    Write-Host '       into local storage'
+    Write-Host '     - writes a timestamped backup of your local data first'
+    Write-Host '     - can be interrupted and resumed where it stopped'
+    Write-Host ''
+}
+
+function Show-StorageMigrationInstructions([string]$Target, [string]$LocalDir) {
+    Write-Host ''
+    Write-Badge 'ERR' 'Storage migration is required but no URL was supplied'
+    Write-Host ''
+    Write-Host '   Run one of these, then start Revora again:'
+    Write-Host ''
+    Write-Host '     run.bat                     # interactive prompt'
+    Write-Host '     $env:REVORA_STORAGE_URL = "postgresql://..."; run.bat'
+    Write-Host '     run.bat --storage-url-file %USERPROFILE%\.revora\pg.url'
+    Write-Host '     python -m app.storage.cli migrate-from-postgres --stdin'
+    Write-Host ''
+    if (-not [string]::IsNullOrWhiteSpace($Target)) {
+        Write-Host ('   Previous database: ' + $Target)
+    }
+    $backupDir = Join-Path $LocalDir 'backups'
+    if (Test-Path -LiteralPath $backupDir) {
+        $existing = @(Get-ChildItem -LiteralPath $backupDir -Directory -ErrorAction SilentlyContinue)
+        if ($existing.Count -gt 0) {
+            Write-Host '   Existing local data is already backed up under backups/.'
+        }
+    }
+    Write-Host ''
+}
+
+# Reads the URL out of a SecureString without ever printing it.
+function ConvertFrom-SecureStringPlain([securestring]$Value) {
+    if ($null -eq $Value) { return '' }
+    try {
+        return [System.Net.NetworkCredential]::new('', $Value).Password
+    } catch {
+        return ''
+    }
+}
+
+function Invoke-StorageMigration([string]$Url) {
+    $env:PYTHONPATH = $script:Backend
+    $summary = $null
+    Write-Badge 'INFO' 'Exporting PostgreSQL into local storage'
+    Write-Hint 'read-only source - the database itself is never modified'
+
+    # A native command's stderr becomes a terminating NativeCommandError while
+    # $ErrorActionPreference is 'Stop', which used to abort the launcher
+    # mid-migration. The CLI therefore reports on stdout only.
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    Push-Location $script:Backend
+    try {
+        $Url | & $script:Python -m app.storage.cli migrate-from-postgres --stdin 2>&1 |
+            ForEach-Object {
+                $line = [string]$_
+                if ($line.StartsWith('SUMMARY ')) {
+                    $summary = $line.Substring(8)
+                } elseif (-not [string]::IsNullOrWhiteSpace($line)) {
+                    Write-Host ('      ' + $line)
+                }
+            }
+        $code = $LASTEXITCODE
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = $previousPreference
+    }
+
+    if ($code -ne 0) {
+        Write-Badge 'ERR' "Migration failed (exit $code). PostgreSQL and your local backup are unchanged."
+        return $false
+    }
+
+    $total = 0
+    if (-not [string]::IsNullOrWhiteSpace($summary)) {
+        try {
+            $parsed = $summary | ConvertFrom-Json
+            if ($parsed -and $parsed.total) { $total = [int]$parsed.total }
+        } catch { $total = 0 }
+    }
+    if ($total -gt 0) {
+        Write-Badge 'OK' "Migration complete: $total record(s) exported to local storage"
+    } else {
+        Write-Badge 'OK' 'Migration complete: local storage is now authoritative'
+    }
+    Write-Hint 'Backup of your previous local data: backups/'
+    return $true
+}
+
+# Returns $true when the app may start, $false when it must not.
+function Invoke-StorageMigrationFlow([string]$Target, [string]$LocalDir) {
+    Show-StorageMigrationExplanation $Target
+
+    if ($Check) {
+        Write-Badge 'WARN' 'Preflight only (-Check): the migration was not run.'
+        Show-StorageMigrationInstructions $Target $LocalDir
+        return $false
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:REVORA_STORAGE_URL)) {
+        return (Invoke-StorageMigration $env:REVORA_STORAGE_URL)
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($StorageUrlFile)) {
+        $path = $StorageUrlFile
+        if (-not (Test-Path -LiteralPath $path)) {
+            Write-Badge 'ERR' "Cannot read $path"
+            Show-StorageMigrationInstructions $Target $LocalDir
+            return $false
+        }
+        $fileUrl = (Get-Content -LiteralPath $path -Raw).Trim()
+        return (Invoke-StorageMigration $fileUrl)
+    }
+
+    # No terminal to prompt in (piped stdin, CI, scheduled task).
+    if ($NoInput -or [Console]::IsInputRedirected) {
+        Write-Badge 'WARN' 'No terminal available: cannot prompt for the connection URL.'
+        Show-StorageMigrationInstructions $Target $LocalDir
+        return $false
+    }
+
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        Write-Host '   Paste the previous PostgreSQL connection URL (input is hidden).'
+        Write-Host '   Press Enter on its own to abort.' -ForegroundColor DarkGray
+        $url = ''
+        try {
+            $secure = Read-Host -AsSecureString -Prompt '   postgresql://user:password@host:5432/db'
+            $url = ConvertFrom-SecureStringPlain $secure
+        } catch {
+            $url = ''
+        }
+
+        if ([string]::IsNullOrWhiteSpace($url)) {
+            Write-Badge 'WARN' 'Aborted by user.'
+            Show-StorageMigrationInstructions $Target $LocalDir
+            return $false
+        }
+        if ($url -notmatch '^postgres(ql)?(\+[a-z]+)?://') {
+            Write-Badge 'ERR' 'That does not look like a PostgreSQL URL (postgresql://...).'
+            continue
+        }
+        if (Invoke-StorageMigration $url) { return $true }
+    }
+
+    Show-StorageMigrationInstructions $Target $LocalDir
+    return $false
+}
+
+function Step-Storage {
+    Write-StepHeader 2 'Local Workspace & Storage'
+
+    $localDir = $env:REVORA_LOCAL_DATA_DIR
+    if ([string]::IsNullOrWhiteSpace($localDir)) {
+        $localDir = Join-Path $HOME '.revora/local-workspace'
+    }
+    $localDir = $localDir.Trim()
+    if (-not (Test-Path -LiteralPath $localDir)) {
+        New-Item -ItemType Directory -Force -Path $localDir | Out-Null
+        Write-Badge 'OK' "Created local workspace: $localDir"
+    } else {
+        Write-Badge 'OK' "Local workspace: $localDir"
+    }
+    $script:LocalWorkspaceDir = $localDir
+
+    # storage_state.json is written by the backend and is the single source of
+    # truth for "which backend is authoritative". Reading it here means the
+    # launcher and the app never disagree about a pending migration.
+    $stateFile = Join-Path $localDir 'storage_state.json'
+    $previousBackend = ''
+    $lastTransition = ''
+    if (Test-Path -LiteralPath $stateFile) {
+        try {
+            $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($state -and $state.active_backend) { $previousBackend = [string]$state.active_backend }
+            if ($state -and $state.last_transition) { $lastTransition = [string]$state.last_transition }
+        } catch {
+            $previousBackend = ''
+        }
+    }
+
+    $databaseUrl = Get-EnvSetting 'DATABASE_URL'
+    if ([string]::IsNullOrWhiteSpace($databaseUrl)) {
+        if ($previousBackend -eq 'postgres') {
+            # Blocking, terminal-side migration: nothing starts until resolved.
+            $target = ''
+            if ($state -and $state.postgres_hint) {
+                $hostName = [string]$state.postgres_hint.host
+                $dbName = [string]$state.postgres_hint.database
+                if ($hostName) {
+                    $target = $hostName
+                    if ($dbName) { $target = "$hostName/$dbName" }
+                }
+            }
+            if (-not (Invoke-StorageMigrationFlow $target $localDir)) { return $false }
+            Write-Badge 'OK' 'Storage mode: Local JSON (exported from PostgreSQL)'
+            $previousBackend = 'json'
+        } else {
+            Write-Badge 'INFO' 'Storage mode: Zero-Config Local Filesystem + Embedded SQLite'
+            Write-Hint 'Set DATABASE_URL in backend/.env to use PostgreSQL instead.'
+        }
+    } else {
+        # The URL may embed a password: report the mode, never the value.
+        Write-Badge 'INFO' 'Storage mode: PostgreSQL (DATABASE_URL configured)'
+        if ($previousBackend -eq 'json') {
+            Write-Hint 'Local JSON records will be upgraded into PostgreSQL on startup.'
+        }
+    }
+
+    $stores = @(Get-ChildItem -LiteralPath $localDir -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -in @(
+            'repositories.json', 'providers_and_keys.json', 'usage_events.json',
+            'users.json', 'github_repositories.json', 'reviews.json', 'settings.json') })
+    if ($stores.Count -gt 0) {
+        Write-Badge 'OK' "Local state found ($($stores.Count) store file(s))"
+    } else {
+        Write-Badge 'INFO' 'No local state yet; it is created on first use.'
+    }
+    if ($lastTransition) {
+        Write-Badge 'INFO' "Last storage transition: $lastTransition"
+    }
+
+    $backupsDir = Join-Path $localDir 'backups'
+    if (Test-Path -LiteralPath $backupsDir) {
+        $backups = @(Get-ChildItem -LiteralPath $backupsDir -Directory -ErrorAction SilentlyContinue)
+        if ($backups.Count -gt 0) {
+            Write-Badge 'OK' "Pre-migration backups kept: $($backups.Count)"
+        }
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# [3/6] Migrations
+# ---------------------------------------------------------------------------
+function Step-Migrations {
+    Write-StepHeader 3 'Database Migrations'
+
+    $alembic = Join-Path $script:Backend 'venv\Scripts\alembic.exe'
+    if (-not (Test-Path -LiteralPath $alembic)) {
+        # Some environments only expose the module entry point.
+        $probe = Invoke-Captured $script:Python @('-m', 'alembic', '--version') $script:Backend
+        if ($probe.Code -ne 0) {
+            Write-Badge 'ERR' 'Alembic is not installed in backend/venv.'
+            foreach ($line in $probe.Output) { Write-Host "      $line" }
+            Write-Hint 'Run: backend\venv\Scripts\python.exe -m pip install -r backend\requirements.txt'
+            return $false
+        }
+        $alembic = $null
+    }
+
+    $previousPath = $env:PYTHONPATH
+    $env:PYTHONPATH = $script:Backend
+    try {
+        Write-Badge 'INFO' 'Applying migrations (alembic upgrade head)'
+        if ($alembic) {
+            $upgrade = Invoke-Captured $alembic @('upgrade', 'head') $script:Backend
+        } else {
+            $upgrade = Invoke-Captured $script:Python @('-m', 'alembic', 'upgrade', 'head') $script:Backend
+        }
+        if ($upgrade.Code -ne 0) {
+            Write-Badge 'ERR' "alembic upgrade head failed (exit code $($upgrade.Code))."
+            foreach ($line in $upgrade.Output) { Write-Host "      $line" }
+            Write-Hint 'Fix the migration error above, then rerun.'
+            return $false
+        }
+
+        if ($alembic) {
+            $current = Invoke-Captured $alembic @('current') $script:Backend
+        } else {
+            $current = Invoke-Captured $script:Python @('-m', 'alembic', 'current') $script:Backend
+        }
+        $head = ''
+        foreach ($line in $current.Output) {
+            if ([string]$line -match '^\s*([0-9A-Za-z_]+)\s+\(head\)') { $head = $Matches[1] }
+        }
+        if ($head) {
+            Write-Badge 'OK' "Schema at head: $head"
+        } else {
+            Write-Badge 'OK' 'Migrations applied; no pending revision'
+        }
+    } finally {
+        $env:PYTHONPATH = $previousPath
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# [4/6] Background workers & subsystems
+# ---------------------------------------------------------------------------
+function Step-Subsystems {
+    Write-StepHeader 4 'Background Workers & Subsystems'
+
+    foreach ($name in @(
+        'Local Analysis Job Runner',
+        'Local Telemetry & Usage Recorder',
+        'Provider & kLLM Registry Seeder',
+        'GitHub Session Guard'
+    )) {
+        Write-Badge 'OK' "Starting: $name"
+    }
+    Write-Hint 'These run inside the backend process; the streamed log below is the source of truth.'
+
+    $legacy = @(Get-LegacyReferences)
+    if ($legacy.Count -eq 0) {
+        Write-Badge 'OK' 'No legacy whisper-tunnel / speech / model-lab sources present'
+    } else {
+        Write-Badge 'WARN' "$($legacy.Count) file(s) still mention a retired subsystem:"
+        foreach ($hit in ($legacy | Select-Object -First 5)) {
+            Write-Hint ("{0}:{1}" -f $hit.Path.Replace($script:RepoRoot, '.'), $hit.LineNumber)
+        }
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# Port ownership
+# ---------------------------------------------------------------------------
+function Assert-PortAvailable([int]$Port, [string]$Name) {
+    $owners = @(Get-ListenerOwners $Port)
+    if ($owners.Count -eq 0) { return $true }
+
+    Write-Badge 'WARN' "Port $Port ($Name) is already in use:"
+    foreach ($ownerPid in $owners) { Write-Hint (Get-ProcessLabel $ownerPid) }
+
+    if ($Force) {
+        Write-Badge 'INFO' 'Stopping the current owner because -Force was passed'
+        foreach ($ownerPid in $owners) { Stop-ProcessTree $ownerPid }
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and @(Get-ListenerOwners $Port).Count -gt 0) {
+            Start-Sleep -Milliseconds 300
+        }
+        if (@(Get-ListenerOwners $Port).Count -eq 0) { return $true }
+        Write-Badge 'ERR' "Port $Port is still busy after stopping the owner."
+        return $false
+    }
+
+    Write-Hint "Free the port, or rerun with -Force to stop that process."
+    Write-Hint "Run: netstat -ano | findstr :$Port"
+    return $false
+}
+
+# ---------------------------------------------------------------------------
+# Readiness polling
+# ---------------------------------------------------------------------------
+function Wait-Endpoint {
+    param(
+        [string]$Label,
+        [string[]]$Urls,
+        [int]$TimeoutSeconds,
+        [System.Diagnostics.Process]$Process
+    )
+    $started = Get-Date
+    $deadline = $started.AddSeconds($TimeoutSeconds)
+    $nextReport = $started.AddSeconds(4)
+
+    while ((Get-Date) -lt $deadline) {
+        if ($script:Cancelled) { return $false }
+        if ($Process -and $Process.HasExited) {
+            Write-Badge 'ERR' "$Label exited before it became ready (exit code $($Process.ExitCode))."
+            return $false
+        }
+        foreach ($url in $Urls) {
+            if (Test-Http $url) {
+                Write-Badge 'OK' "$Label ready at $url ($(Get-Elapsed $started))"
+                return $true
+            }
+        }
+        if ((Get-Date) -ge $nextReport) {
+            Write-ColorLine $script:Palette.Muted "      ... still waiting for $Label ($(Get-Elapsed $started))"
+            $nextReport = (Get-Date).AddSeconds(4)
+        }
+        Start-Sleep -Milliseconds 600
+    }
+
+    Write-Badge 'ERR' "$Label did not become ready within ${TimeoutSeconds}s."
+    return $false
+}
+
+# ---------------------------------------------------------------------------
+# [5/6] Backend
+# ---------------------------------------------------------------------------
+function Step-Backend {
+    Write-StepHeader 5 "Backend API Server (Port $BackendPort)"
+
+    if (-not (Assert-PortAvailable -Port $BackendPort -Name 'backend')) { return $false }
+
+    $bindHost = '0.0.0.0'
+    if ($env:REVORA_BIND_HOST) { $bindHost = $env:REVORA_BIND_HOST }
+
+    New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
+    $script:BackendOut = Join-Path $script:LogDir 'backend.out.log'
+    $script:BackendErr = Join-Path $script:LogDir 'backend.err.log'
+    Set-Content -LiteralPath $script:BackendOut -Value '' -Encoding utf8
+    Set-Content -LiteralPath $script:BackendErr -Value '' -Encoding utf8
+
+    $env:PYTHONPATH = $script:Backend
+    $uvicornArgs = @('-m', 'uvicorn', 'app.main:app', '--host', $bindHost, '--port', "$BackendPort")
+    $shownArgs = "uvicorn app.main:app --host $bindHost --port $BackendPort"
+    if ($Reload) {
+        $uvicornArgs += '--reload'
+        $shownArgs += ' --reload'
+    }
+    Write-Badge 'INFO' $shownArgs
+
+    try {
+        $script:BackendProc = Start-Process -FilePath $script:Python `
+            -ArgumentList $uvicornArgs `
+            -WorkingDirectory $script:Backend `
+            -RedirectStandardOutput $script:BackendOut `
+            -RedirectStandardError $script:BackendErr `
+            -WindowStyle Hidden -PassThru
+    } catch {
+        Write-Badge 'ERR' "Could not start the backend: $($_.Exception.Message)"
+        return $false
+    }
+
+    Write-Badge 'INFO' "Backend process started (PID $($script:BackendProc.Id))"
+    $script:StartedServices['backend'] = $true
+    # Ring-0 safety net: if cmd.exe hard-kills this PowerShell, the job handle
+    # closes and the kernel takes the backend tree with it.
+    if (-not (Add-ToServiceJob $script:BackendProc)) {
+        Write-Badge 'INFO' 'Job object unavailable; relying on taskkill teardown'
+    }
+
+    # /readyz also proves the database is reachable; /livez covers the window
+    # where the process is up but storage is still settling.
+    $ready = Wait-Endpoint -Label 'Backend API' -Urls @(
+        "http://127.0.0.1:$BackendPort/readyz",
+        "http://127.0.0.1:$BackendPort/livez"
+    ) -TimeoutSeconds 120 -Process $script:BackendProc
+
+    if (-not $ready) {
+        Write-Hint "Backend log: $script:BackendOut"
+        Show-LogTail $script:BackendErr 12
+        Show-LogTail $script:BackendOut 12
+        return $false
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# [6/6] Frontend
+# ---------------------------------------------------------------------------
+function Step-Frontend {
+    Write-StepHeader 6 "Frontend Web UI (Port $FrontendPort)"
+
+    if (-not (Assert-PortAvailable -Port $FrontendPort -Name 'frontend')) { return $false }
+
+    New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
+    $script:FrontendOut = Join-Path $script:LogDir 'frontend.out.log'
+    $script:FrontendErr = Join-Path $script:LogDir 'frontend.err.log'
+    Set-Content -LiteralPath $script:FrontendOut -Value '' -Encoding utf8
+    Set-Content -LiteralPath $script:FrontendErr -Value '' -Encoding utf8
+
+    # A quiet, deterministic port: without --port, Next.js silently moves to
+    # 3001 when 3000 is taken.
+    $env:NEXT_TELEMETRY_DISABLED = '1'
+    Write-Badge 'INFO' "next dev --port $FrontendPort"
+    try {
+        $script:FrontendProc = Start-Process -FilePath $script:Npm `
+            -ArgumentList @('run', 'dev', '--', '--port', "$FrontendPort") `
+            -WorkingDirectory $script:Frontend `
+            -RedirectStandardOutput $script:FrontendOut `
+            -RedirectStandardError $script:FrontendErr `
+            -WindowStyle Hidden -PassThru
+    } catch {
+        Write-Badge 'ERR' "Could not start the frontend: $($_.Exception.Message)"
+        return $false
+    }
+
+    Write-Badge 'INFO' "Frontend process started (PID $($script:FrontendProc.Id))"
+    $script:StartedServices['frontend'] = $true
+    if (-not (Add-ToServiceJob $script:FrontendProc)) {
+        Write-Badge 'INFO' 'Job object unavailable; relying on taskkill teardown'
+    }
+    $ready = Wait-Endpoint -Label 'Web UI' -Urls @("http://127.0.0.1:$FrontendPort/") `
+        -TimeoutSeconds 180 -Process $script:FrontendProc
+
+    if (-not $ready) {
+        Write-Hint "Frontend log: $script:FrontendOut"
+        Show-LogTail $script:FrontendErr 12
+        Show-LogTail $script:FrontendOut 12
+        return $false
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# Ready summary
+# ---------------------------------------------------------------------------
+function Write-ReadyBox {
+    $hair = [string][char]0x2500
+    $line = $hair * 58
+    $web = "http://localhost:$FrontendPort"
+    $docs = "http://localhost:$BackendPort/docs"
+
+    Write-Host ''
+    Write-ColorLine $script:Palette.Indigo "   $line"
+    Write-Host ('   ' + (Format-Bold) + (Paint $script:Palette.Emerald[0] $script:Palette.Emerald[1] $script:Palette.Emerald[2] 'REVORA IS READY') + (Format-Reset))
+    Write-ColorLine $script:Palette.Indigo "   $line"
+    Write-Host ''
+    Write-Host ('   ' + (Paint $script:Palette.Muted[0] $script:Palette.Muted[1] $script:Palette.Muted[2] 'Web UI            ') + (Paint $script:Palette.Sky[0] $script:Palette.Sky[1] $script:Palette.Sky[2] $web))
+    Write-Host ('   ' + (Paint $script:Palette.Muted[0] $script:Palette.Muted[1] $script:Palette.Muted[2] 'API docs          ') + (Paint $script:Palette.Sky[0] $script:Palette.Sky[1] $script:Palette.Sky[2] $docs))
+    Write-Host ('   ' + (Paint $script:Palette.Muted[0] $script:Palette.Muted[1] $script:Palette.Muted[2] 'Local workspace   ') + $script:LocalWorkspaceDir)
+    Write-Host ('   ' + (Paint $script:Palette.Muted[0] $script:Palette.Muted[1] $script:Palette.Muted[2] 'Service logs      ') + $script:LogDir)
+    Write-Host ''
+    Write-ColorLine $script:Palette.Slate '   Press Ctrl+C to stop all Revora services cleanly.'
+    Write-Host ''
+}
+
+function Write-Help {
+    Write-Banner
+    Write-Host '  Usage: .\run.ps1 [-NoBrowser] [-Check] [-Reload] [-Force] [-NoAnim] [-BackendPort N] [-FrontendPort N]'
+    Write-Host ''
+    Write-Host '    -NoBrowser     Do not open the web UI once it is ready'
+    Write-Host '    -Check         Steps 1-3 (preflight + migrations) only, then exit'
+    Write-Host '    -Reload        Start Uvicorn with --reload'
+    Write-Host '    -Force         Stop whatever owns the port before starting'
+    Write-Host '    -NoAnim        Skip the logo animation'
+    Write-Host '    -BackendPort   Backend API port (default 8000)'
+    Write-Host '    -FrontendPort  Frontend port (default 3000)'
+    Write-Host '    -Help          Show this help'
+    Write-Host ''
+    Write-Host '  Environment:'
+    Write-Host '    REVORA_BIND_HOST        Backend bind address (default 0.0.0.0)'
+    Write-Host '    REVORA_LOCAL_DATA_DIR   Local workspace directory'
+    Write-Host '    REVORA_COLOR_MODE       truecolor | 256 | 16 | none (auto-detected)'
+    Write-Host '    NO_COLOR                Disable colour output'
+    Write-Host ''
+}
+
+# ---------------------------------------------------------------------------
+# Clean shutdown
+# ---------------------------------------------------------------------------
+function Register-CancelGuard {
+    try {
+        $script:CancelHandler = [ConsoleCancelEventHandler]{
+            param($sender, $eventArgs)
+            # Cancel the hard kill so the supervision loop can unwind and the
+            # finally block can tear the child trees down.
+            $eventArgs.Cancel = $true
+            $script:Cancelled = $true
+        }
+        [Console]::add_CancelKeyPress($script:CancelHandler)
+    } catch {
+        $script:CancelHandler = $null
+    }
+}
+
+function Unregister-CancelGuard {
+    if (-not $script:CancelHandler) { return }
+    try { [Console]::remove_CancelKeyPress($script:CancelHandler) } catch { }
+    $script:CancelHandler = $null
+}
+
+function Stop-AllServices {
+    Write-Host ''
+    Write-Badge 'INFO' 'Stopping Revora services'
+
+    foreach ($proc in @($script:BackendProc, $script:FrontendProc)) {
+        if ($null -eq $proc) { continue }
+        try {
+            if (-not $proc.HasExited) { Stop-ProcessTree $proc.Id }
+        } catch { }
+    }
+
+    # taskkill /T covers an inherited-socket child, but a reload supervisor can
+    # still leave a listener behind; keep the ports free for the next start.
+    # Only ports this run actually started on are swept, so a foreign process
+    # that happens to use 8000/3000 is never killed.
+    foreach ($pair in @(@($BackendPort, 'backend'), @($FrontendPort, 'frontend'))) {
+        $port = [int]$pair[0]
+        $name = [string]$pair[1]
+        if (-not $script:StartedServices[$name]) {
+            if (@(Get-ListenerOwners $port).Count -eq 0) {
+                Write-Badge 'OK' "$name port $port free"
+            } else {
+                Write-Badge 'WARN' "$name port $port is held by another process"
+            }
+            continue
+        }
+        $deadline = (Get-Date).AddSeconds(8)
+        while ((Get-Date) -lt $deadline -and @(Get-ListenerOwners $port).Count -gt 0) {
+            foreach ($ownerPid in @(Get-ListenerOwners $port)) { Stop-ProcessTree $ownerPid }
+            Start-Sleep -Milliseconds 300
+        }
+        if (@(Get-ListenerOwners $port).Count -eq 0) {
+            Write-Badge 'OK' "$name port $port released"
+        } else {
+            Write-Badge 'WARN' "$name port $port is still held by another process"
+        }
+    }
+
+    # Closing the last job handle is itself a kill: anything still assigned
+    # (a reload supervisor, a grandchild that escaped taskkill /T) dies here.
+    Close-ServiceJob
+
+    Write-Badge 'OK' 'All Revora services stopped'
+    Write-Host ''
+}
+
+# ---------------------------------------------------------------------------
+# Live log streaming + supervision
+# ---------------------------------------------------------------------------
+function Get-NewLines([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    try {
+        $all = [System.IO.File]::ReadAllLines($Path)
+    } catch {
+        return @()
+    }
+    $seen = 0
+    if ($script:LogOffsets.ContainsKey($Path)) { $seen = [int]$script:LogOffsets[$Path] }
+    if ($all.Length -le $seen) { return @() }
+    $fresh = @($all[$seen..($all.Length - 1)])
+    $script:LogOffsets[$Path] = $all.Length
+    return $fresh
+}
+
+function Watch-Services {
+    $streams = @(
+        @{ Path = $script:BackendOut;  Tag = 'api'; Rgb = $script:Palette.Sky }
+        @{ Path = $script:BackendErr;  Tag = 'api'; Rgb = $script:Palette.Sky }
+        @{ Path = $script:FrontendOut; Tag = 'web'; Rgb = $script:Palette.Indigo }
+        @{ Path = $script:FrontendErr; Tag = 'web'; Rgb = $script:Palette.Indigo }
+    )
+    foreach ($stream in $streams) { $script:LogOffsets[$stream.Path] = 0 }
+
+    Write-Host ''
+    Write-ColorLine $script:Palette.Muted '   ---- live service log (Ctrl+C stops everything) ----'
+
+    $exitCode = 0
+    while (-not $script:Cancelled) {
+        foreach ($stream in $streams) {
+            $lines = @(Get-NewLines $stream.Path)
+            foreach ($line in $lines) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $tag = Paint $stream.Rgb[0] $stream.Rgb[1] $stream.Rgb[2] "[$($stream.Tag)]"
+                Write-Host ('   ' + (Get-Stamp) + ' ' + $tag + ' ' + $line)
+            }
+        }
+
+        if ($script:BackendProc -and $script:BackendProc.HasExited) {
+            Write-Badge 'ERR' "Backend exited (code $($script:BackendProc.ExitCode))."
+            $exitCode = 1
+            break
+        }
+        if ($script:FrontendProc -and $script:FrontendProc.HasExited) {
+            Write-Badge 'ERR' "Frontend exited (code $($script:FrontendProc.ExitCode))."
+            $exitCode = 1
+            break
+        }
+
+        Start-Sleep -Milliseconds 700
+    }
+
+    if ($script:Cancelled) { Write-Badge 'INFO' 'Ctrl+C received; shutting down' }
+    return $exitCode
+}
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+$script:AnyStarted = $false
+
+if ($Help) {
+    Write-Help
+    exit 0
+}
+
+$exitCode = 0
+Register-CancelGuard
+
+# Created before any child exists so there is no window in which a process could
+# be spawned outside the job and survive a hard kill.
+[void](Initialize-ServiceJob)
+
+try {
+    Write-Banner
+
+    if (-not (Step-Environment)) { $exitCode = 1 }
+    if ($exitCode -eq 0 -and -not (Step-Storage)) { $exitCode = 1 }
+    if ($exitCode -eq 0 -and -not (Step-Migrations)) { $exitCode = 1 }
+
+    if ($exitCode -ne 0) {
+        Write-Host ''
+        Write-Badge 'ERR' 'Preflight failed. Fix the issue above, then rerun.'
+        Write-Host ''
+    } elseif ($Check) {
+        Write-Host ''
+        Write-Badge 'OK' 'Preflight passed (steps 1-3). No server was started because -Check was used.'
+        Write-Host ''
+    } else {
+        if (-not (Step-Subsystems)) { $exitCode = 1 }
+
+        if ($exitCode -eq 0) {
+            if (-not (Step-Backend)) { $exitCode = 1 } else { $script:AnyStarted = $true }
+        }
+        if ($exitCode -eq 0) {
+            if (-not (Step-Frontend)) { $exitCode = 1 }
+        }
+
+        if ($exitCode -eq 0) {
+            Write-ReadyBox
+            if (-not $NoBrowser) {
+                try { Start-Process "http://localhost:$FrontendPort" | Out-Null } catch { }
+            }
+            $watch = Watch-Services
+            if ($watch -ne 0) { $exitCode = $watch }
+        } else {
+            Write-Host ''
+            Write-Badge 'ERR' 'Startup aborted; stopping anything that was already started.'
+            Write-Host ''
+        }
+    }
+} finally {
+    Unregister-CancelGuard
+    if ($script:AnyStarted -or $null -ne $script:BackendProc -or $null -ne $script:FrontendProc) {
+        Stop-AllServices
+    } elseif ($script:JobHandle -ne [IntPtr]::Zero) {
+        Close-ServiceJob
+    }
+}
+
+exit $exitCode

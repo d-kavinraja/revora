@@ -37,6 +37,7 @@ def create_access_token(
     subject: str | Any,
     expires_delta: timedelta | None = None,
     token_version: int = 0,
+    scope: str | None = None,
 ) -> str:
     if expires_delta:
         expire = datetime.now(UTC) + expires_delta
@@ -56,6 +57,10 @@ def create_access_token(
         # session, and a fresh login mints a new token with a new iat.
         "iat": int(datetime.now(UTC).timestamp()),
     }
+    if scope:
+        # Capability scope of this session. "local" marks the zero-sign-in
+        # local workspace, which may never touch GitHub-backed routes.
+        to_encode["scope"] = scope
     encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 

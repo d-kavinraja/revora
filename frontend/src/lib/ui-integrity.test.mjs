@@ -20,7 +20,6 @@ const reviews = read('../app/(dashboard)/reviews/page.tsx');
 const reviewDetailPage = read('../app/(dashboard)/reviews/[id]/page.tsx');
 const profile = read('../app/(dashboard)/profile/page.tsx');
 const analytics = read('../app/(dashboard)/settings/analytics/page.tsx');
-const mouthmap = read('../app/(dashboard)/model-lab/mouthmap/page.tsx');
 const chatState = read('./chat-state.ts');
 const messageBubble = read('../app/(dashboard)/chat/_components/message-bubble.tsx');
 const modelPicker = read('../app/(dashboard)/chat/_components/model-picker.tsx');
@@ -37,12 +36,12 @@ const themeStore = read('../store/useThemeStore.ts');
 const adminThemeStore = read('../store/useAdminThemeStore.ts');
 const authStore = read('../store/useAuthStore.ts');
 const modelIcon = read('../components/ui/model-icon.tsx');
-const adminHosted = read('../app/admin/(console)/hosted-ollama/page.tsx');
 const adminKllm = read('../app/admin/(console)/kllm/page.tsx');
 const adminModels = read('../app/admin/(console)/models/page.tsx');
 const settingsKllm = read('../app/(dashboard)/settings/kllm/page.tsx');
 const providerBrand = read('../components/ui/provider-brand.tsx');
 const repositoriesPage = read('../app/(dashboard)/repositories/page.tsx');
+const repositoryConfigModal = read('../components/shared/repository-config-modal.tsx');
 
 // ─── F-01: fake newsletter subscription removed ───────────────────────────────
 
@@ -144,13 +143,8 @@ test('analytics error metrics are unknown, not zero, without data', () => {
   assert.match(analytics, /requestsLoaded \? totalRequests\.toLocaleString\(\) : '—'/);
 });
 
-test('model lab partial load failures are surfaced, not shown as empty', () => {
-  assert.match(mouthmap, /let degraded = false/);
-  assert.match(mouthmap, /Some Model Lab data could not be loaded/);
-});
-
 test('no fake subscription success remains anywhere in the tested surfaces', () => {
-  for (const source of [footer, dashboard, toaster, reviews, profile, analytics, mouthmap]) {
+  for (const source of [footer, dashboard, toaster, reviews, profile, analytics]) {
     assert.doesNotMatch(source, /Subscribed\. Check your inbox/);
   }
 });
@@ -167,7 +161,6 @@ test('no ModelIcon call site passes a bare key-only identity', () => {
   const sources = [
     messageBubble,
     modelPicker,
-    adminHosted,
     adminKllm,
     adminModels,
     settingsKllm,
@@ -178,8 +171,6 @@ test('no ModelIcon call site passes a bare key-only identity', () => {
 });
 
 test('admin and settings model tables pass explicit provider provenance', () => {
-  assert.match(adminHosted, /provider: HOSTED_PROVIDER/);
-  assert.match(adminHosted, /category: 'hosted'/);
   assert.match(adminKllm, /provider: KLLM_PROVIDER/);
   assert.match(adminModels, /provider: override\.provider_slug/);
   assert.equal((settingsKllm.match(/provider: KLLM_PROVIDER/g) ?? []).length, 2);
@@ -189,7 +180,6 @@ test('admin and settings model tables pass explicit provider provenance', () => 
 
 test('unknown-family models keep the real provider brand, not kLLM', () => {
   assert.match(chatState, /if \(provider && provider !== KLLM_PROVIDER\) return provider/);
-  assert.match(chatState, /provider === 'hosted_ollama'/);
 });
 
 test('the chat header and composer share stale-key identity resolution', () => {
@@ -220,10 +210,9 @@ test('touch devices keep message actions visible with larger targets', () => {
   assert.match(messageBubble, /\[@media\(hover:none\)\]:min-w-10/);
 });
 
-test('SmolLM uses the Hugging Face family icon everywhere', () => {
-  assert.match(chatState, /'huggingface'/);
-  assert.match(chatState, /smollm/);
-  assert.match(modelIcon, /HuggingFace\.Color/);
+test('model icons never ship a Hugging Face family mark', () => {
+  assert.doesNotMatch(chatState, /huggingface/i);
+  assert.doesNotMatch(modelIcon, /HuggingFace/);
 });
 
 // Hydration safety: the only pre-hydration DOM write is the theme boot script,
@@ -331,18 +320,34 @@ test('provider brand maps kllm-cloud to a human label', () => {
   assert.match(providerBrand, /'kllm-cloud': 'kLLM Cloud'/);
 });
 
+// The dialog lives in its own shared component (repository-config-modal.tsx)
+// and is mounted by the repositories page; both guards below read the component
+// that owns the markup.
 test('repository config modal treats kllm-cloud as a managed provider', () => {
   // The managed-provider gate must recognise the cloud slug explicitly, not
   // only via the dynamic managedProviders list (which depends on a live fetch).
-  assert.match(repositoriesPage, /selectedProvider === 'kllm-cloud'/);
+  assert.match(repositoryConfigModal, /selectedProvider === 'kllm-cloud'/);
 });
 
 test('repository config modal shows a cloud-aware empty-models message', () => {
   // When Cloud is selected but no models are ready, the message must name
   // kLLM Cloud rather than always saying "kLLM".
   assert.match(
-    repositoriesPage,
+    repositoryConfigModal,
     /selectedProvider === 'kllm-cloud' \? 'kLLM Cloud' : 'kLLM'/,
+  );
+});
+
+test('repositories page mounts the shared managed-provider config modal', () => {
+  // The extraction above must not detach the dialog from the page that wires
+  // the provider catalogue into it.
+  assert.match(
+    repositoriesPage,
+    /import \{ ConfigModal \} from '@\/components\/shared\/repository-config-modal'/,
+  );
+  assert.match(
+    repositoriesPage,
+    /<ConfigModal[\s\S]*?managedProviders=\{managedProviders\}[\s\S]*?\/>/,
   );
 });
 

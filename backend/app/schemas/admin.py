@@ -11,6 +11,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.workspace import ReviewPolicyCatalog
+
 
 class AdminLoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100)
@@ -206,7 +208,9 @@ class AdminUserListResponse(BaseModel):
 class UserRepositoryItem(BaseModel):
     id: uuid.UUID
     full_name: str
-    is_private: bool
+    # NULL for a local checkout whose visibility has not been verified.
+    is_private: bool | None = None
+    visibility: str = "unknown"
     is_archived: bool
     removed_at: datetime | None
     last_synced_at: datetime | None
@@ -297,11 +301,22 @@ class AdminUserDetail(BaseModel):
 class AdminRepositoryItem(BaseModel):
     id: uuid.UUID
     full_name: str
-    is_private: bool
+    # NULL for a local checkout whose visibility has not been verified.
+    is_private: bool | None = None
+    visibility: str = "unknown"
     is_archived: bool
     removed_at: datetime | None
     created_at: datetime
     last_synced_at: datetime | None
+    source_kind: str = "github"
+    local_root_label: str | None = None
+    last_analyzed_at: datetime | None = None
+    is_git: bool = False
+    file_count: int | None = None
+    total_bytes: int | None = None
+    analysis_status: str | None = None
+    analysis_error: str | None = None
+    analysis_duration_ms: float | None = None
     owner_id: uuid.UUID
     owner_email: str
     owner_github_username: str | None
@@ -440,6 +455,36 @@ class AdminProviderRead(BaseModel):
 
 class AdminProviderListResponse(BaseModel):
     items: list[AdminProviderRead]
+
+
+class AdminCustomEndpointRead(BaseModel):
+    """Safe operational metadata for a user-owned OpenAI-compatible endpoint.
+
+    Credentials are never selected. Only the origin is exposed; endpoint paths
+    may encode tenant identifiers and stay private to the owner.
+    """
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    user_email: str
+    label: str
+    provider: str
+    endpoint_kind: str
+    base_url_origin: str | None
+    model_hints: list[str] = []
+    is_valid: bool
+    is_enabled: bool
+    last_used_at: datetime | None = None
+    created_at: datetime
+    last_health_status: str | None = None
+    last_health_at: datetime | None = None
+
+
+class AdminCustomEndpointList(BaseModel):
+    items: list[AdminCustomEndpointRead]
+    total: int
+    limit: int
+    offset: int
 
 
 class AdminProviderUpdate(BaseModel):
@@ -726,3 +771,81 @@ class AdminAuditLogItem(BaseModel):
 class AdminAuditListResponse(BaseModel):
     items: list[AdminAuditLogItem]
     total: int
+
+
+# ---------------------------------------------------------------------------
+# Platform capabilities / deployment policy (§12, §17)
+# ---------------------------------------------------------------------------
+
+
+class AdminCapabilityRead(BaseModel):
+    """One deployment-derived capability and the layer that enforces it."""
+
+    key: str
+    label: str
+    enabled: bool
+    enforced_by: str
+    description: str
+    reason: str | None = None
+
+
+class AdminPlatformConfigRead(BaseModel):
+    """Operator-visible policy values; secret material is never included."""
+
+    local_repo_roots_count: int
+    local_repo_follow_symlinks: bool
+    local_repo_allow_unc: bool
+    local_repo_max_files: int
+    local_repo_max_bytes: int
+    local_repo_max_path_depth: int
+    openai_compatible_enabled: bool
+    allow_private_model_endpoints: bool
+    model_endpoint_allowlist_count: int
+    model_endpoint_timeout_s: float
+    model_endpoint_max_redirects: int
+    github_app_configured: bool
+    github_client_configured: bool
+    github_webhook_configured: bool
+    review_worker_enabled: bool
+    operation_worker_enabled: bool
+    redis_configured: bool
+
+
+class AdminPlatformRead(BaseModel):
+    deployment_mode: str
+    environment: str
+    allowed_deployment_modes: list[str]
+    capabilities: list[AdminCapabilityRead]
+    configuration: AdminPlatformConfigRead
+    feature_flags: dict[str, str]
+    repository_sources: dict[str, int]
+    custom_endpoints_total: int
+    custom_endpoints_enabled: int
+    review_policies_total: int
+    feedback_total: int
+    database: str
+    generated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Review workspace system view (§ review workspace)
+# ---------------------------------------------------------------------------
+
+
+class AdminReviewWorkspaceRead(BaseModel):
+    """Aggregate workspace state; no repository content or user notes."""
+
+    catalog: ReviewPolicyCatalog
+    review_feature_status: str
+    review_feature_message: str | None = None
+    reviews_total: int
+    reviews_by_status: dict[str, int]
+    repositories_with_policies: int
+    policies_by_persona: dict[str, int]
+    policies_by_strictness: dict[str, int]
+    reviews_enabled_by_source: dict[str, int]
+    agent_usage_counts: dict[str, int]
+    skill_usage_counts: dict[str, int]
+    feedback_total: int
+    feedback_by_verdict: dict[str, int]
+    generated_at: datetime

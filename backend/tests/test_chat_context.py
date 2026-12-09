@@ -21,7 +21,7 @@ from app.services.chat_service import (
     OUTPUT_CONTEXT_RESERVE,
     clamp_requested_max_tokens,
     clip_to_budget,
-    hosted_output_reserve,
+    output_reserve_for_window,
     max_output_tokens_for_window,
     output_safety_headroom,
     MAX_CONTEXT_CHARS_GLOBAL,
@@ -160,7 +160,7 @@ def test_the_fit_budget_never_spends_more_than_the_window():
     # prompt + reserved output + headroom == window, exactly, at the fit cap.
     for window in (2048, 4096, 8192, 32_768, 131_072):
         _, max_chars = context_fit_budget(window, None)
-        reserve = hosted_output_reserve(None, window)
+        reserve = output_reserve_for_window(None, window)
         headroom = output_safety_headroom(window)
         assert max_chars // CHARS_PER_TOKEN_FIT == window - reserve - headroom
         assert reserve >= 1
@@ -171,7 +171,7 @@ def test_an_explicit_reserve_also_fits_inside_the_window():
     for window in (4096, 8192, 131_072):
         requested = MAX_OUTPUT_TOKENS
         _, max_chars = context_fit_budget(window, requested)
-        reserve = hosted_output_reserve(requested, window)
+        reserve = output_reserve_for_window(requested, window)
         assert reserve == max_output_tokens_for_window(window)
         assert max_chars // CHARS_PER_TOKEN_FIT + reserve + output_safety_headroom(window) <= window
 

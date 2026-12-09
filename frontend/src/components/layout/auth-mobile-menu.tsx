@@ -14,11 +14,16 @@ const ITEMS = [
   { label: 'Get Started', href: '/register' },
 ] as const;
 
-export function AuthMobileMenu() {
+export function AuthMobileMenu({ authOnly = false }: { authOnly?: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // On the sign-in route the current page is already the way in and the
+  // register route is disabled, so only real destinations remain.
+  const items = authOnly
+    ? ITEMS.filter((item) => item.href !== '/login' && item.href !== '/register')
+    : ITEMS;
 
   useEffect(() => {
     const close = () => setOpen(false);
@@ -63,7 +68,7 @@ export function AuthMobileMenu() {
         aria-expanded={open}
         aria-label={open ? 'Close navigation menu' : 'Open navigation menu'}
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex size-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        className="inline-flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         <MoreVertical className="size-5" aria-hidden="true" />
       </button>
@@ -72,9 +77,9 @@ export function AuthMobileMenu() {
         <div
           role="menu"
           aria-label="Navigation options"
-          className="absolute right-0 top-full z-50 mt-2 min-w-[190px] rounded-xl border border-border bg-background/95 p-1.5 shadow-xl backdrop-blur-md"
+          className="absolute right-0 top-full z-50 mt-2 min-w-[190px] rounded-xl border border-border bg-card p-1.5 shadow-xl"
         >
-          {ITEMS.map((item) => {
+          {items.map((item) => {
             const active = pathname === item.href;
 
             return (

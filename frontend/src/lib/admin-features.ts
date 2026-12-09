@@ -1,19 +1,6 @@
 import type { PillTone } from '@/components/shared/pill';
 
 export const FEATURE_META: Record<string, { label: string; description: string }> = {
-  model_lab: {
-    label: 'Model Lab',
-    description:
-      'Model Lab page and the free-model execution route (GET /models, POST /llm/execute).',
-  },
-  mouthmap: {
-    label: 'MouthMap',
-    description: 'MouthMap video inference lab and all of its processing routes.',
-  },
-  botaniq: {
-    label: 'BotaniQ',
-    description: 'BotaniQ plant-disease inference lab and all of its processing routes.',
-  },
   api_keys_add: {
     label: 'API Key Changes',
     description:

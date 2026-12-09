@@ -7,7 +7,9 @@ BYOK Principle: This service uses EXACTLY the key and model it is given.
 No fallback, no key cycling, no provider switching.
 """
 
+import asyncio
 import logging
+import math
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -18,6 +20,7 @@ from app.ai import kllm_client
 from app.ai.model_registry import canonical_registry
 from app.core.config import settings
 from app.core.constants import LLM_DEFAULT_TIMEOUT
+from app.core.security import encryption_service
 from app.db.session import AsyncSessionLocal
 from app.services.api_key_service import api_key_service
 
@@ -33,6 +36,114 @@ class ManagedModelError(RuntimeError):
         self.reason_code = reason_code or "kllm_error"
 
 
+#: Shape of :meth:`LLMService.get_completion` today.
+CompletionTuple = tuple[str | None, int, int, str]
+
+#: Reason code carried by a provider call that exceeded the configured time
+#: budget. Surfaced through the verdict system as ``provider_timeout``.
+PROVIDER_TIMEOUT_REASON = "provider_timeout"
+
+
+class ProviderCallTimeoutError(RuntimeError):
+    """One provider call exceeded the configured time budget.
+
+    Deliberately **not** classified as transient: an operator must be able to
+    rely on one bounded call instead of discovering that a stalled provider was
+    silently retried into a bigger stall. The message avoids the orchestrator's
+    transient-error markers on purpose, and the orchestrator additionally
+    re-raises this type without a retry.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.reason_code = PROVIDER_TIMEOUT_REASON
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    """Whether ``exc`` is a provider/library timeout rather than a normal error."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return True
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    return "timeout" in name or "timeout" in text or "timed out" in text
+
+
+def provider_timeout_seconds() -> float:
+    """The configured wall-clock ceiling for one provider call.
+
+    Invalid configuration (zero, negative, NaN, infinite, unparsable) fails
+    safely to the documented default instead of disabling the bound.
+    """
+    default = 180.0
+    try:
+        value = float(
+            getattr(settings, "LOCAL_ANALYSIS_PROVIDER_TIMEOUT_SECONDS", default)
+        )
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(value) or value <= 0:
+        return default
+    return value
+
+
+#: Provider stop-reason spellings that mean the same thing, normalised once so
+#: no consumer has to know a provider's vocabulary. Anything not listed passes
+#: through lowercased: an unknown reason stays unknown. Restores the Batch 6
+#: adapter contract (length ≠ content_filter) that this file lost.
+_FINISH_REASON_FAMILIES: dict[str, str] = {
+    "stop": "stop",
+    "end_turn": "stop",
+    "eos": "stop",
+    "finished": "stop",
+    "stop_sequence": "stop",
+    "complete": "stop",
+    "length": "length",
+    "max_tokens": "length",
+    "max_output_tokens": "length",
+    "max_completion_tokens": "length",
+    "model_length": "length",
+    "content_filter": "content_filter",
+    "content-filter": "content_filter",
+    "contentfilter": "content_filter",
+    "safety": "content_filter",
+    "refusal": "content_filter",
+    "refused": "content_filter",
+    "tool_calls": "tool_calls",
+    "function_call": "tool_calls",
+}
+
+
+def normalize_finish_reason(raw: Any) -> str:
+    """Map a provider stop reason onto the product's small vocabulary.
+
+    ``""`` means the provider reported nothing; it never means "finished".
+    """
+    if raw is None:
+        return ""
+    text = str(getattr(raw, "value", raw)).strip().lower()
+    if not text:
+        return ""
+    return _FINISH_REASON_FAMILIES.get(text, text)
+
+
+def normalize_completion_result(result: Any) -> CompletionTuple:
+    """Accept the documented 4-tuple and the historical 3-tuple.
+
+    The fourth element (the provider stop reason) was added in Phase 2D so an
+    answer cut off by an output limit can be reported as limited instead of
+    complete. Callers written against the 3-element shape still work: an unknown
+    stop reason is simply reported as unknown, never guessed.
+    """
+    items = tuple(result) if isinstance(result, (tuple, list)) else (result,)
+    if not items:
+        return (None, 0, 0, "")
+    text = items[0]
+    tokens_in = int(items[1] or 0) if len(items) > 1 else 0
+    tokens_out = int(items[2] or 0) if len(items) > 2 else 0
+    reason = str(items[3] or "").lower() if len(items) > 3 and items[3] else ""
+    return (text, tokens_in, tokens_out, reason)
+
+
 class LLMService:
     """Async LLM service — single provider, single key, single model per call."""
 
@@ -45,7 +156,8 @@ class LLMService:
         api_key_id: str | None = None,
         timeout: int = LLM_DEFAULT_TIMEOUT,
         cancel_check: Callable[[], Awaitable[bool]] | None = None,
-    ) -> tuple[str | None, int, int]:
+        max_tokens: int | None = None,
+    ) -> tuple[str | None, int, int, str]:
         """Execute exactly one LLM call with the given provider/key/model.
 
         Args:
@@ -55,9 +167,14 @@ class LLMService:
             model: Model name to use (must be provided).
             api_key_id: Specific API key ID to use (must be provided for MODE 1).
             timeout: Timeout in seconds for the LLM call.
+            max_tokens: Hard output ceiling to request from the provider. It is
+                only sent when the caller knows its output reserve, so the
+                provider cannot silently cut an answer off at a default.
 
         Returns:
-            Tuple of (response_text, input_tokens, output_tokens).
+            Tuple of (response_text, input_tokens, output_tokens, finish_reason).
+            ``finish_reason`` is the provider's own stop reason or "" when it
+            did not report one.
 
         Raises:
             ValueError: If no valid API key is found.
@@ -67,18 +184,49 @@ class LLMService:
             raise ValueError(f"Model must be specified for provider '{provider}'")
 
         managed = await self._is_managed(provider)
+        custom_base_url: str | None = None
+        custom_api_key: str | None = None
+        if provider == "openai_compatible":
+            # Custom endpoints are user-owned: one endpoint per credential,
+            # resolved exactly as configured. No environment fallback and no
+            # provider switching.
+            api_key_record = await self._resolve_api_key_record(
+                user_id, provider, api_key_id
+            )
+            if api_key_record is None or not api_key_record.base_url:
+                raise ValueError(
+                    "No OpenAI-compatible endpoint is configured. "
+                    "Add one in Settings > API Keys."
+                )
+            try:
+                custom_api_key = (
+                    encryption_service.decrypt(api_key_record.encrypted_key)
+                    if api_key_record.encrypted_key
+                    else None
+                )
+            except Exception as exc:
+                raise ValueError(
+                    "Stored endpoint credential could not be decrypted."
+                ) from exc
+            custom_base_url = api_key_record.base_url
         if managed and await self._is_cloud(provider):
             # kLLM Cloud is server-owned but has its own relay, catalog and
             # approval gate: it must never touch KLLM_SERVER_URL or a user key.
-            content, prompt_tokens, completion_tokens = (
-                await self._cloud_completion(model, messages, timeout=timeout)
+            content, prompt_tokens, completion_tokens, finish_reason = (
+                await self._cloud_completion(
+                    model, messages, timeout=timeout, max_tokens=max_tokens
+                )
             )
-            return content, prompt_tokens, completion_tokens
+            return content, prompt_tokens, completion_tokens, finish_reason
         if managed:
             # Server-owned provider: no user key, and readiness is validated
             # against live kLLM state immediately before the call.
             await self._ensure_managed_ready(model, cancel_check=cancel_check)
             api_key = settings.KLLM_GATEWAY_API_KEY or "sk-kllm-local"
+        elif provider == "openai_compatible":
+            # Some local OpenAI-compatible servers accept an empty key. LiteLLM
+            # still requires a value, so use a non-secret placeholder.
+            api_key = custom_api_key or "sk-no-key"
         else:
             api_key = await self._resolve_api_key(user_id, provider, api_key_id)
             if not api_key:
@@ -101,20 +249,56 @@ class LLMService:
         api_base = None
         if managed:
             api_base = f"{settings.KLLM_SERVER_URL.rstrip('/')}/v1"
+        elif provider == "openai_compatible":
+            api_base = custom_base_url
         elif provider == "ollama_cloud":
             api_base = "https://ollama.com/v1"
 
         try:
             # Removed asyncio.wait_for to ensure the system waits as long as needed
             # for the AI to complete its response without failing due to artificial limits.
-            response = await acompletion(
-                model=model_to_use,
-                messages=messages,
-                api_key=api_key,
-                api_base=api_base,
-                num_retries=1 if managed else 2,
-                timeout=None,  # Disable LiteLLM's internal timeout
-            )
+            request_kwargs: dict = {}
+            if max_tokens is not None and max_tokens > 0:
+                request_kwargs["max_tokens"] = int(max_tokens)
+            # One bounded call: the configured ceiling applies to the provider
+            # library itself (so it can cancel in-flight work) *and* to this
+            # await (so a library that ignores its own timeout still cannot
+            # hold the caller forever). Covers the first attempt, every bounded
+            # repair and every evidence pass, because all of them arrive here.
+            effective_timeout = provider_timeout_seconds()
+            if timeout is not None:
+                try:
+                    effective_timeout = min(effective_timeout, float(timeout))
+                except (TypeError, ValueError):
+                    pass
+
+            async def _invoke(**invoke_kwargs: Any) -> Any:
+                try:
+                    return await asyncio.wait_for(
+                        acompletion(
+                            model=model_to_use,
+                            messages=messages,
+                            api_key=api_key,
+                            api_base=api_base,
+                            num_retries=1 if managed else 2,
+                            timeout=effective_timeout,
+                            **invoke_kwargs,
+                        ),
+                        timeout=effective_timeout,
+                    )
+                except asyncio.CancelledError:
+                    # User cancellation / worker shutdown is never a provider
+                    # timeout: it propagates untouched.
+                    raise
+                except Exception as exc:
+                    if _is_timeout_exception(exc):
+                        raise ProviderCallTimeoutError(
+                            f"Provider {provider}/{display_model} exceeded the "
+                            f"configured time budget ({effective_timeout:g}s)."
+                        ) from exc
+                    raise
+
+            response = await _invoke(**request_kwargs)
 
             if isinstance(response, dict):
                 logger.warning(
@@ -137,14 +321,27 @@ class LLMService:
                 if hasattr(response, "usage") and response.usage:
                     input_tokens = getattr(response.usage, "prompt_tokens", 0) or 0
                     output_tokens = getattr(response.usage, "completion_tokens", 0) or 0
-                return content, input_tokens, output_tokens
-            return None, 0, 0
+                finish_reason = ""
+                try:
+                    raw_reason = getattr(response.choices[0], "finish_reason", None)
+                except (AttributeError, IndexError, TypeError):
+                    raw_reason = None
+                finish_reason = normalize_finish_reason(raw_reason)
+                return content, input_tokens, output_tokens, finish_reason
+            return None, 0, 0, ""
 
-        except TimeoutError:
-            raise RuntimeError(
-                f"LLM network connection to {provider}/{display_model} timed out unexpectedly."
-            )
+        except TimeoutError as exc:
+            # Defensive: a timeout that escaped the bounded invocation above is
+            # still a provider timeout, not an ordinary failure.
+            raise ProviderCallTimeoutError(
+                f"Provider {provider}/{display_model} exceeded the configured "
+                f"time budget ({provider_timeout_seconds():.0f}s)."
+            ) from exc
         except Exception as e:
+            if isinstance(e, ProviderCallTimeoutError):
+                # The typed budget error must reach the caller untouched, so it
+                # can be classified as a timeout instead of a generic failure.
+                raise
             error_str = str(e).lower()
             if managed:
                 raise RuntimeError(self._managed_error_message(e, display_model)) from e
@@ -243,8 +440,13 @@ class LLMService:
         temperature: float | None = None,
         max_tokens: int | None = None,
         surface: str = "review",
-    ) -> tuple[str, int, int]:
-        """Non-streaming kLLM Cloud call behind the shared approval gate."""
+    ) -> tuple[str, int, int, str]:
+        """Non-streaming kLLM Cloud call behind the shared approval gate.
+
+        Returns (content, prompt_tokens, completion_tokens, finish_reason): the
+        caller needs the provider's stop reason to tell a finished answer from
+        one the output limit cut short.
+        """
         from app.ai import kllm_cloud_client
         from app.services import kllm_cloud_service
 
@@ -268,7 +470,12 @@ class LLMService:
             temperature=temperature,
             timeout=float(timeout) if timeout else None,
         )
-        return result.content, result.prompt_tokens, result.completion_tokens
+        return (
+            result.content,
+            result.prompt_tokens,
+            result.completion_tokens,
+            str(getattr(result, "finish_reason", "") or "").lower(),
+        )
 
     def _managed_error_message(self, error: Exception, display_model: str) -> str:
         """Map managed kLLM errors to safe, user-facing messages.
@@ -367,70 +574,6 @@ class LLMService:
         ):
             yield item
 
-    async def complete_hosted(
-        self,
-        model: str,
-        messages: list[dict[str, Any]],
-        *,
-        max_tokens: int = 1024,
-        temperature: float | None = None,
-        timeout: float | None = None,
-        context_window: int | None = None,
-    ) -> tuple[str, int, int, str | None]:
-        """Non-streaming completion via the hosted Ollama client.
-
-        ``model`` is the bare Ollama name (the namespaced hosted key is resolved
-        by the caller). The caller must validate readiness with
-        hosted_ollama_service.ensure_model_ready() first; this never autoloads.
-        """
-        from app.ai import hosted_ollama_client
-
-        result = await hosted_ollama_client.hosted_ollama_client.complete(
-            model,
-            messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            timeout=timeout,
-            # Diagnostic only: lets a rejection log compare the prompt size with
-            # the runner's real window. Never sent upstream.
-            context_window=context_window,
-        )
-        # Same contract as complete_managed: the provider reason travels with
-        # the content instead of being replaced downstream.
-        return (
-            result.content,
-            result.prompt_tokens,
-            result.completion_tokens,
-            getattr(result, "finish_reason", None),
-        )
-
-    async def stream_hosted_completion(
-        self,
-        model: str,
-        messages: list[dict[str, Any]],
-        *,
-        max_tokens: int = 1024,
-        temperature: float | None = None,
-        context_window: int | None = None,
-    ) -> AsyncIterator[kllm_client.ContentDelta | kllm_client.StreamMeta]:
-        """Stream normalized hosted Ollama events as ContentDelta / StreamMeta.
-
-        Reuses the same event types as the kLLM pathway so the SSE contract is
-        unchanged. The caller must validate readiness first; this never
-        autoloads or persists data.
-        """
-        from app.ai import hosted_ollama_client
-
-        async for item in hosted_ollama_client.hosted_ollama_client.stream(
-            model,
-            messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            # Diagnostic only: see complete_hosted().
-            context_window=context_window,
-        ):
-            yield item
-
     async def complete_cloud(
         self,
         model: str,
@@ -471,7 +614,7 @@ class LLMService:
         temperature: float | None = None,
         request_id: str | None = None,
     ) -> AsyncIterator[Any]:
-        """Stream normalized kLLM Cloud events, same contract as kLLM/hosted."""
+        """Stream normalized kLLM Cloud events, same contract as kLLM."""
         from app.ai import kllm_cloud_client
 
         async for item in kllm_cloud_client.kllm_cloud_client.stream(
@@ -511,6 +654,36 @@ class LLMService:
             raise ManagedModelError(
                 exc.message, exc.reason_code or "kllm_error"
             ) from exc
+
+    async def _resolve_api_key_record(
+        self,
+        user_id: uuid.UUID,
+        provider: str,
+        api_key_id: str | None = None,
+    ):
+        """Resolve the credential row holding endpoint metadata.
+
+        Custom endpoints live in the existing api_keys table; there is no
+        parallel endpoint store. Exactly one selected/top valid credential is
+        returned, scoped to the caller, with no fallback to another row.
+        """
+        async with AsyncSessionLocal() as db:
+            if api_key_id:
+                try:
+                    key_uuid = uuid.UUID(api_key_id)
+                except (TypeError, ValueError):
+                    return None
+                record = await api_key_service.get_by_id(db, key_uuid)
+                if (
+                    record is None
+                    or record.user_id != user_id
+                    or record.provider != provider
+                    or not record.is_valid
+                    or not record.is_enabled
+                ):
+                    return None
+                return record
+            return await api_key_service.get_usable_key(db, user_id, provider)
 
     async def _resolve_api_key(
         self,
@@ -611,9 +784,9 @@ class LLMService:
         if canonical_model:
             return canonical_model.litellm_model_name, canonical_model
 
-        # kLLM is OpenAI-compatible (`/v1`), so LiteLLM uses the openai
-        # adapter with an explicit api_base.
-        if provider.lower() == "kllm":
+        # kLLM and user-configured endpoints are OpenAI-compatible (`/v1`),
+        # so LiteLLM uses the openai adapter with an explicit api_base.
+        if provider.lower() in {"kllm", "openai_compatible"}:
             return f"openai/{model.removeprefix('openai/')}", None
 
         if provider == "anthropic" and not model.startswith("anthropic/"):

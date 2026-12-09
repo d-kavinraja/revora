@@ -100,6 +100,27 @@ async def lifespan(app: FastAPI):
         yield
         return
 
+    # Local-first installs have no Alembic step, so the provider catalogue the
+    # migrations seed is inserted here instead (no-op when it already exists).
+    try:
+        from app.db.local_seed import seed_local_providers
+
+        async with AsyncSessionLocal() as db:
+            await seed_local_providers(db)
+    except Exception:
+        logger.exception("Local provider catalogue seed failed")
+
+    # Decide which storage backend is authoritative and, when a database was
+    # configured after the app had been running on local JSON, upgrade those
+    # records into PostgreSQL before anything reads them.
+    try:
+        from app.storage import coordinator
+
+        mode = await coordinator.run_startup_transition(AsyncSessionLocal)
+        logger.info("Storage backend: %s (%s)", mode.mode, mode.reason)
+    except Exception:
+        logger.exception("Storage transition check failed")
+
     # Fail reviews stuck in active statuses with no backing job so the
     # per-PR active-review lock is always released after a restart.
     try:
@@ -147,6 +168,13 @@ async def lifespan(app: FastAPI):
     sync_task = None
     if settings.SYNC_RECOVERY_INTERVAL_MINUTES > 0:
         sync_task = asyncio.create_task(sync_loop())
+
+    # Register the retrieval retrievers explicitly. Every process that can run a
+    # retrieval (review or local analysis) must have the same registry; relying
+    # on the review-pipeline import side effect left this process at zero.
+    from app.retrieval.init import initialize_retrieval_engine
+
+    initialize_retrieval_engine()
 
     worker_task = None
     if settings.REVIEW_WORKER_ENABLED:
@@ -210,18 +238,6 @@ async def lifespan(app: FastAPI):
             await kllm_client.aclose()
         except Exception:
             logger.exception("kLLM client shutdown failed")
-        try:
-            from app.ai import hosted_ollama_client
-
-            await hosted_ollama_client.aclose()
-        except Exception:
-            logger.exception("Hosted Ollama client shutdown failed")
-        try:
-            from app.services import hosted_monitor
-
-            await hosted_monitor.cancel_pending()
-        except Exception:
-            logger.exception("Hosted monitor shutdown failed")
 
 
 _is_dev = settings.APP_ENV in ("development", "testing")
@@ -244,7 +260,9 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.deps_flags import FeatureDisabledError
 from app.middleware.correlation import CorrelationIdMiddleware
+from app.middleware.github_gate import GitHubSessionGuardMiddleware
 from app.middleware.maintenance import MaintenanceMiddleware
+from app.middleware.storage_gate import StorageGateMiddleware
 from app.middleware.rate_limit import SlowAPIMiddleware, limiter
 from app.middleware.size_limit import OriginCheckMiddleware, RequestSizeLimitMiddleware
 
@@ -274,31 +292,15 @@ async def _feature_disabled_handler(request, exc: FeatureDisabledError) -> JSONR
 
 
 app.add_exception_handler(FeatureDisabledError, _feature_disabled_handler)
-
-from app.services.speech_errors import SpeechAPIError
-
-
-async def _speech_error_handler(request, exc: SpeechAPIError) -> JSONResponse:
-    """Speech failures are flat `{code, message}` and never cacheable."""
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"code": exc.code, "message": exc.message},
-        headers={
-            "Cache-Control": "no-store, max-age=0",
-            "Pragma": "no-cache",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
-
-
-app.add_exception_handler(SpeechAPIError, _speech_error_handler)
 # Maintenance gate: added FIRST so Starlette LIFO makes it the innermost
 # middleware — it executes after CORS/Correlation/SizeLimit/OriginCheck/
 # SlowAPI and immediately before route dispatch (§12.3 placement note).
+app.add_middleware(StorageGateMiddleware)
 app.add_middleware(MaintenanceMiddleware)
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(RequestSizeLimitMiddleware, max_upload_size=10 * 1024 * 1024)
+app.add_middleware(GitHubSessionGuardMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 # CORS is the outermost middleware (last added => first executed in
 # Starlette's LIFO order) so preflight OPTIONS requests are answered

@@ -57,7 +57,7 @@ export function toneForStatus(status: string | null | undefined): PillTone {
   if (['active', 'ok', 'healthy', 'success', 'completed', 'valid', 'enabled'].includes(normalized)) {
     return 'success';
   }
-  if (['pending', 'queued', 'running', 'stale', 'degraded', 'waiting', 'partial', 'disabled'].includes(normalized)) {
+  if (['pending', 'queued', 'running', 'completed_limited', 'stale', 'degraded', 'waiting', 'partial', 'disabled'].includes(normalized)) {
     return 'warning';
   }
   if (['missing', 'failed', 'invalid', 'down', 'error', 'timed_out', 'cancelled'].includes(normalized)) {

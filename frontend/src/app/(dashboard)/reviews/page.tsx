@@ -150,7 +150,9 @@ export default function ReviewsPage() {
   const prOptions = useMemo(() => {
     const prMap = new Map<string, { pr_number: number; title: string; repo: string }>();
     reviews.forEach((review) => {
-      if (review.pull_request) {
+      // Local reviews have no pull request number, so they never appear as a
+      // PR option; they stay visible under "All pull requests".
+      if (review.pull_request && review.pull_request.pr_number !== null) {
         const repoName = review.repository?.full_name || '';
         if (selectedRepo !== 'all' && repoName !== selectedRepo) {
           return;
@@ -200,7 +202,19 @@ export default function ReviewsPage() {
         const repo = (review.repository?.full_name || '').toLowerCase();
         const author = (review.pull_request?.author || '').toLowerCase();
         const prNum = `#${review.pull_request?.pr_number || ''}`;
-        if (!title.includes(q) && !repo.includes(q) && !author.includes(q) && !prNum.includes(q)) return false;
+        // Local reviews are searchable by source and by the branches reviewed.
+        const sourceLabel =
+          review.source === 'local'
+            ? `local changes ${review.local_changes?.base_ref ?? ''} ${review.local_changes?.head_ref ?? ''}`
+            : '';
+        if (
+          !title.includes(q) &&
+          !repo.includes(q) &&
+          !author.includes(q) &&
+          !prNum.includes(q) &&
+          !sourceLabel.includes(q)
+        )
+          return false;
       }
 
       // 3. Connected Repository Filter
@@ -318,7 +332,7 @@ export default function ReviewsPage() {
           {hasActiveFilters && (
             <button
               onClick={clearAllFilters}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-surface-1 border border-border text-muted-foreground hover:text-foreground hover:bg-white/[0.04] transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-surface-1 border border-border text-muted-foreground hover:text-foreground hover:bg-surface-3 transition-colors cursor-pointer"
             >
               <RotateCcw size={13} />
               Reset filters
@@ -330,7 +344,7 @@ export default function ReviewsPage() {
             className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors cursor-pointer ${
               showDateFilter || hasDateFilter
                 ? 'bg-brand/10 border-brand/30 text-brand'
-                : 'bg-surface-1 border-border text-muted-foreground hover:text-foreground hover:bg-white/[0.04]'
+                : 'bg-surface-1 border-border text-muted-foreground hover:text-foreground hover:bg-surface-3'
             }`}
           >
             <CalendarIcon size={15} />
@@ -439,7 +453,7 @@ export default function ReviewsPage() {
               className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                 filter === opt.value
                   ? 'bg-foreground text-background font-semibold'
-                  : 'bg-surface-1 border border-border text-muted-foreground hover:text-foreground hover:bg-white/[0.04]'
+                  : 'bg-surface-1 border border-border text-muted-foreground hover:text-foreground hover:bg-surface-3'
               }`}
             >
               {opt.label}

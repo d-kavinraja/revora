@@ -15,6 +15,7 @@ from app.indexing.call_graph import build_call_graph
 from app.indexing.config_graph import build_config_graph
 from app.indexing.db_graph import build_db_graph
 from app.indexing.dependency_graph import build_import_graph
+from app.indexing.file_graph import build_file_graph
 from app.indexing.metadata_generator import generate_metadata
 from app.indexing.models import CodeGraph, RepositoryIndex
 from app.indexing.module_graph import build_module_graph
@@ -66,6 +67,7 @@ class RepositoryIndexer:
             self._safe_build("db_graph", build_db_graph, repo_path),
             self._safe_build("config_graph", build_config_graph, repo_path),
             self._safe_build("test_graph", build_test_graph, repo_path),
+            self._safe_build("file_graph", build_file_graph, repo_path),
             return_exceptions=True,
         )
 
@@ -78,6 +80,7 @@ class RepositoryIndexer:
             "db_graph",
             "config_graph",
             "test_graph",
+            "file_graph",
         ]
 
         for i, (name, result) in enumerate(zip(graph_names, results)):

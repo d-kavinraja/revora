@@ -19,7 +19,7 @@ const STEPS = [
   {
     n: '3',
     title: 'Verified findings',
-    body: 'Every finding is checked against the repository before it is posted to the PR. Pick models per repo in Model Lab.',
+    body: 'Every finding is checked against the repository before it is posted to the PR. Pick models per repo in Settings.',
     cloud: ASSETS.CLOUD_B,
   },
 ] as const;

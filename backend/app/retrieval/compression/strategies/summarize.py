@@ -95,7 +95,7 @@ class SummarizeStrategy(BaseCompressionStrategy):
         try:
             import uuid
 
-            from app.ai.llm import llm_service
+            from app.ai.llm import llm_service, normalize_completion_result
 
             prompt = (
                 f"Summarize the following code file ({context.file_path}) "
@@ -104,10 +104,12 @@ class SummarizeStrategy(BaseCompressionStrategy):
                 f"```\n{content}\n```"
             )
 
-            response, _, _ = await llm_service.get_completion(
-                user_id=uuid.uuid4(),
-                provider="gemini",
-                messages=[{"role": "user", "content": prompt}],
+            response, _, _, _ = normalize_completion_result(
+                await llm_service.get_completion(
+                    user_id=uuid.uuid4(),
+                    provider="gemini",
+                    messages=[{"role": "user", "content": prompt}],
+                )
             )
 
             if response:

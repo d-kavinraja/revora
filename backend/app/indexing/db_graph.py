@@ -1,6 +1,7 @@
 import os
 import re
 
+from app.core.constants import filter_skip_dirs
 from app.indexing.models import CodeGraph, GraphEdge, GraphNode
 
 ORM_PATTERNS = {
@@ -31,9 +32,7 @@ def build_db_graph(repo_path: str) -> CodeGraph:
     graph = CodeGraph()
 
     for root, dirs, files in os.walk(repo_path):
-        dirs[:] = [
-            d for d in dirs if d not in {".git", "node_modules", "venv", "__pycache__"}
-        ]
+        dirs[:] = filter_skip_dirs(dirs)
         for f in files:
             if not f.endswith((".py", ".ts", ".js")):
                 continue
@@ -55,12 +54,15 @@ def build_db_graph(repo_path: str) -> CodeGraph:
                         if groups and groups[0]:
                             model_name = groups[0]
                             model_id = f"model:{model_name}:{rel_path}"
+                            line = content.count("\n", 0, m.start()) + 1
                             graph.nodes.append(
                                 GraphNode(
                                     id=model_id,
                                     type="table",
                                     name=model_name,
                                     file_path=rel_path,
+                                    line_start=line,
+                                    line_end=line,
                                     metadata={"orm": orm_name},
                                 )
                             )

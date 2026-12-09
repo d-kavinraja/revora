@@ -15,7 +15,7 @@ import { Pill } from '@/components/shared/pill';
 import { TextFilter } from '@/components/shared/text-filter';
 import { ModelIcon } from '@/components/ui/model-icon';
 import { ProviderBadge } from '@/components/ui/provider-brand';
-import { KLLM_MANAGEMENT_LABEL, REVORA_MANAGEMENT_LABEL } from '@/lib/chat-state';
+import { KLLM_MANAGEMENT_LABEL } from '@/lib/chat-state';
 import { ManagedByRevora } from '@/components/shared/managed-by-revora';
 import { useToast } from '@/components/ui/toaster';
 import { AdminPage, AdminSection } from '@/components/admin/page-shell';
@@ -234,11 +234,9 @@ export default function AdminModelsPage() {
                 const busy =
                   applyMutation.isPending && restoringKey === key;
                 const managementLabel =
-                  override.provider_slug === 'hosted-ollama'
-                    ? REVORA_MANAGEMENT_LABEL
-                    : override.provider_slug === 'kllm'
-                      ? KLLM_MANAGEMENT_LABEL
-                      : null;
+                  override.provider_slug === 'kllm'
+                    ? KLLM_MANAGEMENT_LABEL
+                    : null;
                 return (
                   <div
                     key={key}

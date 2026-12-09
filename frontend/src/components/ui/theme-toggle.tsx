@@ -20,7 +20,7 @@ export function ThemeToggle({
   return (
     <button
       onClick={toggleTheme}
-      className={`relative p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.06] hover:ring-1 hover:ring-border transition-all duration-150 cursor-pointer ${className ?? ''}`}
+      className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background cursor-pointer before:absolute before:-inset-1.5 before:content-[''] ${className ?? ''}`}
       aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
     >
       <AnimatePresence mode="wait" initial={false}>

@@ -20,11 +20,8 @@ from app.models.user import User
 from app.services.platform_settings import platform_settings_service
 
 #: User-facing fallback copy when a flag is not `enabled` and the admin has
-#: not configured a message (§11.2 gives Model Lab its own wording).
+#: not configured a message.
 DEFAULT_FLAG_MESSAGES: dict[str, str] = {
-    "model_lab": "Model Lab is temporarily unavailable while we update the service.",
-    "mouthmap": "MouthMap is temporarily unavailable while we update the service.",
-    "botaniq": "BotaniQ is temporarily unavailable while we update the service.",
     "chat": "Chat is temporarily unavailable while we update the service.",
     "kllm_cloud_page": (
         "kLLM Cloud is temporarily unavailable while we update the service."

@@ -16,7 +16,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.models.audit import AuditLog
 from app.models.github import Installation, Repository
@@ -100,7 +100,10 @@ class RepositoryService:
         repo_result = await db.execute(
             select(Repository).where(
                 Repository.id == repo_id,
-                Repository.installation_id.in_(install_ids),
+                or_(
+                    Repository.owner_id == user_id,
+                    Repository.installation_id.in_(install_ids),
+                ),
             )
         )
         repo = repo_result.scalars().first()
@@ -110,6 +113,14 @@ class RepositoryService:
         return {
             "id": str(repo.id),
             "full_name": repo.full_name,
+            "source_kind": repo.source_kind or "github",
+            "local_root_label": repo.local_root_label,
+            "source_metadata": repo.source_metadata or {},
+            "last_analyzed_at": (
+                repo.last_analyzed_at.isoformat()
+                if repo.last_analyzed_at
+                else None
+            ),
             "status": "removed" if repo.removed_at else "active",
             "removed_at": repo.removed_at.isoformat() if repo.removed_at else None,
             "reviews_enabled": repo.reviews_enabled,

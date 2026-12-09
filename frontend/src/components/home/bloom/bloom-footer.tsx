@@ -28,7 +28,7 @@ const IssueIcon = () => (
 );
 
 const FOOTER_LINKS = [
-  { label: 'Toolkit', href: '/model-lab', external: false },
+  { label: 'Dashboard', href: '/dashboard', external: false },
   { label: 'Docs', href: REVORA.github.readme, external: true },
   { label: 'Help', href: REVORA.github.issues, external: true },
   { label: 'License', href: REVORA.github.license, external: true },

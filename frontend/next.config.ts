@@ -7,8 +7,9 @@ const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: "security",
     // The /api/v1 rewrite uses httpxy, whose default proxy timeout is 30s.
-    // A queued speech request can legitimately take longer than that, so the
-    // proxy must outlast the backend's own 300s streaming read timeout.
+    // Long-running proxied requests (review and analysis streams) can
+    // legitimately take longer, so the proxy must outlast the backend's own
+    // 300s streaming read timeout.
     proxyTimeout: 610_000,
   },
   // Same-origin API proxy. The decision comes from the same module the

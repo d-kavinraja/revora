@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
+from app.api.v1.endpoints import chat as chat_endpoint
 from app.api.v1.endpoints import persistent_chat as persistent_endpoint
 from app.core.config import settings
 from app.models.persistent_chat import ChatConversation, ChatMessage, ChatTurnRevision
@@ -34,7 +36,18 @@ def test_persistent_chat_requires_auth(anon_client):
     assert response.status_code == 401
 
 
-async def test_modes_are_independent_and_legacy_flag_is_not_an_admin_gate(client, test_db):
+async def test_modes_are_independent_and_legacy_flag_is_not_an_admin_gate(
+    client, test_db, monkeypatch
+):
+    # Chat validation opens its own short-lived DB session so streams are not
+    # pinned to a request dependency. Point that session factory at the test
+    # database; otherwise the route reads the developer database by design.
+    @asynccontextmanager
+    async def test_session():
+        yield test_db
+
+    monkeypatch.setattr(chat_endpoint, "AsyncSessionLocal", test_session)
+
     await enable_persistent(test_db)
     await platform_settings_service.set_chat_modes(
         test_db, {"temporary_enabled": False, "persistent_enabled": True}

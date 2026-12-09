@@ -38,7 +38,7 @@ export function ConfirmDialog({
   const confirmCls =
     tone === 'danger'
       ? 'border-transparent bg-error text-white hover:opacity-90'
-      : 'border-transparent bg-brand text-brand-foreground hover:bg-brand-hover';
+      : 'border-transparent bg-brand-solid text-brand-foreground hover:bg-brand-solid-hover';
 
   return (
     <Modal

@@ -2,6 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { api } from '@/lib/api';
+import { useLocalMode } from '@/lib/use-local-mode';
+import { LocalUsageView } from '@/components/analytics/local-usage-view';
 import { Activity, AlertTriangle, ArrowLeftRight, Coins, Hash, Timer, Zap } from 'lucide-react';
 import { KpiTile, StatGroup } from '@/components/admin/metrics';
 import { PageHeader } from '@/components/shared/page-header';
@@ -47,7 +50,30 @@ function mergeOptions(
   return unchanged ? previous : sorted;
 }
 
-export default function UsageAnalyticsPage() {
+export default function UsagePage() {
+  return useLocalMode() ? <LocalUsagePage /> : <UsageAnalyticsPage />;
+}
+
+/** Local Workspace mode: telemetry computed from this machine's real runs. */
+function LocalUsagePage() {
+  const { data, isPending } = useQuery({
+    queryKey: ['workspace', 'local', 'usage'],
+    queryFn: () => api.getLocalUsage(),
+    staleTime: 15_000,
+    retry: 1,
+  });
+  if (isPending) {
+    return (
+      <div className="space-y-4">
+        <SkeletonCard />
+        <SkeletonList count={4} />
+      </div>
+    );
+  }
+  return <LocalUsageView data={data} />;
+}
+
+function UsageAnalyticsPage() {
   const controller = useAnalyticsRange();
   const { range } = controller;
   const [filters, setFilters] = useState<UsageFilterSelection>({
