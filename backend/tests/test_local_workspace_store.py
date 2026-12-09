@@ -169,7 +169,7 @@ def test_store_survives_a_corrupt_document(store):
 def test_embedded_sqlite_lives_in_the_workspace_directory(store, tmp_path):
     url = local_database_url()
     assert "sqlite+aiosqlite" in url
-    assert str(tmp_path) in url.replace("/", "\\")
+    assert str(tmp_path).replace("\\", "/") in url.replace("\\", "/")
 
 
 def test_usage_events_are_bounded_and_filterable(store):

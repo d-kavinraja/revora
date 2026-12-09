@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from app.core.config import settings
@@ -142,15 +144,7 @@ def test_browse_rejects_symlink_escape_and_hides_escaping_entries(
     except (OSError, NotImplementedError):
         # Windows without developer mode: a directory junction needs no
         # privilege and exercises the same escape check.
-        import subprocess
-
-        made = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if made.returncode != 0:
+        if not _make_junction(link, outside):
             pytest.skip("symlinks and junctions unavailable on this host")
     _enable(monkeypatch, [allowed])
 
@@ -233,9 +227,20 @@ def test_browse_helper_rejects_unc_directly(monkeypatch, tmp_path):
 
 
 def _make_junction(link, target) -> bool:
-    """Create a directory junction (needs no privilege on Windows)."""
+    """Link ``target`` at ``link``: a symlink on POSIX, a junction on Windows
+    (where junctions need no privilege and exercise the same escape check)."""
+    if os.name != "nt":
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+        return True
+
+    import shutil
     import subprocess
 
+    if shutil.which("cmd") is None:
+        return False
     made = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,

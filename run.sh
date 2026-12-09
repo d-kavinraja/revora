@@ -1077,11 +1077,15 @@ start_in_group() {
   local dir="$1" pidfile="$2" out="$3" err="$4"
   shift 4
 
-  # Job control makes the background job a group leader even without setsid.
-  set -m 2>/dev/null || true
   if [[ "$HAVE_SETSID" -eq 1 ]]; then
+    # setsid makes the child a session/group leader itself. Job control must
+    # NOT be enabled here: with `set -m` the subshell is already a group
+    # leader, so setsid forks and $! points at the short-lived parent instead
+    # of the real service process.
     ( cd "$dir" && exec setsid "$@" ) >"$out" 2>"$err" &
   else
+    # Job control makes the background job a group leader without setsid.
+    set -m 2>/dev/null || true
     ( cd "$dir" && exec "$@" ) >"$out" 2>"$err" &
   fi
   local pid=$!

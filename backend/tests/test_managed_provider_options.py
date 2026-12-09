@@ -223,6 +223,9 @@ async def test_available_models_keeps_local_kllm_on_its_own_source(test_db, anon
     await _seed_provider(test_db, "kllm", managed=True, priority=1)
     await _seed_provider(test_db, "kllm-cloud", managed=True, priority=2)
     _patch_cloud(monkeypatch)
+    # The endpoint only serves the local kLLM catalogue when the operator has
+    # enabled that provider; do not depend on the developer's .env for it.
+    monkeypatch.setattr(config_module.settings, "KLLM_ENABLED", True, raising=False)
 
     local_option = {
         "model_name": "local-chat",

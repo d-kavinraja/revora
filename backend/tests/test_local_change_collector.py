@@ -273,8 +273,13 @@ async def test_symlink_outside_workspace_is_excluded(tmp_path):
     except (OSError, NotImplementedError):
         pytest.skip("symlink creation requires privileges")
 
+    # A legitimate change alongside the symlink: the symlink alone would be
+    # excluded and leave an empty (correctly rejected) change set.
+    (path / "legit.txt").write_text("visible change\n", encoding="utf-8")
+
     changes = await collect_changes(str(path), "main")
 
+    assert "visible change" in changes.diff_text
     assert "top secret" not in changes.diff_text
     assert all(f["path"] != "leak.txt" for f in changes.files)
 
