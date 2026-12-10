@@ -499,7 +499,20 @@ export function PersistentChatShell({
           contextOpen={contextOpen}
           onContextOpenChange={(open) => setOpenMenu(open ? 'context' : null)}
           onRefreshModels={() => { void catalog.refetch(); }}
-          sessionSlot={(
+          rightSlot={(
+            <button
+              type="button"
+              onClick={() => { setActiveId(null); setEditingMessageId(null); setRenamingId(null); setConfirm(null); }}
+              disabled={!enabled}
+              className="chat-ink inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition hover:bg-muted/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 md:h-8"
+              aria-label="New persistent chat"
+              title={enabled ? 'New persistent chat' : 'Persistent Chat is read-only'}
+            >
+              <Plus size={15} />
+              <span className="hidden sm:inline">New chat</span>
+            </button>
+          )}
+          sessionSlot={(conversations.data?.length ?? 0) > 0 ? (
             <PersistentChatTabs
               items={(conversations.data ?? []).map((item, index) => ({
                 id: item.id,
@@ -511,11 +524,12 @@ export function PersistentChatShell({
               onDelete={(id) => { void remove(id); }}
               onNew={() => { setActiveId(null); setEditingMessageId(null); setRenamingId(null); setConfirm(null); }}
             />
-          )}
+          ) : undefined}
         />
 
+        {(conversations.data?.length ?? 0) > 0 ? (
         <nav aria-label="Persistent conversations" className="hidden w-full shrink-0 border-b border-border/60 bg-background/85 backdrop-blur-md md:block">
-          <div className="flex w-full items-center gap-1.5 px-3 py-1.5 md:px-6">
+          <div className="flex w-full items-center gap-1.5 px-3 py-1 md:px-6">
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:thin]">
               {(conversations.data ?? []).map((item, index) => {
                 const active = activeId === item.id;
@@ -526,7 +540,7 @@ export function PersistentChatShell({
                       type="button"
                       onClick={() => { setActiveId(item.id); setEditingMessageId(null); setRenamingId(null); setConfirm(null); }}
                       aria-current={active ? 'page' : undefined}
-                      className="max-w-[170px] truncate px-3 py-2 pr-8 text-left text-[13px] font-medium md:max-w-[220px]"
+                      className="max-w-[170px] truncate px-3 py-1.5 pr-8 text-left text-[13px] font-medium md:max-w-[220px]"
                       title={title}
                     >
                       {title}
@@ -544,19 +558,9 @@ export function PersistentChatShell({
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => { setActiveId(null); setEditingMessageId(null); setRenamingId(null); setConfirm(null); }}
-              disabled={!enabled}
-              className="chat-ink ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition hover:bg-muted/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
-              aria-label="New persistent chat"
-              title={enabled ? 'New persistent chat' : 'Persistent Chat is read-only'}
-            >
-              <Plus size={15} />
-              <span className="hidden sm:inline">New chat</span>
-            </button>
           </div>
         </nav>
+        ) : null}
 
         <div
           ref={messageListRef}

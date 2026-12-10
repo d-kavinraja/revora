@@ -243,7 +243,7 @@ export function Sidebar() {
         }`}
         style={{ top: 'var(--revora-announcement-height, 0px)', height: 'calc(100dvh - var(--revora-announcement-height, 0px))' }}
       >
-        <div className={`p-4 border-b border-sidebar-border flex items-center ${collapsed ? 'justify-center' : 'justify-between'}`}>
+        <div className={`h-16 px-4 border-b border-sidebar-border flex items-center ${collapsed ? 'justify-center' : 'justify-between'}`}>
           {!collapsed && (
             <div className="flex items-center gap-2.5 min-w-0">
               <Image

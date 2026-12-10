@@ -281,8 +281,10 @@ test('chat top bar keeps model badge after mode switcher on the left', () => {
   assert.ok(switchIndex >= 0, 'ChatTopBar should render ChatModeSwitch');
   assert.ok(badgeIndex >= 0, 'ChatTopBar should render ModelIdentityBadge');
   assert.ok(switchIndex < badgeIndex, 'ModelIdentityBadge should come after ChatModeSwitch');
-  assert.match(chatTopBar, /md:flex-row/);
-  assert.match(chatTopBar, /md:justify-between/);
+  // Row 1 is the flex row itself: justify-between, and h-16 on desktop so its
+  // bottom edge aligns with the sidebar logo header.
+  assert.match(chatTopBar, /justify-between/);
+  assert.match(chatTopBar, /md:h-16/);
 });
 
 test('chat sub-header controls remain visible on mobile', () => {

@@ -168,8 +168,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </>
         )}
         {/* Blocks /local-repositories and every other data route while a
-            PostgreSQL -> JSON export is outstanding; renders nothing otherwise. */}
-        <div className="px-4 pt-3 sm:px-6">
+            PostgreSQL -> JSON export is outstanding; renders nothing otherwise.
+            On /chat the wrapper is `contents` so an idle gate leaves no
+            padding above the full-bleed chat header. */}
+        <div className={isChat ? 'contents' : 'px-4 pt-3 sm:px-6'}>
           <StorageMigrationGate />
         </div>
         <LocalModeGuard>

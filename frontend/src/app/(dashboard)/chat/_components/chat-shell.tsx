@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownIcon, Trash2Icon } from 'lucide-react';
+import { ArrowDownIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 
 import { api } from '@/lib/api';
 import {
@@ -999,19 +999,33 @@ export function ChatShell({
           onContextOpenChange={(open) => setOpenMenu(open ? 'context' : null)}
           onRefreshModels={() => { void statusQuery.refetch(); }}
           rightSlot={(
-            <button
-              type="button"
-              onClick={() => activeChat && onClearChat(activeChat.id)}
-              disabled={!activeChat || activeChat.messages.length === 0 || isGenerating}
-              className="chat-ink inline-flex h-10 min-h-8 min-w-8 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border/60 text-xs transition hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 md:h-8 md:w-auto"
-              aria-label="Clear chat"
-              title="Clear chat"
-            >
-              <Trash2Icon size={14} />
-              <span className="hidden sm:inline">Clear</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => activeChat && onClearChat(activeChat.id)}
+                disabled={!activeChat || activeChat.messages.length === 0 || isGenerating}
+                className="chat-ink inline-flex h-10 min-h-8 min-w-8 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border/60 text-xs transition hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 md:h-8 md:w-auto"
+                aria-label="Clear chat"
+                title="Clear chat"
+              >
+                <Trash2Icon size={14} />
+                <span className="hidden sm:inline">Clear</span>
+              </button>
+              {chats.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={onNewChat}
+                  disabled={!canCreate}
+                  className="chat-ink inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border/60 transition hover:bg-muted/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 md:h-8 md:w-8"
+                  aria-label="New chat"
+                  title={canCreate ? "New chat" : "Maximum temporary chats reached"}
+                >
+                  <PlusIcon size={16} />
+                </button>
+              ) : null}
+            </>
           )}
-          sessionSlot={(
+          sessionSlot={chats.length > 0 ? (
             <ChatTabs
               chats={chats}
               activeId={activeId}
@@ -1024,22 +1038,24 @@ export function ChatShell({
               onStop={stopChat}
               bare
             />
-          )}
+          ) : undefined}
         />
 
-        <div className="hidden md:block">
-          <ChatTabs
-            chats={chats}
-            activeId={activeId}
-            canCreate={canCreate}
-            generatingChatIds={Object.keys(streaming)}
-            panelIdBase={panelIdBase}
-            onSelect={onSelectChat}
-            onNew={onNewChat}
-            onDelete={onDeleteChat}
-            onStop={stopChat}
-          />
-        </div>
+        {chats.length > 0 ? (
+          <div className="hidden md:block">
+            <ChatTabs
+              chats={chats}
+              activeId={activeId}
+              canCreate={canCreate}
+              generatingChatIds={Object.keys(streaming)}
+              panelIdBase={panelIdBase}
+              onSelect={onSelectChat}
+              onNew={onNewChat}
+              onDelete={onDeleteChat}
+              onStop={stopChat}
+            />
+          </div>
+        ) : null}
 
         <div
           id={activeIndex >= 0 ? `${panelIdBase}-panel-${activeIndex}` : undefined}

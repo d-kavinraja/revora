@@ -42,7 +42,7 @@ export function ChatTabs({
 
   return (
     <div className={cn("w-full shrink-0", !bare && "border-b border-border/60 bg-background/85 backdrop-blur-md")}>
-      <div className={cn("flex w-full items-center gap-1.5", bare ? "py-0" : "py-1.5 px-4 md:px-6")}>
+      <div className={cn("flex w-full items-center gap-1.5", bare ? "py-0" : "py-1 px-4 md:px-6")}>
         <div
           className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:thin]"
           role="tablist"
@@ -68,7 +68,7 @@ export function ChatTabs({
                   aria-selected={active}
                   aria-controls={bare ? undefined : `${panelIdBase}-panel-${index}`}
                   onClick={() => onSelect(chat.id)}
-                  className="flex max-w-[170px] items-center gap-2 px-3 py-2 pr-8 text-left text-[13px] md:max-w-[220px]"
+                  className="flex max-w-[170px] items-center gap-2 px-3 py-1.5 pr-8 text-left text-[13px] md:max-w-[220px]"
                   title={title}
                 >
                   {generating ? (

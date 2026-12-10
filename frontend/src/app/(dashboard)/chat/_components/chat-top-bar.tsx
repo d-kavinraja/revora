@@ -43,10 +43,12 @@ export function ChatTopBar({
   const keyboardOpen = useChatKeyboard();
 
   return (
-    <div className="w-full shrink-0 relative z-30 border-b border-border/60 bg-background/85 backdrop-blur-md">
-      <div className="px-4 py-2 md:flex-row md:items-center md:justify-between md:px-6 md:py-2.5">
-        {/* Row 1 — mode selector and status/action controls. */}
-        <div className="flex items-center justify-between gap-2">
+    <div className="w-full shrink-0 relative z-30 border-b border-border/60 bg-background/85 backdrop-blur-md md:border-b-0">
+      <div className="px-4 py-1.5 md:px-6 md:py-0">
+        {/* Row 1 — mode selector and status/action controls. On desktop this row
+            is h-16 so its bottom edge aligns with the sidebar logo header; the
+            conversation tab strip below owns the single bottom border. */}
+        <div className="flex items-center justify-between gap-2 md:h-16">
           <div className="flex min-w-0 items-center gap-2">
             <div className="hidden min-w-0 shrink md:block">{title}</div>
             {onModeChange ? (
@@ -85,19 +87,23 @@ export function ChatTopBar({
           </div>
         </div>
 
-        {/* Row 2 — chats only; collapses automatically when the keyboard opens. */}
-        <div
-          aria-hidden={keyboardOpen}
-          className={`overflow-hidden transition-[max-height,opacity] duration-200 ease-in-out motion-reduce:transition-none md:hidden ${
-            keyboardOpen
-              ? 'pointer-events-none max-h-0 opacity-0'
-              : 'max-h-14 opacity-100'
-          }`}
-        >
-          <div className="flex min-w-0 items-center justify-between gap-2 pt-2">
-            {sessionSlot}
+        {/* Row 2 — chats only; collapses automatically when the keyboard opens.
+            Not rendered at all when there is no session slot (e.g. zero open
+            conversations), so no empty strip remains below the header row. */}
+        {sessionSlot ? (
+          <div
+            aria-hidden={keyboardOpen}
+            className={`overflow-hidden transition-[max-height,opacity] duration-200 ease-in-out motion-reduce:transition-none md:hidden ${
+              keyboardOpen
+                ? 'pointer-events-none max-h-0 opacity-0'
+                : 'max-h-14 opacity-100'
+            }`}
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2 pt-1.5">
+              {sessionSlot}
+            </div>
           </div>
-        </div>
+        ) : null}
       </div>
     </div>
   );
