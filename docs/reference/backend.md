@@ -1,0 +1,108 @@
+# Backend reference
+
+This is a curated map of the API surface and the core data model. It is not a
+replacement for the generated OpenAPI schema: in development, run the backend
+and open `http://localhost:8000/docs` (or `/openapi.json`). In production the
+docs routes are disabled (`backend/app/main.py`).
+
+## API route map
+
+All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
+
+| Prefix | Area | Source |
+| --- | --- | --- |
+| `/webhooks` | GitHub webhooks (HMAC-verified) | `endpoints/webhooks.py` |
+| `/auth` | Login, register, local session, OAuth, me, logout, onboarding | `endpoints/auth.py` |
+| `/workspace` | Workspace state | `endpoints/workspace.py` |
+| `/repositories` | GitHub + local repository CRUD, sync, review policy | `endpoints/repositories.py` |
+| `/repositories/local/...`, `/reviews/...` | Local Review routes (full paths) | `endpoints/local_reviews.py` |
+| `/reviews` | Review CRUD | `endpoints/reviews.py` |
+| `/reviews/stream` | SSE progress | `endpoints/review_stream.py` (registered before `/reviews/{id}`) |
+| `/reviews` (lifecycle) | Rerun, retry, restart, history, timeline (cancel is `POST /reviews/{id}/cancel`) | `endpoints/review_lifecycle.py`, `endpoints/reviews.py` |
+| `/reviews/...` | Findings, feedback, story, test intelligence | `endpoints/review_workspace.py` |
+| `/dashboard` | Dashboard aggregates | `endpoints/dashboard.py` |
+| `/api-keys` | BYOK key CRUD, health, probe | `endpoints/api_keys.py` |
+| `/providers` | Provider registry for users | `endpoints/providers.py` |
+| `/routing` | Routes, recommendations, preferences | `endpoints/routing.py` |
+| `/platform` | Public flags, announcements, chat modes, status | `endpoints/platform.py` |
+| `/storage` | Storage status and migrations | `endpoints/storage.py` |
+| `/health` | Provider health, failovers, circuit breakers | `endpoints/health.py` |
+| `/chat` | Temporary chat catalog + completions | `endpoints/chat.py` |
+| `/persistent-chat` | Conversations, messages, edit, regenerate | `endpoints/persistent_chat.py` |
+| `/kllm` | kLLM user surface | `endpoints/kllm.py` |
+| `/kllm-cloud` | kLLM Cloud user surface | `endpoints/kllm_cloud.py` |
+| `/cost` | Cost summaries | `endpoints/cost.py` |
+| `/verify` | Verification endpoints | `endpoints/verification.py` |
+| `/analytics`, `/platform-analytics` | Usage/analytics dashboards | `endpoints/analytics_read.py`, `endpoints/analytics.py` |
+| `/platform-usage` | Usage records | `endpoints/usage.py` |
+| `/admin` | Admin console API (separate auth) | `endpoints/admin/` |
+| `/operations` | Operational actions | `endpoints/operations.py` |
+| `/ui/settings` | UI settings | `endpoints/ui_settings.py` |
+
+Health endpoints outside the API prefix:
+
+- `GET /api/v1/health` — static process health.
+- `GET /readyz` — readiness used by orchestrators/Compose.
+- Liveness/readiness are exempt from the storage gate.
+
+## Auth and ownership
+
+- User sessions resolve through `app/core/deps.py`
+  (`get_current_user`, `get_current_session`, `get_current_user_for_stream`).
+- Owner checks use the repository ownership predicates: direct `owner_id` or the
+  GitHub installation owner. Local rows are directly owned.
+- Admin routes use `app/core/deps_admin.py` and `app/services/admin_auth.py`.
+
+See [auth-and-security.md](../architecture/auth-and-security.md).
+
+## Core models
+
+`backend/app/models/` contains one module per domain. The ones most changes
+touch:
+
+| Module | Models / purpose |
+| --- | --- |
+| `user.py` | User accounts and settings |
+| `github.py` | GitHub installations, repositories, pull requests |
+| `review.py` | Reviews and review history |
+| `execution.py` | Review executions and immutable execution context |
+| `verification.py` | Verification results and findings |
+| `local_review.py` | Local Review snapshots |
+| `local_storage.py` | Local storage documents/state helpers |
+| `persistent_chat.py` | Conversations, messages, revisions |
+| `provider.py` | Provider registry |
+| `api_key.py` | Encrypted provider keys and health |
+| `discovered_model.py` | Discovered models and overrides |
+| `platform.py` | Feature flags, chat modes, maintenance, announcements |
+| `admin.py`, `audit.py` | Admin users and audit log |
+| `token_usage.py` | Token/cost accounting |
+| `observability.py`, `timeline.py` | Execution telemetry/timeline |
+| `sync_run.py` | Repository sync runs |
+| `webhook_delivery.py` | Webhook delivery tracking |
+| `workspace.py`, `organization.py`, `team.py` | Workspace/team scaffolding |
+
+## Data rules
+
+- `Repository` is the single source of truth for GitHub and local sources;
+  `source_kind` is `github` or `local_fs`.
+- `Review` may have a nullable `pr_id`; `source` is `github` or `local`.
+- `ReviewExecution` records the immutable provider/model/key-source context and
+  timeline.
+- `local_review_snapshots` stores the collected diff and digest per execution
+  (`execution_id` unique).
+- Owner-scoped rows must be queried through the owner predicates; never trust an
+  ID alone.
+- Schema changes require an Alembic revision under
+  `backend/alembic/versions/`.
+
+See [storage-and-database.md](../architecture/storage-and-database.md) and
+[review-engine.md](../architecture/review-engine.md).
+
+## Storage and migration behavior
+
+- `GET /api/v1/storage/status`
+- `POST /api/v1/storage/migrate-from-postgres`
+- `POST /api/v1/storage/migrate-to-postgres`
+
+While a migration is outstanding, data routes return `503
+MIGRATION_REQUIRED`; health and storage routes stay reachable.

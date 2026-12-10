@@ -1,8 +1,9 @@
 # kLLM Cloud in automatic Review routing (F-09)
 
-Status: documentation only. It records the current implementation so the
-product owner can decide whether automatic Cloud selection is acceptable
-before kLLM Cloud is enabled in production.
+Status: **product decision pending**. This document records the current
+implementation so the product owner can decide whether automatic Cloud
+selection is acceptable before kLLM Cloud is enabled in production. It is not a
+statement that automatic Cloud Review routing is settled.
 
 ## Current behaviour
 

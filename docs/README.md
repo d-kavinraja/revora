@@ -1,53 +1,81 @@
 # Revora Documentation
 
-Deep dives into Revora's engine internals, features, providers, and operations.
-The [root README](../README.md) is the entry point for install, quick start, and architecture overview.
+As-built documentation for Revora's architecture, features, providers, and
+operations. The [root README](../README.md) is the entry point for install,
+quick start, and the product overview.
+
+Docs describe **what the code does**, not what a plan intended. If a page and
+the source disagree, the code wins — fix the page. Every as-built page cites
+the modules it describes.
+
+For coding agents, start with the root [AGENTS.md](../AGENTS.md).
 
 ## Architecture
 
-Engine-level design notes — how a review or chat request flows through the system.
-
 | Document | What it covers |
 |---|---|
-| [Context Retrieval Engine](architecture/context-retrieval.md) | How repository context is selected and assembled for a review/chat request. |
-| [Ranking Engine](architecture/ranking.md) | How candidate context and findings are ranked. |
-| [Token Budget Engine](architecture/token-budget.md) | How prompt size is budgeted across context, history, and instructions. |
-| [Compression Engine](architecture/compression.md) | How oversized context is compressed to fit the budget. |
-| [Caching Strategy](architecture/cache-strategy.md) | What is cached, where, and for how long. |
-| [Prompt Builder Engine — Implementation Plan](architecture/prompt_builder_engine_plan.md) | Design/implementation plan for the prompt builder module. |
-| [Unified deployment](architecture/unified-deployment.md) | Cloud, self-hosted, and developer-local deployment modes, capability matrix, and limitations. |
-| [Unified repository sources](architecture/unified-repository-sources.md) | GitHub and local filesystem repository ownership, validation, and API behavior. |
-| [Model endpoints](architecture/model-endpoints.md) | OpenAI-compatible provider endpoints, discovery, and deployment-aware URL validation. |
+| [Overview](architecture/overview.md) | Module map, runtime topology, request flows, and boundaries. |
+| [Review engine](architecture/review-engine.md) | The 9-stage pipeline, worker, SSE, verification, and publish. |
+| [Context engine](architecture/context-engine.md) | Retrieval, ranking, compression, token budgets, and caching (as built). |
+| [Storage and database](architecture/storage-and-database.md) | Local-first SQLite/JSON, PostgreSQL, transitions, backups, migrations. |
+| [Providers and routing](architecture/providers-and-routing.md) | BYOK providers, key storage, routing modes, managed kLLM, custom endpoints. |
+| [Auth and security](architecture/auth-and-security.md) | Sessions, ownership, middleware, SSRF, webhook and content guards. |
+| [Unified deployment](architecture/unified-deployment.md) | Cloud, self-hosted, and developer-local modes; capability matrix. |
+| [Unified repository sources](architecture/unified-repository-sources.md) | GitHub and local filesystem ownership, validation, and API behavior. |
+
+The former pages `context-retrieval.md`, `ranking.md`, `token-budget.md`,
+`compression.md`, `cache-strategy.md`, and `model-endpoints.md` are kept as
+short redirects only; their content now lives in
+[context-engine.md](architecture/context-engine.md) and
+[providers-and-routing.md](architecture/providers-and-routing.md).
 
 ## Features
 
 | Document | What it covers |
 |---|---|
-| [kLLM Cloud in automatic Review routing (F-09)](features/kllm-cloud-review-routing.md) | Behavior of the kLLM Cloud relay inside automatic Review routing. |
-| [Review workspace](features/review-workspace.md) | Findings, reviewer feedback, story mode, test intelligence, and repository review policy. |
-| [Local Review](features/local-review.md) | Reviewing uncommitted changes in a local Git checkout with the existing review engine. |
+| [Review workspace](features/review-workspace.md) | Findings, feedback, story mode, test intelligence, review policy. |
+| [Local Review](features/local-review.md) | Reviewing uncommitted changes in a local Git checkout with the same engine. |
+| [Chat](features/chat.md) | Temporary vs persistent chat, limits, streaming, chat modes. |
+| [Admin platform](features/admin-platform.md) | Feature flags, chat modes, maintenance, announcements, oversight. |
+| [kLLM Cloud in automatic Review routing](features/kllm-cloud-review-routing.md) | Behavior of the kLLM Cloud relay inside automatic Review routing. **Status: product decision pending.** |
 
 ## Providers
 
 | Document | What it covers |
 |---|---|
-| [Groq Provider](providers/groq-provider.md) | BYOK integration notes for Groq. |
+| [Groq provider](providers/groq-provider.md) | BYOK integration notes for Groq. |
 
-## Plans
+Provider selection is deployment-neutral; see
+[providers-and-routing.md](architecture/providers-and-routing.md) for the
+catalogue and routing rules.
 
-Historical planning documents. Kept for design context — cross-check claims against current code.
+## Development and testing
 
 | Document | What it covers |
 |---|---|
-| [BYOK LLM Orchestrator — Phased Implementation Plan](plans/byok-orchestrator-plan.md) | Original phased plan for the BYOK orchestrator. |
+| [Testing](development/testing.md) | Backend/frontend test commands, fixtures, CI, and test-writing rules. |
+| [Backend reference](reference/backend.md) | API route map, auth/ownership, and the core data model. |
+| [Frontend guide](../frontend/README.md) | Route groups, edge proxy, API transport, BFF, and streaming. |
 
 ## Operations
 
 | Document | What it covers |
 |---|---|
-| [Review worker concurrency](operations/WORKER_CONCURRENCY.md) | Tuning review worker concurrency locally and in Compose. |
+| [Troubleshooting](operations/troubleshooting.md) | Health, storage gate, worker, SSE, providers, Compose, logs. |
+| [Review worker concurrency](operations/WORKER_CONCURRENCY.md) | Tuning worker concurrency locally and in Compose. |
+
+## Historical plans
+
+Design intent from an earlier point in time, kept for context. Do not treat
+these as current behavior; cross-check everything against the source.
+
+| Document | What it covers |
+|---|---|
+| [Archive index](archive/README.md) | Why these documents are archived and what replaced them. |
+| [BYOK LLM Orchestrator plan](archive/byok-orchestrator-plan.md) | Original phased plan for the BYOK orchestrator (now implemented). |
+| [Prompt Builder Engine plan](archive/prompt-builder-engine-plan.md) | Original design for the prompt builder module (now evolved). |
 
 ## Security audit artifacts
 
 `security-audit/` holds local-only audit run outputs and is intentionally not
-tracked in Git.
+tracked in Git. It is not part of the documentation set and may be stale.

@@ -49,3 +49,12 @@ Duplicate local connections for the same owner and normalized path return
 
 Errors are sanitized. Responses expose status, counts, duration, and a safe
 root label, never raw filesystem paths or stack traces.
+
+## Related
+
+- [Storage and database](storage-and-database.md) — local-first storage,
+  ownership, and migrations.
+- [Auth and security](auth-and-security.md) — owner-scoped access and path
+  validation.
+- [Local Review](../features/local-review.md) — the review flow built on local
+  sources.

@@ -37,7 +37,7 @@ services:
     ports:
       - "8000:8000"
     env_file:
-      - .env.instabox
+      - .env
     environment:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-revora}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-revora_db}
       - REDIS_URL=redis://redis:6379/0
@@ -65,7 +65,7 @@ services:
     volumes:
       - ./backend:/app
     env_file:
-      - .env.instabox
+      - .env
     environment:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-revora}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-revora_db}
       - REDIS_URL=redis://redis:6379/0
@@ -96,6 +96,11 @@ services:
     ports:
       - "3000:3000"
     environment:
+      # The dev stack serves the UI to the host browser, which reaches the
+      # backend through the published port. Proxy mode would resolve
+      # BACKEND_ORIGIN inside this container (where :8000 is not the API), so
+      # opt into direct mode explicitly. Production uses the proxy instead.
+      NEXT_PUBLIC_USE_API_PROXY: "false"
       NEXT_PUBLIC_API_URL: "http://localhost:8000/api/v1"
     depends_on:
       - backend

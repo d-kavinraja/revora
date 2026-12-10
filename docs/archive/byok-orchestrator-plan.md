@@ -1,3 +1,9 @@
+> **Status: historical plan - not as-built documentation.**
+> BYOK LLM Orchestrator - historical implementation plan.
+> It records the design intent at the time it was written and may diverge from the current code.
+> Cross-check every claim against the source; current behaviour is documented in
+> [docs/README.md](../README.md) (architecture and features sections).
+
 # Revora BYOK LLM Orchestrator — Phased Implementation Plan
 
 ## Executive Summary

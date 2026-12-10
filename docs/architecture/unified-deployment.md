@@ -6,9 +6,9 @@ the same code and differ only in configuration and the capabilities the host
 can actually provide.
 
 ```text
-clone/install Revora -> configure .env -> start the existing deployment
--> connect GitHub and/or local repositories -> configure model providers
--> use the capabilities enabled by this deployment
+clone/install Revora -> configure backend/.env (launcher) or root .env (Compose)
+-> start the existing deployment -> connect GitHub and/or local repositories
+-> configure model providers -> use the capabilities enabled by this deployment
 ```
 
 There is no separate "Revora Local" runtime, no desktop shell, no Python
@@ -38,11 +38,29 @@ The default mode is `self_hosted`. Unknown values fail validation at startup.
 | Local semantic/search indexing | Runs on the backend host that can read the repository | Same | Same |
 | Repository intelligence / index / findings / story / tests | Yes | Yes | Yes |
 | Review policy (persona, agents, skills, categories) | Yes | Yes | Yes |
-| Postgres and Redis | Required | Required | Required by the existing Compose deployment |
+| PostgreSQL | Required in production | Required in production | Optional (SQLite/JSON default; production refuses the fallback) |
+| Redis | Optional | Optional | Optional |
 
 Capability flags are exposed by `GET /api/v1/platform/features`. The UI hides or
 disables unavailable features, and every endpoint enforces the same server-side
 rule. A hidden button is never the only control.
+
+## Storage modes
+
+The same application supports two storage backends; the deployment mode does not
+change the schema or the review engine.
+
+| Mode | When | What is stored |
+| --- | --- | --- |
+| Local-first (default) | `DATABASE_URL` is empty | Embedded SQLite (`revora.db`) plus JSON documents (`repositories.json`, `reviews.json`, `users.json`, `settings.json`, `providers_and_keys.json`, `usage_events.json`) under `REVORA_LOCAL_DATA_DIR`; `storage_state.json` records the active backend |
+| PostgreSQL | `DATABASE_URL` is set | The same records in PostgreSQL; production refuses the SQLite fallback |
+
+Setting `DATABASE_URL` on a local-first install copies the local records into
+PostgreSQL after writing a backup. Removing it later puts the app into
+`migration_required` until the previous data is exported back, so an empty
+database is never silently presented as the user's data. The full transition
+and backup rules are documented in
+[storage-and-database.md](storage-and-database.md).
 
 ## Local repositories are host access, not URL access
 
@@ -114,11 +132,14 @@ ownership.
 
 ## Explicit limitations
 
-- **No zero-dependency local mode.** The current deployment requires PostgreSQL
-  and Redis. Removing those dependencies would require a meaningful runtime
-  port (for example SQLite plus an in-process cache) or shipped service
-  supervision, which conflicts with the "no second runtime" constraint. This
-  conflict remains open rather than being hidden behind documentation.
+- **Local-first storage is the default.** With `DATABASE_URL` empty, Revora runs
+  on embedded SQLite plus JSON documents under `REVORA_LOCAL_DATA_DIR`
+  (default `~/.revora/local-workspace`); Redis is optional. Production
+  (`APP_ENV` other than `development`/`testing`) refuses the SQLite fallback, so
+  production requires PostgreSQL. Both Docker Compose stacks configure
+  PostgreSQL; Redis remains optional for caching and in-process queues.
+- **There is still one runtime and one review engine.** "Local-first" does not
+  add a desktop shell, a Python sidecar, or a second review pipeline.
 - **Remote backends cannot read client filesystems.** Local repository support
   is a same-host capability only.
 - **Private model endpoints are not reachable from all hosts.** Docker networking,
@@ -132,8 +153,14 @@ ownership.
 
 ## Related documentation
 
-- `docs/architecture/unified-repository-sources.md` for source registration and
-  ownership details.
-- `docs/architecture/model-endpoints.md` for endpoint discovery and validation.
-- `docs/features/review-workspace.md` for findings, feedback, story mode, and
-  test intelligence.
+- [Storage and database](storage-and-database.md) for local-first SQLite/JSON,
+  PostgreSQL transitions, backups, and migrations.
+- [Unified repository sources](unified-repository-sources.md) for source
+  registration and ownership details.
+- [Providers and routing](providers-and-routing.md) for endpoint discovery,
+  BYOK routing, and managed inference.
+- [Auth and security](auth-and-security.md) for sessions, ownership, and
+  middleware.
+- [Review engine](review-engine.md) for the pipeline and publish behavior.
+- [Review workspace](../features/review-workspace.md) for findings, feedback,
+  story mode, and test intelligence.

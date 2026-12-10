@@ -19,9 +19,10 @@ credited unless they ask not to be.
 ## Scope notes
 
 - In scope: the FastAPI backend, the Next.js frontend/BFF, auth and session
-  handling, webhook signature verification, stored provider keys.
-- The hosted MouthMap inference Space and any LLM provider APIs are third
-  parties — report their issues to their vendors, and report integration
-  flaws here.
+  handling, webhook signature verification, stored provider keys, and the
+  optional kLLM / kLLM Cloud integration code.
+- GitHub, your configured LLM providers, and any kLLM / kLLM Cloud relay you
+  enable are third parties — report their issues to their vendors, and report
+  integration flaws here.
 - Please do not exfiltrate other users' data, spam PR webhooks at a live
   deployment, or run scanners that degrade the service while testing.

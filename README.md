@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs\assets\images\logo-terminal.gif" alt="Revora logo" width="1200" />
+  <img src="docs/assets/images/logo-terminal.gif" alt="Revora logo" width="1200" />
 
 
   <p><strong>Self-hosted AI code review that indexes your whole repo before commenting on your PR.</strong></p>
@@ -14,7 +14,7 @@
     <img alt="Node 22.18+" src="https://img.shields.io/badge/Node-22.18%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
     <a href="https://github.com/d-kavinraja/revora/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/d-kavinraja/revora?style=flat-square&label=release" /></a>
     <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ed?style=flat-square&logo=docker&logoColor=white" />
-    <img alt="Stack: FastAPI + Next.js + PostgreSQL" src="https://img.shields.io/badge/stack-FastAPI%20%C2%B7%20Next.js%20%C2%B7%20PostgreSQL-8b5cf6?style=flat-square" />
+    <img alt="Stack: FastAPI + Next.js + SQLite/PostgreSQL" src="https://img.shields.io/badge/stack-FastAPI%20%C2%B7%20Next.js%20%C2%B7%20SQLite%2FPostgreSQL-8b5cf6?style=flat-square" />
   </p>
 
   <p>
@@ -50,14 +50,15 @@
 
 Most AI review bots see only the diff. Revora is built around the idea that useful review
 comments need **repository context**: on every pull request it clones the repo, builds an index
-(import, call, module, dependency, API, config, DB and test code graphs), retrieves the
+(import, call, module, file, API, config, DB and test code graphs), retrieves the
 diff-relevant files, compresses them into a budgeted prompt, and only then calls the LLM.
 A verification pass re-checks the model's findings against the actual code before anything is
 posted, so the review that lands in your PR thread is grounded, ranked, and de-duplicated.
 
-Revora is **self-hosted** and **bring-your-own-key**: you run the stack (Docker Compose), you
-own the data (PostgreSQL), and every review executes strictly under the provider, model and API
-key you configured — there is no Revora-hosted quota and no silent model switching.
+Revora is **self-hosted** and **bring-your-own-key**: you run the stack (Docker Compose or the
+no-Docker launchers), you own the data (local SQLite/JSON by default, PostgreSQL optional),
+and every review executes strictly under the provider, model and API key you configured —
+there is no Revora-hosted quota and no silent model switching.
 
 > [!NOTE]
 > Revora also ships an AI chat workspace (temporary & persistent chat), managed local inference
@@ -68,8 +69,8 @@ key you configured — there is no Revora-hosted quota and no silent model switc
 
 ### 🧠 Repository-aware code reviews
 
-- **Whole-repo indexing per PR** — 8 code graphs (import, call, module, dependency, API, config, DB, test) plus repo-intelligence analysis (language, framework, architecture, database, dependencies, testing, build, CI/CD, security, cloud, queues, secrets, complexity, duplication, dead code, metrics).
-- **Context engineering pipeline** — retrieval with a fallback chain (graph traversal → knowledge base → static analysis → diff-only → graceful degradation), multi-factor ranking, staged compression (dedup → import pruning → symbol merge → truncation → summarization), and token-budget presets from 4k to 128k.
+- **Whole-repo indexing per PR** — 8 code graphs (import, call, module, file, API, config, DB, test) plus repo-intelligence analysis (language, framework, architecture, database, dependencies, testing, build, CI/CD, security, cloud, queues, secrets, complexity, duplication, dead code, metrics).
+- **Context engineering pipeline** — retrieval with a fallback chain (graph traversal → knowledge base → static analysis → diff-only → graceful degradation), multi-factor ranking, staged compression (dedup → import pruning → symbol merge → truncation; optional summarization), and token-budget presets from 4k to 128k.
 - **Verified findings** — the verification engine re-checks AI output against the codebase, removes hallucinations, de-duplicates, and ranks severity before publishing.
 - **Clean PR threads** — a single top-level Revora summary comment per PR is created once and *edited* on reruns (never duplicated); inline findings are posted as PR review comments with a clear event signal (`APPROVE` / `REQUEST_CHANGES` / `COMMENT`).
 - **Immutable execution context** — provider, model and API key are resolved once before the review starts and never switch mid-run. Explicit repository mappings are fail-fast; routed reviews allow transient-only retries. Repositories can opt into ranked fallback routes (`fallback_enabled`), which affect execution only — never the saved mapping.
@@ -104,7 +105,7 @@ graph TD
     GH["GitHub PR event"] -->|"webhook (HMAC-verified)"| API["FastAPI backend"]
     UI["Next.js frontend + BFF"] -->|"/api/v1 proxy · HttpOnly cookie session"| API
     API --> Q["Review job queue"]
-    Q --> W["Embedded review worker (1–5 concurrent)"]
+    Q --> W["Review worker (embedded or dedicated, up to 5 concurrent)"]
     W --> IDX["Clone + index (code graphs + intelligence)"]
     IDX --> RET["Retrieval · ranking · compression · token budget"]
     RET --> PROMPT["Prompt builder"]
@@ -115,8 +116,8 @@ graph TD
     LLM --> VER["Verification engine"]
     VER -->|"summary comment + PR review (upsert)"| GH
     VER -->|SSE progress| UI
-    API --> DB[("PostgreSQL")]
-    API --> REDIS[("Redis")]
+    API --> DB[("SQLite local-first (default) or PostgreSQL")]
+    API --> REDIS[("Redis (optional)")]
 ```
 
 ### Review pipeline
@@ -138,7 +139,7 @@ graph LR
 
 Each stage degrades gracefully: a failure in one stage narrows the context instead of failing the
 review, and publish errors never swallow a generated summary. Reviews run inside the backend
-process behind a bounded concurrency gate (`REVIEW_WORKER_CONCURRENCY`, default 1, max 5) with
+process behind a bounded concurrency gate (`REVIEW_WORKER_CONCURRENCY`, default 5, max 5) with
 atomic job claiming, so multiple backend processes are safe.
 
 ## Technology stack
@@ -148,7 +149,7 @@ atomic job claiming, so multiple backend processes are safe.
 | Backend | Python 3.11+ · FastAPI · SQLAlchemy (async) · Alembic · Pydantic |
 | Frontend | Next.js (React) · TypeScript · Tailwind CSS · Zustand |
 | AI | LiteLLM routing · kLLM local inference · kLLM Cloud relay |
-| Data | PostgreSQL 15 · Redis 7 (caching, intelligence cache) |
+| Data | SQLite (default, local-first) · PostgreSQL 15 (optional) · Redis 7 (optional) |
 | Integrations | GitHub App (webhooks, OAuth, PR reviews) |
 | Ops | Docker Compose (dev + prod) · PgBouncer (prod) · health checks on `/readyz` |
 
@@ -170,29 +171,53 @@ reviewing.
 
 ![Local-only setup without a GitHub App](docs/assets/images/setup-local-guide.gif)
 
+Revora has two supported setup paths. They read **different** env files on purpose:
+
+- **Docker Compose** reads the project-root `.env` (for `${VAR}` interpolation and container env).
+- **No-Docker launchers** (`run.sh`, `run.ps1`, `run.bat`) read `backend/.env`; the launcher creates it from `backend/.env.example` on first run.
+
+### Option A — Docker Compose
+
 ```bash
 git clone https://github.com/d-kavinraja/revora.git
 cd revora
 
-# 1. Backend platform config + GitHub App credentials (see Configuration)
-cp backend/.env.example backend/.env
+# 1. Compose environment: database password, signing/encryption secrets, GitHub App
+cp compose.env.example .env
 
-# 2. Frontend config
+# 2. Frontend config (OAuth Client ID and public URLs)
 cp frontend/.env.example frontend/.env.local
 
-# 3. Database password for Compose (shell or root .env file)
-export POSTGRES_PASSWORD="pick-a-strong-password"   # PowerShell: $env:POSTGRES_PASSWORD="..."
+# 3. Edit .env and fill POSTGRES_PASSWORD, SECRET_KEY, JWT_SECRET_KEY,
+#    ENCRYPTION_KEY and the GitHub App credentials (see Configuration)
 
 # 4. Start everything
-docker-compose up --build
+docker compose up --build
 ```
 
+`backend/.env` is **not** read by Compose. It is the file used by the no-Docker launcher and by a
+direct `uvicorn` run.
+
+### Option B — no Docker (launcher)
+
+```bash
+git clone https://github.com/d-kavinraja/revora.git
+cd revora
+./run.sh                # Linux / macOS
+# .\run.bat or .\run.ps1  on Windows
+```
+
+The launcher creates `backend/.env` from `backend/.env.example` when missing, installs
+`backend/venv` and `frontend/node_modules` only if absent, runs migrations, and starts the backend
+on port `8000` and the UI on port `3000` (storage defaults to local SQLite/JSON).
+
 AI provider keys are added once the app is running (**Settings → Providers** and
-**Settings → API keys**) — they are not part of the pre-launch setup above.
+**Settings → API keys**) — they are not part of the pre-launch setup above, and no provider key is
+required to start either path.
 
 Then open `http://localhost:3000`, sign in with GitHub, install the app on a repository, and open
 a pull request — the first review lands as PR comments plus live progress in the dashboard.
-Auto-generated API docs live at `http://localhost:8000/docs`.
+Auto-generated API docs live at `http://localhost:8000/docs` (development only).
 
 ### One-command local stack (no Docker)
 
@@ -337,8 +362,9 @@ required part of it: add them in the running app under **Settings → Providers*
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `DATABASE_URL` | Local runs | SQLAlchemy URL; under Compose this is overridden to the `db` service |
-| `POSTGRES_PASSWORD` | Compose | Shell/root `.env`; must match `DATABASE_URL` credentials |
+| `DATABASE_URL` | No | PostgreSQL URL. **Empty = local-first SQLite/JSON** under `REVORA_LOCAL_DATA_DIR`; under Compose it is overridden to the `db` service |
+| `REVORA_LOCAL_DATA_DIR` | No | Local workspace directory (default `~/.revora/local-workspace`) |
+| `POSTGRES_PASSWORD` | Compose | Project-root `.env` (see `compose.env.example`); must match the Compose `DATABASE_URL` credentials |
 | `SECRET_KEY`, `JWT_SECRET_KEY`, `ENCRYPTION_KEY` | Yes | Sessions, JWTs, and Fernet encryption of stored provider keys |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Yes | GitHub OAuth login |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | Yes | Repo access, clone auth, webhook signature verification |
@@ -367,7 +393,7 @@ rules, and review workspace behavior are documented in
 | Variable | Purpose |
 |---|---|
 | `NEXT_PUBLIC_API_URL` | Backend base URL (`http://localhost:8000/api/v1` locally) |
-| `NEXT_PUBLIC_USE_API_PROXY` / `BACKEND_ORIGIN` | Same-origin proxy mode for production (browser always calls `/api/v1`; `BACKEND_ORIGIN` is server-only) |
+| `NEXT_PUBLIC_USE_API_PROXY` / `BACKEND_ORIGIN` | Same-origin `/api/v1` proxy (**default**; `BACKEND_ORIGIN` is server-only). Set `NEXT_PUBLIC_USE_API_PROXY=false` to opt into direct mode |
 | `NEXT_PUBLIC_GITHUB_CLIENT_ID` | Same OAuth Client ID as the backend setting |
 | `NEXT_PUBLIC_SITE_URL` | Public origin for canonical URLs / sitemap |
 
@@ -411,7 +437,7 @@ kLLM is an independent project: **https://github.com/d-kavinraja/kllm**.
 
 | | Temporary Chat | Persistent Chat |
 |---|---|---|
-| Storage | In-memory only — nothing persisted | Stored per user in PostgreSQL |
+| Storage | In-memory only — nothing persisted | Stored per user in the active storage backend (SQLite or PostgreSQL) |
 | History | Session only | Conversations with rename, edit, regenerate, revisions |
 | Limits | Context trimmed to the model window | 500 messages/conversation · 100 conversations/user · 20 MB text/user |
 | Availability | Feature flag `chat` | Feature flag `chat` + admin chat-mode toggle (can be read-only) |
@@ -441,13 +467,15 @@ Two Compose files ship in the repo:
 
 | File | Use | Characteristics |
 |---|---|---|
-| `docker-compose.yml` | Development | `db`, `redis`, `backend`, `frontend`; source bind mounts, exposed DB/Redis ports |
+| `docker-compose.yml` | Development | `db`, `redis`, `backend`, `worker`, `frontend`; reads project-root `.env`; source bind mounts, exposed DB/Redis ports |
 | `docker-compose.prod.yml` | Production | Pinned images, no reload/bind mounts, PgBouncer in front of Postgres, no exposed DB/Redis ports, resource limits, health checks on `/readyz` |
 
-Key deployment facts (both verified in the compose/Docker files):
+Key deployment facts (verified against the compose/Docker files; confirm the PgBouncer tag on
+Docker Hub before the first production deploy):
 
 - **Migrations run on start** — the backend container runs `alembic upgrade head` before serving.
-- **Services:** PostgreSQL 15, Redis 7, backend (FastAPI, non-root user, embedded review worker), frontend (Next.js production build). PgBouncer is a prod-stack extra.
+- **Development stack:** PostgreSQL 15, Redis 7, backend (FastAPI), a dedicated `worker` service, and the Next.js frontend. The backend runs with `REVIEW_WORKER_ENABLED=false` so exactly one worker claims jobs, and the frontend uses direct mode (`NEXT_PUBLIC_USE_API_PROXY=false`) because the browser reaches the backend through the published port rather than the Docker network.
+- **Production stack:** PostgreSQL 15, Redis 7, PgBouncer, backend (FastAPI, non-root user, embedded review worker), and the Next.js production build. There is no separate `worker` service; the API process runs the worker.
 - **Health checks** gate dependent services (`pg_isready`, `redis-cli ping`, `curl /readyz`).
 - **Frontend networking:** the browser calls same-origin `/api/v1`; the Next.js server reaches the backend over the Docker network — internal hostnames are never exposed to the browser.
 - **Resource limits** are set per service (512 MB–1 GB) and `start.sh` is tuned for small hosts.
@@ -475,7 +503,7 @@ revora/
 │   └── tests/            # pytest (SQLite, asyncio-mode=auto)
 ├── frontend/             # Next.js app (Node 22.18+)
 │   └── src/app/          # (home), (auth), (dashboard), admin console, auth/callback
-├── docs/                 # deep dives: architecture/, features/, providers/, plans/, operations/ (index in docs/README.md)
+├── docs/                 # as-built docs: architecture/, features/, providers/, operations/, development/, reference/, archive/ (index in docs/README.md)
 ├── tests/e2e/            # end-to-end scenario tests
 ├── scripts/              # dev helpers (migrations, backend, frontend)
 └── docker-compose[.prod].yml
@@ -487,7 +515,7 @@ revora/
 - Frontend: `tsc --noEmit` clean, `eslint` clean, `next build` succeeds; unit tests run with `npm test` (node's test runner, Node 22.18+).
 - Conventional Commits; keep PRs scoped.
 
-**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [context retrieval](docs/architecture/context-retrieval.md) · [ranking](docs/architecture/ranking.md) · [token budget](docs/architecture/token-budget.md) · [compression](docs/architecture/compression.md) · [cache strategy](docs/architecture/cache-strategy.md) · [prompt builder](docs/architecture/prompt_builder_engine_plan.md) · [BYOK orchestration](docs/plans/byok-orchestrator-plan.md) · [kLLM Cloud review routing](docs/features/kllm-cloud-review-routing.md) · [Groq provider](docs/providers/groq-provider.md) · [worker concurrency](docs/operations/WORKER_CONCURRENCY.md) · [frontend notes](frontend/README.md)
+**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [architecture overview](docs/architecture/overview.md) · [review engine](docs/architecture/review-engine.md) · [context engine](docs/architecture/context-engine.md) · [storage & database](docs/architecture/storage-and-database.md) · [providers & routing](docs/architecture/providers-and-routing.md) · [auth & security](docs/architecture/auth-and-security.md) · [deployment modes](docs/architecture/unified-deployment.md) · [chat](docs/features/chat.md) · [Local Review](docs/features/local-review.md) · [admin platform](docs/features/admin-platform.md) · [worker concurrency](docs/operations/WORKER_CONCURRENCY.md) · [troubleshooting](docs/operations/troubleshooting.md) · [testing](docs/development/testing.md) · [backend reference](docs/reference/backend.md) · [frontend guide](frontend/README.md)
 
 ## Security & privacy
 

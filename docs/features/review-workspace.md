@@ -37,3 +37,11 @@ Repository policy is stored in `repository_review_policies` and exposed via
 available at `GET /api/v1/repositories/review-policy/catalog`. Policy rules
 are appended to the existing prompt builder's repository rules. Personas,
 agents, and skills are prompt lenses, not a separate agent runtime.
+
+## Related
+
+- [Review engine](../architecture/review-engine.md) — the pipeline that produces
+  the verification output this workspace reads.
+- [Providers and routing](../architecture/providers-and-routing.md) — the
+  provider/model resolution used by reviews.
+

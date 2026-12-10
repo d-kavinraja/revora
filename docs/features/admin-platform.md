@@ -1,0 +1,112 @@
+# Admin platform
+
+The admin console is a separate sign-in surface at `/admin`. It manages platform
+state without changing the review engine. All routes are under
+`/api/v1/admin/*` and require an admin session.
+
+Source:
+
+- `backend/app/api/v1/endpoints/admin/` (one module per area).
+- `backend/app/services/admin_auth.py`, `admin_audit.py`.
+- `backend/app/services/platform_settings.py`.
+- `frontend/src/app/admin/`.
+
+## Admin authentication
+
+Admins are separate from users. `POST /api/v1/admin/auth/login` issues an admin
+session; `/session` and `/logout` complete the lifecycle. Optional bootstrap is
+controlled by `ADMIN_BOOTSTRAP_USERNAME` and
+`ADMIN_BOOTSTRAP_PASSWORD`/`ADMIN_BOOTSTRAP_PASSWORD_HASH` (never overwrites an
+existing admin).
+
+Admin actions are recorded in the audit log.
+
+## Feature flags
+
+Canonical keys (`backend/app/models/platform.py`):
+
+```text
+api_keys_add
+routing_mapping
+review_initiation
+reviews
+usage
+analytics
+guide
+chat
+kllm_page
+kllm_cloud_page
+```
+
+Rules:
+
+- A missing row means **enabled** (default-tolerant).
+- Flags apply immediately; no redeploy.
+- Disabling a flag hides the UI surface and is enforced by the backend where the
+  surface has server behavior. It never deletes stored data.
+- `kllm_page` and `kllm_cloud_page` are UI gates only; backend access is gated by
+  the provider flag and per-model approval.
+
+API: `GET /api/v1/admin/features`, `PUT /api/v1/admin/features/{key}`.
+Public state: `GET /api/v1/platform/features`.
+
+`platform/features` also reports configuration-derived capabilities:
+`local_repositories`, `local_workspace`, and `openai_compatible`.
+
+## Chat modes
+
+`GET/PUT /api/v1/admin/chat-modes` controls whether chat is enabled, disabled, or
+read-only. The public state is exposed to the dashboard. The backend enforces the
+mode, not just the UI.
+
+## Maintenance
+
+`GET/PUT /api/v1/admin/maintenance` toggles maintenance mode. While active:
+
+- User-facing routes redirect to `/maintenance`.
+- Admin routes and `/maintenance` stay reachable for recovery.
+- The frontend edge proxy fails open on a flaky backend rather than trapping the
+  whole site.
+
+## Announcements
+
+`/api/v1/admin/announcements` supports draft, published, and scheduled
+announcements. Public read/dismiss/seen endpoints live under
+`/api/v1/platform/announcements`.
+
+## Providers, keys, models, and managed inference
+
+| Area | Admin routes |
+| --- | --- |
+| Providers | `GET /admin/providers`, `PUT /admin/providers/{slug}` |
+| Keys | `GET /admin/keys`, `POST /admin/keys/{id}/disable`, `POST /admin/keys/{id}/enable` |
+| Model overrides | `GET/PUT /admin/models/overrides` |
+| OpenAI-compatible endpoints | `GET /admin/custom-endpoints` |
+| kLLM | `/admin/kllm` status, refresh, model load/unload, backends, autoload |
+| kLLM Cloud | `/admin/kllm-cloud` status, refresh, warm probe, per-model approve/remove |
+
+Provider enable/disable is a platform decision. It does not hardcode a provider
+into the review pipeline and it does not make any provider mandatory.
+
+## Oversight
+
+- `GET /admin/overview`
+- `GET /admin/users`, `/admin/users/{id}`, disable/enable
+- `GET /admin/repositories`
+- `GET /admin/reviews`
+- `GET /admin/review-workspace`
+- `GET /admin/installations`
+- `GET /admin/audit`
+- `GET/PUT /admin/usage-analytics`
+- `GET /admin/platform` (maintenance, flagged features, blocked providers)
+
+User disable/enable affects access; it does not delete data.
+
+## Rules for agents
+
+1. Add platform behavior to the existing admin module and service layer.
+2. Keep feature flags default-tolerant; do not require a seed row to exist.
+3. Do not let an admin action bypass owner scoping or the review engine.
+4. Record new destructive or security-sensitive admin actions in the audit log.
+5. Do not expose secrets (provider keys, relay URLs, local paths) in admin
+   responses.

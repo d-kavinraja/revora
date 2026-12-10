@@ -13,7 +13,7 @@ path used by GitHub reviews.
 ## Flow
 
 1. A local repository is registered from an absolute path inside an allowed
-   root (see `unified-deployment.md`).
+   root (see [unified-deployment.md](../architecture/unified-deployment.md)).
 2. The user picks a base branch on the repository page. Revora previews the
    change set (`GET /api/v1/repositories/local/{id}/changes`).
 3. `POST /api/v1/repositories/local/{id}/reviews` collects the change set,
