@@ -180,7 +180,7 @@ test('identity avatars scale for cards and heroes with a retina source', () => {
   assert.match(identity, /hero: 'ring-1 ring-border shadow-sm'/);
   assert.match(identity, /card: 'ring-1 ring-border'/);
   // A 160px source keeps the 72px avatar sharp on HiDPI screens.
-  assert.match(identity, /https:\/\/github\.com\/\$\{owner\}\.png\?size=160/);
+  assert.match(identity, /https:\/\/github\.com\/\$\{login\}\.png\?size=160/);
 
   const detail = read('../app/(dashboard)/local-repositories/[id]/page.tsx');
   const list = read('../app/(dashboard)/local-repositories/page.tsx');

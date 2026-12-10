@@ -228,7 +228,7 @@ function LocalRepoCard({
             (gitInfo?.visibility as string | undefined) ??
             (repo.visibility as string | undefined)
           }
-          isPrivate={repo.is_private ?? null}
+          isPrivate={gitInfo?.is_private ?? repo.is_private ?? null}
           fileCount={repo.file_count}
           headingLevel="h3"
           titleClassName="text-sm leading-tight"

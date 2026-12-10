@@ -36,6 +36,56 @@ function identityKey(value?: string | null): string {
   return (value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
+/**
+ * Extract (owner, repo) from a supported GitHub remote URL. Mirrors the
+ * backend parser so the UI resolves the same owner the API verified.
+ */
+export function parseGithubRemote(
+  url?: string | null,
+): { owner: string; repo: string } | null {
+  const candidate = (url ?? '').trim();
+  const patterns = [
+    /^https?:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^ssh:\/\/git@github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(candidate);
+    if (match) return { owner: match[1], repo: match[2] };
+  }
+  return null;
+}
+
+/** Word tokens of a login/display name: `d-kavinraja` -> {d, kavinraja}. */
+function identityTokens(value?: string | null): Set<string> {
+  return new Set(
+    (value ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Token-set identity match: equal token sets, or a multi-token subset.
+ * Covers order/format differences the flattened key misses, e.g. the
+ * commit author "Kavinraja D" against the login `d-kavinraja`. A single
+ * shared token is not enough to claim the same identity.
+ */
+function tokensMatchAuthor(
+  authorTokens: Set<string>,
+  other?: string | null,
+): boolean {
+  const otherTokens = identityTokens(other);
+  if (authorTokens.size === 0 || otherTokens.size === 0) return false;
+  const subset = (a: Set<string>, b: Set<string>) =>
+    [...a].every((token) => b.has(token));
+  if (subset(authorTokens, otherTokens) || subset(otherTokens, authorTokens)) {
+    return Math.min(authorTokens.size, otherTokens.size) >= 2;
+  }
+  return false;
+}
+
 /** The signed-in account, used to resolve avatars for its own local commits. */
 export interface CommitViewerIdentity {
   name?: string | null;
@@ -80,6 +130,7 @@ export function commitAvatarSources(
 
   const email = (author.author_email ?? '').trim().toLowerCase();
   const nameKey = identityKey(author.author_name);
+  const nameTokens = identityTokens(author.author_name);
 
   const viewer = context.viewer;
   if (viewer) {
@@ -89,7 +140,9 @@ export function commitAvatarSources(
       .filter(Boolean);
     const matchesViewer =
       (viewerEmail.length > 0 && email === viewerEmail) ||
-      (nameKey.length > 0 && viewerKeys.includes(nameKey));
+      (nameKey.length > 0 && viewerKeys.includes(nameKey)) ||
+      tokensMatchAuthor(nameTokens, viewer.name) ||
+      tokensMatchAuthor(nameTokens, viewer.username);
     if (matchesViewer) {
       add(viewer.image);
       const login = (viewer.username ?? '').trim();
@@ -102,6 +155,7 @@ export function commitAvatarSources(
     const ownerKey = identityKey(ownerLogin);
     const matchesOwner =
       (nameKey.length > 0 && nameKey === ownerKey) ||
+      tokensMatchAuthor(nameTokens, ownerLogin) ||
       (email.length > 0 && identityKey(email) === ownerKey);
     if (matchesOwner) {
       add(context.owner?.avatarUrl);

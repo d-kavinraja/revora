@@ -25,7 +25,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.github.auth import github_app_auth
@@ -111,6 +111,50 @@ def cached_avatar_url(repo: Repository) -> str | None:
     return avatar if isinstance(avatar, str) else None
 
 
+async def _synced_row_identity(
+    db: AsyncSession, user: User, owner: str, name: str
+) -> dict[str, Any] | None:
+    """Visibility from the same repository already synced from GitHub.
+
+    The connected account is an authoritative source in its own right: when
+    Revora-PR sync has already verified ``owner/name`` for this user, that
+    row's visibility answers for the local checkout of the same remote even
+    when a fresh identity lookup is unavailable (e.g. no installation token
+    for a private repository). Nothing is inferred beyond the synced row.
+    """
+
+    result = await db.execute(
+        select(Repository).where(
+            Repository.owner_id == user.id,
+            Repository.source_kind != "local_fs",
+            Repository.removed_at.is_(None),
+            func.lower(Repository.full_name) == f"{owner}/{name}".lower(),
+        )
+    )
+    synced = result.scalars().first()
+    if synced is None:
+        return None
+
+    visibility = synced.visibility if synced.visibility in VISIBILITY_VALUES else "unknown"
+    if visibility == "unknown":
+        if synced.is_private is True:
+            visibility = "private"
+        elif synced.is_private is False:
+            visibility = "public"
+        else:
+            return None
+
+    identity = ((synced.source_metadata or {}).get("github_identity") or {})
+    avatar_url = identity.get("avatar_url") if isinstance(identity, dict) else None
+    return {
+        "owner": owner,
+        "repo": name,
+        "avatar_url": avatar_url if isinstance(avatar_url, str) else None,
+        "visibility": visibility,
+        "is_private": is_private_for_visibility(visibility),
+    }
+
+
 async def resolve_local_visibility(
     db: AsyncSession,
     user: User,
@@ -140,6 +184,19 @@ async def resolve_local_visibility(
     owner, name = parsed
     token = await _installation_token_for(db, user, owner)
     identity = await fetch_github_identity(owner, name, token=token)
+    if identity is None or identity.get("visibility") not in (
+        "public",
+        "private",
+        "internal",
+    ):
+        # No live verification (or it could not classify the repository):
+        # fall back to what the connected account already synced.
+        synced_identity = await _synced_row_identity(db, user, owner, name)
+        if synced_identity is not None:
+            await _persist(
+                db, repo, visibility=synced_identity["visibility"], identity=synced_identity, now=now
+            )
+            return synced_identity
     if identity is None:
         metadata = dict(repo.source_metadata or {})
         metadata["visibility_error"] = visibility_error_code()

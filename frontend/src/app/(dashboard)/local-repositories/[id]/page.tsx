@@ -36,6 +36,7 @@ import {
   formatRelativeTime,
   fullHash,
   nextCommitSkip,
+  parseGithubRemote,
   shortHash,
 } from '@/lib/git-explorer';
 import { control } from '@/lib/control-styles';
@@ -242,9 +243,16 @@ export default function LocalRepositoryDetailPage({
 
   const branchName = about?.current_branch ?? gitQuery.data?.branch ?? null;
   const remoteUrl = about?.remote_url ?? gitQuery.data?.origin ?? null;
-  const ownerLogin = repository?.full_name?.includes('/')
-    ? (repository.full_name.split('/')[0] || null)
-    : null;
+  // The verified GitHub owner wins; otherwise parse the remote. A local
+  // row's full_name is `local/<hash>-<label>`, which used to masquerade as
+  // the owner login "local" and break owner avatar matching on commits.
+  const ownerLogin =
+    gitQuery.data?.github?.owner ??
+    parseGithubRemote(remoteUrl)?.owner ??
+    (repository?.full_name?.includes('/') &&
+    !repository.full_name.startsWith('local/')
+      ? repository.full_name.split('/')[0] || null
+      : null);
   const ownerLabel =
     gitQuery.data?.github?.owner ?? repository?.root_label ?? ownerLogin ?? 'local';
   // Same name resolution as the card: the verified remote wins over the label
@@ -390,8 +398,15 @@ export default function LocalRepositoryDetailPage({
                   githubAvatarUrl={gitQuery.data?.github?.avatar_url}
                   isLocal
                   hasGithub={Boolean(gitQuery.data?.github ?? ownerLogin)}
-                  visibility={repositoryVisibility(repository)}
-                  isPrivate={repository.is_private ?? null}
+                  visibility={repositoryVisibility({
+                    visibility:
+                      gitQuery.data?.visibility ?? repository.visibility,
+                    is_private:
+                      gitQuery.data?.is_private ?? repository.is_private,
+                  })}
+                  isPrivate={
+                    gitQuery.data?.is_private ?? repository.is_private ?? null
+                  }
                   fileCount={repository.file_count}
                   headingLevel="h1"
                   titleClassName="text-xl sm:text-2xl"

@@ -437,7 +437,14 @@ async def fetch_github_identity(
             )
             if response.status_code == 200:
                 data = response.json()
-                avatar_url = data.get("avatar_url")
+                # GitHub carries the avatar on the owner object, not at the
+                # repository top level; reading the top level silently
+                # yielded None and every surface fell back to initials.
+                owner_payload = data.get("owner")
+                if isinstance(owner_payload, dict):
+                    avatar_url = owner_payload.get("avatar_url")
+                else:
+                    avatar_url = data.get("avatar_url")
                 raw_visibility = data.get("visibility")
                 raw_private = data.get("private")
                 if isinstance(raw_visibility, str) and raw_visibility in ("public", "private", "internal"):

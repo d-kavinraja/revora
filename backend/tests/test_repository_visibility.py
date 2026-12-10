@@ -290,7 +290,13 @@ async def test_fetch_github_identity_sends_no_token_by_default(monkeypatch):
 
         @staticmethod
         def json():
-            return {"avatar_url": None, "visibility": "public", "private": False}
+            # Real GitHub repo payloads carry the avatar on `owner`, not at
+            # the top level; reading the top level silently yielded None.
+            return {
+                "owner": {"avatar_url": "https://avatars.githubusercontent.com/u/1?v=4"},
+                "visibility": "public",
+                "private": False,
+            }
 
     class _Client:
         def __init__(self, *args, **kwargs):
@@ -311,6 +317,7 @@ async def test_fetch_github_identity_sends_no_token_by_default(monkeypatch):
 
     anon = await fetch_github_identity("octo", "demo")
     assert anon is not None and anon["visibility"] == "public"
+    assert anon["avatar_url"] == "https://avatars.githubusercontent.com/u/1?v=4"
     assert "Authorization" not in seen[0]["headers"]
 
     authed = await fetch_github_identity("octo", "demo", token="tok-123")
@@ -389,3 +396,59 @@ async def test_failed_lookup_stores_a_safe_error_code(
     assert (repo.source_metadata or {}).get("visibility_error") == (
         "github_identity_unavailable"
     )
+
+
+@pytest.mark.asyncio
+async def test_failed_lookup_falls_back_to_the_synced_github_row(
+    client, test_db, monkeypatch, tmp_path, mock_user
+):
+    """A private repo the live lookup cannot see still resolves via sync."""
+    _no_network(monkeypatch, result=None)
+    repo_path = _make_checkout(tmp_path, origin="https://github.com/octo/demo.git")
+    _enable_local(monkeypatch, tmp_path)
+    created = client.post("/api/v1/repositories/local", json={"path": str(repo_path)})
+    assert created.status_code == 201, created.text
+    repo_id = uuid.UUID(created.json()["id"])
+
+    # The same remote already synced from GitHub for this account.
+    synced = Repository(
+        owner_id=mock_user.id,
+        github_id=987654321,
+        source_kind="github",
+        full_name="octo/demo",
+        name="demo",
+        visibility="private",
+        is_private=True,
+        source_metadata={
+            "github_identity": {
+                "owner": "octo",
+                "repo": "demo",
+                "avatar_url": "https://avatars.githubusercontent.com/u/1",
+                "visibility": "private",
+                "is_private": True,
+            }
+        },
+    )
+    test_db.add(synced)
+    await test_db.commit()
+
+    from sqlalchemy import select
+
+    repo = (
+        await test_db.execute(
+            select(Repository).where(Repository.id == repo_id)
+        )
+    ).scalars().first()
+    assert repo is not None
+    identity = await visibility_service.resolve_local_visibility(
+        test_db,
+        mock_user,
+        repo,
+        origin="https://github.com/octo/demo.git",
+        refresh=True,
+    )
+    assert identity is not None
+    assert identity["visibility"] == "private"
+    assert identity["avatar_url"] == "https://avatars.githubusercontent.com/u/1"
+    assert repo.visibility == "private"
+    assert repo.is_private is True

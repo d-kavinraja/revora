@@ -91,9 +91,13 @@ test('the local repository card renders an explicit visibility badge', () => {
 });
 
 test('the detail page shows the derived label, not a raw enum', () => {
-  // The page passes the derived visibility in; the shared badge owns the label
-  // and the tooltip that explains it.
-  assert.match(localDetailPage, /visibility=\{repositoryVisibility\(repository\)\}/);
+  // The page passes the derived visibility in (git endpoint value merged
+  // over the repository row, exactly like the card); the shared badge owns
+  // the label and the tooltip that explains it.
+  assert.match(
+    localDetailPage,
+    /visibility=\{repositoryVisibility\(\{\s*visibility:\s*gitQuery\.data\?\.visibility \?\? repository\.visibility,/,
+  );
   assert.match(badge, /visibilityLabel\(visibility\)/);
   assert.match(badge, /visibilityTooltip\(visibility\)/);
 });

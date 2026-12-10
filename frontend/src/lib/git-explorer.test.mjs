@@ -12,6 +12,7 @@ import {
   githubAvatarFromEmail,
   initialsFor,
   nextCommitSkip,
+  parseGithubRemote,
   shortHash,
 } from './git-explorer.ts';
 
@@ -108,6 +109,51 @@ test('a local commit identity resolves the signed-in owner avatar', () => {
     ),
     [],
   );
+});
+
+test('token-order differences still resolve the repository owner avatar', () => {
+  // The commit author is "Kavinraja D" while the remote owner login is
+  // `d-kavinraja`: same tokens, different order/format. The flattened key
+  // differs, so the owner avatar must come from token matching.
+  const sources = commitAvatarSources(
+    {
+      author_name: 'Kavinraja D',
+      author_email: 'kavinrajanet@gmail.com',
+      author_avatar: null,
+    },
+    { owner: { login: 'd-kavinraja', avatarUrl: 'https://avatars.githubusercontent.com/u/9?v=4' } },
+  );
+  assert.deepEqual(sources, [
+    'https://avatars.githubusercontent.com/u/9?v=4',
+    'https://github.com/d-kavinraja.png?size=80',
+  ]);
+
+  // A single shared token is not identity evidence.
+  assert.deepEqual(
+    commitAvatarSources(
+      { author_name: 'Kavinraja', author_email: 'other@example.com', author_avatar: null },
+      { owner: { login: 'd-kavinraja' } },
+    ),
+    [],
+  );
+});
+
+test('GitHub remotes parse to owner/repo for avatar and identity resolution', () => {
+  assert.deepEqual(parseGithubRemote('https://github.com/SEC/test-revora.git'), {
+    owner: 'SEC',
+    repo: 'test-revora',
+  });
+  assert.deepEqual(parseGithubRemote('git@github.com:SEC/test-revora.git'), {
+    owner: 'SEC',
+    repo: 'test-revora',
+  });
+  assert.deepEqual(parseGithubRemote('ssh://git@github.com/SEC/test-revora'), {
+    owner: 'SEC',
+    repo: 'test-revora',
+  });
+  assert.equal(parseGithubRemote('https://gitlab.com/SEC/test-revora'), null);
+  assert.equal(parseGithubRemote('/local/path/repo'), null);
+  assert.equal(parseGithubRemote(null), null);
 });
 
 test('relative timestamps cover minutes, hours, days, months and years', () => {
