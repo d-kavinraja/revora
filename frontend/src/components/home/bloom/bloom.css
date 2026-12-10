@@ -162,8 +162,12 @@ body.bloom-page {
 
 /* Pre-hydration intro state — the first paint is already the intro frame. */
 .bloom[data-intro] .bloom-app {
-  transform: scale(0.9);
-  border-radius: 28px;
+  transform: scale(0.98);
+  will-change: transform;
+}
+/* The hero visual itself stays stable while the page makes its subtle fit. */
+.bloom[data-intro] .hero-media video {
+  will-change: transform;
 }
 .bloom[data-intro] .nav {
   opacity: 0;
@@ -311,11 +315,14 @@ body.bloom-page {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 22%);
 }
+/* Keep `object-fit` / `object-position` stable from poster through first frame. */
 .bloom .hero-media video {
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center 70%;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 .bloom .hero-glass {
@@ -559,7 +566,8 @@ body.bloom-page {
    -------------------------------------------------------------------------- */
 
 .bloom .preview,
-.bloom .models {
+.bloom .models,
+.bloom .setup {
   position: relative;
   overflow: hidden;
   background: #fff;
@@ -577,7 +585,8 @@ body.bloom-page {
 }
 /* Watercolor clouds sit behind the headings and cards. */
 .bloom .preview-cloud,
-.bloom .models-cloud {
+.bloom .models-cloud,
+.bloom .setup-cloud {
   position: absolute;
   z-index: 2;
   pointer-events: none;
@@ -592,12 +601,19 @@ body.bloom-page {
   left: -4vw;
   width: min(34vw, 480px);
 }
+.bloom .setup-cloud {
+  top: 3vh;
+  right: -4vw;
+  width: min(34vw, 480px);
+}
 .bloom .preview-cloud img,
-.bloom .models-cloud img {
+.bloom .models-cloud img,
+.bloom .setup-cloud img {
   width: 100%;
 }
 .bloom .preview-cloud .glass,
-.bloom .models-cloud .glass {
+.bloom .models-cloud .glass,
+.bloom .setup-cloud .glass {
   aspect-ratio: 1;
 }
 
@@ -1133,6 +1149,19 @@ body.bloom-page {
   font-size: 14px;
   color: #1d2230;
   margin-bottom: 20px;
+}
+.bloom .cta-card .cta-link {
+  display: inline-block;
+  margin-top: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--olive);
+  border-bottom: 1px solid rgba(77, 106, 16, 0.25);
+  padding-bottom: 2px;
+  transition: color 0.3s;
+}
+.bloom .cta-card .cta-link:hover {
+  color: #5a7c14;
 }
 
 /* --------------------------------------------------------------------------

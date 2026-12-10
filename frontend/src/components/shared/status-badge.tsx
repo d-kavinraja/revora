@@ -63,7 +63,7 @@ export function ActiveReviewBadge({ status }: { status?: string | null }) {
   return (
     <span
       role="status"
-      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-warning/15 text-warning border border-warning/30 animate-pulse"
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-warning/15 text-warning border border-warning/30 animate-pulse"
     >
       <RefreshCw
         className={`w-2.5 h-2.5 ${reduceMotion ? '' : 'animate-spin'}`}

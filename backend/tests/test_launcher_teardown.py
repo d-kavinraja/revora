@@ -163,6 +163,89 @@ def test_unix_traps_and_port_verification_present():
     assert 'signal_group "$pid" KILL' in script
 
 
+def test_windows_ctrlc_prompt_owns_shutdown():
+    """Ctrl+C must ask first: isolated groups, instant prompt, N resumes."""
+    script = RUN_PS1.read_text(encoding="utf-8")
+    # Children spawn in their own process group, so the console Ctrl+C event
+    # cannot start them dying before the user answers.
+    assert "CREATE_NEW_PROCESS_GROUP" in script
+    assert "CreateProcessW" in script
+    assert "Start-IsolatedProcess $script:BackendProc" not in script  # sanity: helper, not var
+    assert "Start-IsolatedProcess $script:Python" in script
+    assert "Start-IsolatedProcess $script:Npm" in script
+    # The supervisor owns the decision and can abort it.
+    assert "function Confirm-Shutdown" in script
+    assert "[Console]::ReadKey" in script
+    assert "Shutdown cancelled - resuming live service logs..." in script
+    assert "$script:Cancelled = $false" in script
+    # Short poll slices: the prompt appears on the next slice, not after a
+    # long sleep or the teardown that used to precede cmd.exe's own prompt.
+    assert "Start-Sleep -Milliseconds 50" in script
+
+
+def test_unix_ctrlc_prompt_owns_shutdown():
+    script = RUN_SH.read_text(encoding="utf-8")
+    assert "confirm_shutdown()" in script
+    assert 'REVORA_TTY:-/dev/tty' in script
+    assert "Shutdown cancelled; services keep running" in script
+    assert "CANCELLED=0" in script
+
+
+def test_ports_are_cleared_before_restart_by_default():
+    """Re-running a launcher must restart cleanly, not abort on a busy port."""
+    ps = RUN_PS1.read_text(encoding="utf-8")
+    sh = RUN_SH.read_text(encoding="utf-8")
+    for script in (ps, sh):
+        assert "stopping existing service before restart" in script
+        assert "is already in use (PID" in script
+    # The old opt-in gate is gone from both pre-flight paths.
+    assert "rerun with -Force" not in ps
+    assert "rerun with --force" not in sh
+    # Unix escalation: TERM the group, then KILL, then verify free.
+    assert 'signal_group "$pid" TERM' in sh
+    assert 'signal_group "$pid" KILL' in sh
+
+
+def test_windows_ctrlc_is_read_as_a_key_during_supervision():
+    """Ctrl+C must be ordinary input while supervising, not a console event."""
+    script = RUN_PS1.read_text(encoding="utf-8")
+    # ENABLE_PROCESSED_INPUT is cleared, so cmd.exe never sees CTRL_C_EVENT
+    # and PowerShell's pipeline is not stopped.
+    assert "[Console]::TreatControlCAsInput = $true" in script
+    assert "[Console]::KeyAvailable" in script
+    assert "[Console]::ReadKey($true)" in script
+    # Detected from the key itself (ETX or C+Control), not a cancel handler.
+    assert "[int]$Key.KeyChar -eq 3" in script
+    assert "ConsoleModifiers]::Control" in script
+    # Exact prompt, and N really resumes the live log.
+    assert "Stop all Revora services and exit? [Y/N]: " in script
+    assert "Shutdown cancelled - resuming live service logs..." in script
+    # Restored on every exit path: the entry point's finally is the last one.
+    finally_block = script[script.rindex("} finally {"):]
+    assert "TreatControlCAsInput = $false" in finally_block
+
+
+def test_batch_exits_cleanly_after_confirmed_shutdown():
+    script = RUN_BAT.read_text(encoding="utf-8")
+    # Pause only on a genuine failure.
+    assert 'if not "%REVORA_EXIT%"=="0"' in script
+    # Ctrl+C interrupt codes are not failures.
+    assert '"%REVORA_EXIT%"=="130"' in script
+    assert '"%REVORA_EXIT%"=="-1073741510"' in script
+
+
+def test_isolated_spawn_signature_compiles():
+    """Regression: a uint STARTF_USESTDHANDLES broke Add-Type, silently
+    disabling both the job object and the isolated spawn."""
+    script = RUN_PS1.read_text(encoding="utf-8")
+    assert "public const int STARTF_USESTDHANDLES" in script
+    assert "SECURITY_ATTRIBUTES" in script
+    assert "bInheritHandle = true" in script
+    # User-initiated Ctrl+C during startup is a clean exit, not code 2.
+    assert "PipelineStoppedException" in script
+    assert "[Console]::TreatControlCAsInput = $false" in script
+
+
 # ---------------------------------------------------------------------------
 # Behavioural: does signalling the group actually remove the subtree?
 # ---------------------------------------------------------------------------
@@ -228,6 +311,47 @@ echo "after=$after"
     after = int(re.search(r"after=(\d+)", output).group(1))
     assert before >= 3, f"expected a multi-process tree, saw {before}: {output}"
     assert after == 0, f"orphans survived the group signal: {output}"
+
+
+@posix_only
+def test_confirm_shutdown_reads_the_answer(tmp_path):
+    """Y stops, N/anything else resumes, EOF (no terminal) stops cleanly."""
+    script = RUN_SH.read_text(encoding="utf-8")
+    start = script.index("confirm_shutdown() {")
+    end = script.index("watch_services() {")
+    block = script[start:end]
+
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -uo pipefail\n"
+        + block
+        + '''
+printf 'n\\n' > answer-n
+printf 'Y\\n' > answer-y
+printf '\\n' > answer-empty
+: > answer-eof
+REVORA_TTY=./answer-n confirm_shutdown; echo "n=$?"
+REVORA_TTY=./answer-y confirm_shutdown; echo "y=$?"
+REVORA_TTY=./answer-empty confirm_shutdown; echo "empty=$?"
+REVORA_TTY=./answer-eof confirm_shutdown; echo "eof=$?"
+REVORA_TTY=/nonexistent-tty confirm_shutdown; echo "missing=$?"
+''',
+        encoding="utf-8",
+    )
+    os.chmod(harness, 0o755)
+    result = subprocess.run(
+        [bash, str(harness)], capture_output=True, text=True, timeout=60,
+        check=False, cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "n=1" in out, out
+    assert "y=0" in out, out
+    assert "empty=1" in out, out
+    assert "eof=0" in out, out
+    assert "missing=0" in out, out
+    assert out.count("Stop all Revora services and exit? [Y/N]") == 5
 
 
 @posix_only

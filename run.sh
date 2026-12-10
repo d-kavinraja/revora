@@ -820,25 +820,35 @@ ensure_port_available() { # ensure_port_available <port> <name>
   pids="$(port_pids "$port" | tr '\n' ' ' | sed -e 's/[[:space:]]*$//')"
   [[ -z "$pids" ]] && return 0
 
-  badge WARN "Port $port ($name) is already in use by: $pids"
-  if [[ "$FORCE" -eq 1 ]]; then
-    badge INFO 'Stopping the current owner because --force was passed'
-    local pid
-    for pid in $pids; do
-      kill -TERM "$pid" 2>/dev/null || true
+  # A port left occupied by a previous Revora run must never block a fresh
+  # start: TERM the occupant's whole group, escalate to KILL if it lingers,
+  # and only proceed once the port is verified free. (--force is retained
+  # for compatibility; clearing is the default.)
+  badge INFO "Port $port is already in use (PID $pids); stopping existing service before restart..."
+  local pid waited
+  for pid in $pids; do
+    signal_group "$pid" TERM
+  done
+  waited=0
+  while [[ "$waited" -lt 20 ]] && [[ -n "$(port_pids "$port")" ]]; do
+    sleep 0.3
+    waited=$((waited + 1))
+  done
+  if [[ -n "$(port_pids "$port")" ]]; then
+    for pid in $(port_pids "$port"); do
+      signal_group "$pid" KILL
     done
-    local waited=0
+    waited=0
     while [[ "$waited" -lt 20 ]] && [[ -n "$(port_pids "$port")" ]]; do
       sleep 0.3
       waited=$((waited + 1))
     done
-    [[ -n "$(port_pids "$port")" ]] || { badge OK "Port $port released"; return 0; }
-    badge ERR "Port $port is still busy after stopping the owner."
-    return 1
   fi
-
-  hint 'Free the port, or rerun with --force to stop that process.'
-  hint "Run: lsof -nP -iTCP:$port -sTCP:LISTEN"
+  if [[ -z "$(port_pids "$port")" ]]; then
+    badge OK "Port $port released"
+    return 0
+  fi
+  badge ERR "Port $port is still busy after stopping the owner."
   return 1
 }
 
@@ -881,6 +891,20 @@ wait_endpoint() { # wait_endpoint <label> <timeout_s> <pid> <url...>
 # ---------------------------------------------------------------------------
 # [5/6] Backend
 # ---------------------------------------------------------------------------
+# Truncate a service log, tolerating a previous run briefly holding it.
+# Retries, then warns and appends instead of aborting startup.
+clear_service_log() { # clear_service_log <path> <name>
+  local path="$1" name="$2" attempt=0
+  while [[ "$attempt" -lt 20 ]]; do
+    if { : > "$path"; } 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.25
+    attempt=$((attempt + 1))
+  done
+  badge WARN "$name log could not be truncated; appending to $path"
+}
+
 step_backend() {
   step_header 5 "Backend API Server (Port $BACKEND_PORT)"
   ensure_port_available "$BACKEND_PORT" 'backend' || return 1
@@ -888,8 +912,8 @@ step_backend() {
   mkdir -p "$LOG_DIR"
   BACKEND_OUT="$LOG_DIR/backend.out.log"
   BACKEND_ERR="$LOG_DIR/backend.err.log"
-  : > "$BACKEND_OUT"
-  : > "$BACKEND_ERR"
+  clear_service_log "$BACKEND_OUT" 'Backend'
+  clear_service_log "$BACKEND_ERR" 'Backend'
 
   local args=( -m uvicorn app.main:app --host "$BIND_HOST" --port "$BACKEND_PORT" )
   local shown="uvicorn app.main:app --host $BIND_HOST --port $BACKEND_PORT"
@@ -935,8 +959,8 @@ step_frontend() {
   mkdir -p "$LOG_DIR"
   FRONTEND_OUT="$LOG_DIR/frontend.out.log"
   FRONTEND_ERR="$LOG_DIR/frontend.err.log"
-  : > "$FRONTEND_OUT"
-  : > "$FRONTEND_ERR"
+  clear_service_log "$FRONTEND_OUT" 'Frontend'
+  clear_service_log "$FRONTEND_ERR" 'Frontend'
 
   # A quiet, deterministic port: without --port Next.js silently moves to 3001.
   export NEXT_TELEMETRY_DISABLED=1
@@ -980,7 +1004,7 @@ ready_box() {
   printf '   %s %s\n' "$(paint 100 116 139 'Local workspace   ')" "$LOCAL_WORKSPACE"
   printf '   %s %s\n' "$(paint 100 116 139 'Service logs      ')" "$LOG_DIR"
   printf '\n'
-  printf '   %s\n\n' "$(paint 148 163 184 'Press Ctrl+C to stop all Revora services cleanly.')"
+  printf '   %s\n\n' "$(paint 148 163 184 'Press Ctrl+C to stop all Revora services (you will be asked to confirm).')"
 }
 
 usage() {
@@ -991,7 +1015,7 @@ usage() {
     --no-browser   Do not open the web UI once it is ready
     --check        Steps 1-3 (preflight + migrations) only, then exit
     --reload       Start Uvicorn with --reload
-    --force        Stop whatever owns the port before starting
+    --force        Ports 8000/3000 are always cleared before restart (kept for compatibility)
     --no-anim      Skip the logo animation
     --no-input     Never prompt (fails with instructions if a migration is due)
     --storage-url-file PATH
@@ -1029,12 +1053,57 @@ emit_new_lines() { # emit_new_lines <file> <tag> <r> <g> <b> <counter-var>
   fi
 }
 
+# Ask before tearing anything down. Returns 0 = stop everything, 1 = keep
+# running. The services already live in their own process groups, so the
+# SIGINT that reached this shell never touched them; only the user's answer
+# decides. Empty/other answers resume (like cmd.exe's default N). Without a
+# terminal there is nobody to ask, so default to the clean shutdown.
+confirm_shutdown() {
+  local reply=""
+  local tty="${REVORA_TTY:-/dev/tty}"
+  printf '\nStop all Revora services and exit? [Y/N] '
+  if ! read -r reply < "$tty" 2>/dev/null; then
+    # EOF / no terminal: a line may still have been read before EOF.
+    if [[ -z "$reply" ]]; then
+      printf '\n'
+      return 0
+    fi
+  fi
+  case "$reply" in
+    y|Y) return 0 ;;
+    *)   return 1 ;;
+  esac
+}
+
 watch_services() {
   local b_out=0 b_err=0 f_out=0 f_err=0
+  # Logs are truncated on start (normally empty here); if a leftover log
+  # could not be truncated, start at its current end instead of replaying.
+  local f
+  for f in "$BACKEND_OUT" "$BACKEND_ERR" "$FRONTEND_OUT" "$FRONTEND_ERR"; do
+    [[ -f "$f" ]] || continue
+    local n
+    n="$(wc -l < "$f" 2>/dev/null | tr -d ' ' || true)"
+    case "$f" in
+      "$BACKEND_OUT")  b_out="${n:-0}" ;;
+      "$BACKEND_ERR")  b_err="${n:-0}" ;;
+      "$FRONTEND_OUT") f_out="${n:-0}" ;;
+      "$FRONTEND_ERR") f_err="${n:-0}" ;;
+    esac
+  done
   printf '\n'
-  printf '   %s\n' "$(paint 100 116 139 '---- live service log (Ctrl+C stops everything) ----')"
+  printf '   %s\n' "$(paint 100 116 139 '---- live service log (Ctrl+C asks before stopping) ----')"
 
-  while [[ "$CANCELLED" -eq 0 ]]; do
+  while true; do
+    if [[ "$CANCELLED" -eq 1 ]]; then
+      if confirm_shutdown; then
+        badge INFO 'Ctrl+C confirmed; shutting down'
+        return 0
+      fi
+      CANCELLED=0
+      badge OK 'Shutdown cancelled; services keep running'
+    fi
+
     emit_new_lines "$BACKEND_OUT"  'api' 56 189 248  b_out
     emit_new_lines "$BACKEND_ERR"  'api' 56 189 248  b_err
     emit_new_lines "$FRONTEND_OUT" 'web' 99 102 241  f_out
@@ -1048,9 +1117,8 @@ watch_services() {
       badge ERR 'Frontend exited unexpectedly.'
       return 1
     fi
-    sleep 0.7
+    sleep 0.25
   done
-  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1275,4 +1343,4 @@ if ! watch_services; then
 fi
 
 printf '\n'
-badge INFO 'Ctrl+C received; shutting down'
+badge INFO 'Shutdown confirmed; stopping services'

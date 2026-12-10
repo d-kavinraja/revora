@@ -68,7 +68,7 @@ function NavLinkItem({ href, label, icon: Icon, isActive, collapsed, isNew, isDi
         isDisabled && !isActive
           ? 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05]'
           : isActive
-            ? 'bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
+            ? 'bg-brand/8 dark:bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
             : 'text-foreground/70 hover:text-foreground hover:bg-foreground/[0.06]'
       }`}
     >
@@ -116,7 +116,7 @@ function BottomLinkItem({ href, label, icon: Icon, isActive, collapsed, isDisabl
         isDisabled && !isActive
           ? 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05]'
           : isActive
-            ? 'bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
+            ? 'bg-brand/8 dark:bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
             : 'text-foreground/70 hover:text-foreground hover:bg-foreground/[0.06]'
       }`}
     >

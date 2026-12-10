@@ -29,7 +29,18 @@ const IssueIcon = () => (
 
 const FOOTER_LINKS = [
   { label: 'Dashboard', href: '/dashboard', external: false },
-  { label: 'Docs', href: REVORA.github.readme, external: true },
+  { label: 'Getting started', href: `${REVORA.github.repo}#quick-start`, external: true },
+  { label: 'Docs', href: REVORA.github.docs, external: true },
+  {
+    label: 'Architecture',
+    href: `${REVORA.github.blob}/docs/architecture/overview.md`,
+    external: true,
+  },
+  {
+    label: 'Local Review',
+    href: `${REVORA.github.blob}/docs/features/local-review.md`,
+    external: true,
+  },
   { label: 'Help', href: REVORA.github.issues, external: true },
   { label: 'License', href: REVORA.github.license, external: true },
 ] as const;

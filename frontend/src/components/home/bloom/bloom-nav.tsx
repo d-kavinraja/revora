@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { REVORA } from '@/lib/site';
 
 const LINKS = [
-  { label: 'Setup', href: '#loop' },
+  { label: 'Setup', href: '#setup' },
   { label: 'Docs', href: REVORA.github.readme, external: true },
   { label: 'Chat', href: '/chat' },
   { label: 'Sign in', href: '/login' },
@@ -29,6 +29,12 @@ export function BloomNav() {
               rel="noopener noreferrer"
               className="nav-link"
             >
+              {link.label}
+            </a>
+          ) : link.href.startsWith('#') ? (
+            // Plain anchor: Next's Link router would race Lenis and the
+            // pinned #loop, so in-page jumps bypass client navigation.
+            <a key={link.label} href={link.href} className="nav-link">
               {link.label}
             </a>
           ) : (

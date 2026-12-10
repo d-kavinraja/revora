@@ -4,8 +4,10 @@ REM  Revora - Windows one-command launcher (thin entry point)
 REM
 REM  This file only prepares the console and hands over to run.ps1 in the SAME
 REM  window. It deliberately does not open a second window: Ctrl+C must reach
-REM  the PowerShell supervisor so both child process trees are torn down and
-REM  ports 8000 / 3000 are released.
+REM  the PowerShell supervisor, which asks Y/N immediately (services run in
+REM  their own process groups, so nothing starts dying before you answer).
+REM  N keeps everything running and resumes the live log; Y tears both trees
+REM  down and releases ports 8000 / 3000.
 REM
 REM  If cmd.exe does print "Terminate batch job (Y/N)?" and kills PowerShell
 REM  anyway (answering Y, or closing the window), cleanup still happens: the
@@ -56,7 +58,14 @@ goto parse
 powershell.exe -NoProfile -NoLogo -ExecutionPolicy Bypass -File "%~dp0run.ps1" %PS_ARGS%
 set "REVORA_EXIT=%ERRORLEVEL%"
 
-REM On failure keep the diagnostics on screen; on a clean exit just close.
+REM A Ctrl+C interrupt is user-initiated, not a failure: map the conventional
+REM codes (130, STATUS_CONTROL_C_EXIT) to a clean exit so no "Press any key"
+REM pause appears after the supervisor already handled the confirmation.
+if "%REVORA_EXIT%"=="130" set "REVORA_EXIT=0"
+if "%REVORA_EXIT%"=="-1073741510" set "REVORA_EXIT=0"
+
+REM On failure keep the diagnostics on screen; on a clean exit (including a
+REM confirmed Y shutdown) just close without pausing.
 if not "%REVORA_EXIT%"=="0" (
     echo.
     echo Revora exited with code %REVORA_EXIT%.

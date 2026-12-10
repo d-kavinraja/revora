@@ -254,10 +254,14 @@ export default function LocalRepositoryDetailPage({
       ? repository.full_name.split('/')[0] || null
       : null);
   const ownerLabel =
-    gitQuery.data?.github?.owner ?? repository?.root_label ?? ownerLogin ?? 'local';
+    gitQuery.data?.github?.owner ?? ownerLogin ?? repository?.root_label ?? 'local';
   // Same name resolution as the card: the verified remote wins over the label
   // the checkout was registered under, so every surface reads identically.
-  const repoLabel = gitQuery.data?.github?.repo ?? repository?.name ?? 'Repository';
+  const repoLabel =
+    gitQuery.data?.github?.repo ??
+    parseGithubRemote(remoteUrl)?.repo ??
+    repository?.name ??
+    'Repository';
   const workingTree = gitQuery.data?.status ?? null;
 
   const viewer = user
@@ -393,7 +397,9 @@ export default function LocalRepositoryDetailPage({
                   identity={
                     gitQuery.data?.github
                       ? `${ownerLabel}/${repoLabel}`
-                      : repository.full_name || repoLabel
+                      : parseGithubRemote(remoteUrl)
+                        ? `${parseGithubRemote(remoteUrl)!.owner}/${repoLabel}`
+                        : repository.full_name || repoLabel
                   }
                   githubAvatarUrl={gitQuery.data?.github?.avatar_url}
                   isLocal

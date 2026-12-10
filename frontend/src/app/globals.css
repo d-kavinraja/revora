@@ -221,7 +221,7 @@
   --ai-purple: oklch(0.45 0.2 280);
   --ai-purple-hover: oklch(0.52 0.22 280);
   --ai-purple-soft: oklch(0.55 0.2 280 / 0.1);
-  --ai-cyan: oklch(0.55 0.12 210);
+  --ai-cyan: oklch(0.52 0.12 210);
   --ai-cyan-hover: oklch(0.62 0.14 210);
   --ai-cyan-soft: oklch(0.55 0.12 210 / 0.1);
 
@@ -237,12 +237,18 @@
 
   /* Status */
   --success: oklch(0.55 0.18 160);
-  --warning: oklch(0.65 0.15 85);
+  /* 0.52 (was 0.65): 0.65 measured 3.26:1 on white and 2.94:1 inside its own
+     bg-warning/10 pill — below the 4.5:1 AA floor for status text. 0.52
+     measures 5.53:1 on white and matches the admin light palette. */
+  --warning: oklch(0.52 0.15 85);
   --error: oklch(0.55 0.2 25);
   --info: oklch(0.55 0.15 250);
 
   --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
+  /* 0.87 (was 0.922): input boundaries are interactive, so WCAG 1.4.11 asks
+     for more separation than decorative card hairlines. 0.87 keeps the
+     crisp hairline aesthetic while doubling separation from white. */
+  --input: oklch(0.87 0 0);
   --ring: oklch(0.55 0.2 265);
   --chart-1: oklch(0.55 0.2 265);
   --chart-2: oklch(0.55 0.18 160);
@@ -298,16 +304,21 @@
   --secondary: oklch(0.16 0.008 270);
   --secondary-foreground: oklch(0.9 0 0);
   --muted: oklch(0.16 0.008 270);
-  /* 0.58 (was 0.55): 0.55 measured 4.15:1 on --surface-1 and 4.00:1 on
-     --surface-2, below the 4.5:1 AA floor for normal text. 0.58 measures
-     4.70:1 / 4.53:1 and matches the admin dark palette. */
-  --muted-foreground: oklch(0.58 0 0);
+  /* 0.60 (was 0.55): 0.55 measured 4.15:1 on --surface-1 and 4.00:1 on
+     --surface-2, below the 4.5:1 AA floor for normal text. 0.58 measured
+     4.70:1 / 4.53:1; 0.60 measures 5.10:1 / 4.85:1 and stays visually
+     subordinate to --foreground (below 5.5:1). Matches the admin dark
+     palette. */
+  --muted-foreground: oklch(0.60 0 0);
   --accent: oklch(0.16 0.008 270);
   --accent-foreground: oklch(0.95 0 0);
   --destructive: oklch(0.65 0.2 25);
 
   --border: oklch(1 0 0 / 8%);
-  --input: oklch(1 0 0 / 12%);
+  /* 22% (was 12%): input boundaries are interactive, so WCAG 1.4.11 asks for
+     more separation than decorative card hairlines. 22% roughly doubles
+     separation from --surface-1 while keeping the hairline aesthetic. */
+  --input: oklch(1 0 0 / 22%);
   --ring: oklch(0.62 0.2 265);
 
   /* Status */
@@ -545,6 +556,12 @@ html.admin-dark body {
   --brand-hover: oklch(0.50 0.2 265);
   --brand-foreground: oklch(0.98 0 0);
   --success: oklch(0.55 0.18 160);
+  /* Status tokens must resolve to their light values here too: without
+     these, the dark-theme --warning (oklch 0.8) lands on this white card at
+     ~1.9:1 and --info at ~3.2:1. Same values as :root above. */
+  --warning: oklch(0.52 0.15 85);
+  --error: oklch(0.55 0.2 25);
+  --info: oklch(0.55 0.15 250);
   color-scheme: light;
 }
 

@@ -44,6 +44,7 @@ const GRAPH_MODULES = [
   'imports',
   'call graph',
   'module',
+  'file',
   'API',
   'config',
   'DB',
@@ -78,9 +79,9 @@ export function BloomPreview() {
           <span className="pill">Repository context</span>
           <h3>Revora reads the repo, not just the diff.</h3>
           <p>
-            Every pull request starts with a whole-repository index: 17 detectors and 8
-            code-graph modules. Retrieval feeds only the diff-relevant files to your model,
-            so comments are grounded in the code that actually exists.
+            Every review starts with a whole-repository index: 11 repo-intelligence
+            detectors and 8 code-graph modules. Retrieval feeds only the diff-relevant
+            files to your model, so findings are grounded in the code that actually exists.
           </p>
 
           <div className="code-tree tree-box" aria-hidden="true">
@@ -107,10 +108,10 @@ export function BloomPreview() {
                 <span>1</span> HMAC Webhook &amp; Clone
               </li>
               <li>
-                <span>2</span> 17 Detectors + 8 Code-Graph Modules
+                <span>2</span> Repo Intelligence + Code Graphs
               </li>
               <li>
-                <span>3</span> Machine-Verified PR Comment · Self-Hosted Docker Compose
+                <span>3</span> Verified Findings → PR Comment
               </li>
             </ol>
           </div>

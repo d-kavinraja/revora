@@ -14,7 +14,7 @@ export const REVORA = {
   /** One-line description of what the product actually is. */
   tagline: 'Repository-Aware AI Code Review',
   description:
-    'Open-source, repository-aware AI code review for GitHub pull requests. Revora reads the whole repository before it reviews a change.',
+    'Self-hosted, BYOK AI code review for GitHub pull requests and local Git changes. Revora indexes the whole repo and verifies every finding before publishing.',
   /** Real, existing destinations only - never invent profiles or pages. */
   github: {
     repo: 'https://github.com/d-kavinraja/revora',
@@ -22,6 +22,10 @@ export const REVORA = {
     issues: 'https://github.com/d-kavinraja/revora/issues',
     license: 'https://github.com/d-kavinraja/revora/blob/main/LICENSE',
     readme: 'https://github.com/d-kavinraja/revora#readme',
+    /** Base for linking as-built docs that live in the repository. */
+    blob: 'https://github.com/d-kavinraja/revora/blob/main',
+    docs: 'https://github.com/d-kavinraja/revora/blob/main/docs/README.md',
+    security: 'https://github.com/d-kavinraja/revora/blob/main/SECURITY.md',
   },
 } as const;
 

@@ -5,16 +5,17 @@ import { BloomProviders } from './bloom-providers';
 import { Split } from './bloom-split';
 
 /**
- * Fact-derived stats only — no fabricated user metrics:
- * 9 supported AI providers (the provider list shipped with the product),
- * 2 minutes to a first review, 100% repository context coverage,
- * 100% of findings verified against the repository before they are posted.
+ * Fact-derived stats only — no fabricated user metrics. Counts mirror the
+ * shipped code: 14 AI integrations (13 seeded provider rows plus xAI/Grok
+ * keys), 8 code-graph builders (`app/indexing/indexer.py`), 11
+ * repo-intelligence detectors (`app/intelligence/engine.py`), and 9 pipeline
+ * stages (`app/pipeline/orchestrator.py`).
  */
 const CARDS = [
-  { label: 'AI Providers', to: 9, dec: 0, suf: '', initial: '0' },
-  { label: 'Min to First Review', to: 2, dec: 0, suf: '', initial: '0' },
-  { label: 'Repo Context Coverage', to: 100, dec: 0, suf: '%', initial: '0%' },
-  { label: 'Findings Verified', to: 100, dec: 0, suf: '%', initial: '0%' },
+  { label: 'AI Integrations', to: 14, dec: 0, suf: '', initial: '0' },
+  { label: 'Code Graph Modules', to: 8, dec: 0, suf: '', initial: '0' },
+  { label: 'Repo Detectors', to: 11, dec: 0, suf: '', initial: '0' },
+  { label: 'Pipeline Stages', to: 9, dec: 0, suf: '', initial: '0' },
 ] as const;
 
 export function BloomStats() {
@@ -33,7 +34,7 @@ export function BloomStats() {
         <Split className="h2 split stats-title">
           Repository-aware review,
           <br />
-          on every pull request.
+          before it ships.
         </Split>
 
         <div className="cards">

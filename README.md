@@ -26,7 +26,7 @@
   </p>
 </div>
 
-![Revora — repository-aware AI code reviews](banner/revora-banner-repo.png)
+![Revora — repository-aware AI code reviews](banner/revora-banner.png)
 
 ## Contents
 

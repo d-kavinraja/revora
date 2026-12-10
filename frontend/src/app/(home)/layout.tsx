@@ -3,7 +3,7 @@ import { REVORA, SOCIAL_IMAGE } from '@/lib/site';
 
 const homeTitle = `${REVORA.systemName} | ${REVORA.tagline}`;
 const homeDescription =
-  'Repository-aware AI code review for GitHub pull requests. Revora reads your whole repository, then reports security, performance and code-quality findings.';
+  'Self-hosted, BYOK AI code review for GitHub pull requests and local Git changes. Revora indexes the whole repo and verifies every finding before publishing.';
 
 /**
  * The homepage replaces the inherited `openGraph`/`twitter` objects, so the generated

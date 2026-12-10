@@ -527,6 +527,154 @@ public static class RevoraJob
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool CloseHandle(IntPtr hObject);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateFileW(
+        string fileName, uint access, uint shareMode, ref SECURITY_ATTRIBUTES securityAttributes,
+        uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateProcessW(
+        string applicationName, string commandLine, IntPtr processAttributes,
+        IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
+        IntPtr environment, string currentDirectory,
+        ref STARTUPINFO startupInfo, out PROCESS_INFORMATION processInfo);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO
+    {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
+    public const int JobObjectExtendedLimitInformation = 9;
+    public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    public const int ProcessSetQuota = 0x0100;
+    public const int ProcessTerminate = 0x0001;
+
+    // PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION |
+    // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE (what the job needs).
+    public const uint PROCESS_JOB_ACCESS = 0x00101101;
+
+    public const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
+    public const uint CREATE_NO_WINDOW = 0x08000000;
+    public const int STARTF_USESTDHANDLES = 0x00000100;
+    public const uint GENERIC_READ = 0x80000000;
+    public const uint GENERIC_WRITE = 0x40000000;
+    public const uint FILE_SHARE_READ = 0x00000001;
+    public const uint FILE_SHARE_WRITE = 0x00000002;
+    public const uint OPEN_EXISTING = 3;
+    public const uint CREATE_ALWAYS = 2;
+    public const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+
+    /**
+     * Start a service in its OWN process group with stdout/stderr redirected
+     * to files. Console Ctrl+C (CTRL_C_EVENT) is delivered per process group,
+     * so an isolated child does not start dying when the user presses Ctrl+C:
+     * the supervisor owns the confirmation prompt and decides (Y) whether the
+     * trees come down. Returns the process handle and pid, or fails cleanly.
+     */
+    public static bool CreateIsolated(
+        string exe, string commandLine, string workingDirectory,
+        string stdoutPath, string stderrPath,
+        out IntPtr processHandle, out int processId, out int lastError)
+    {
+        processHandle = IntPtr.Zero;
+        processId = 0;
+        lastError = 0;
+        IntPtr outFile = IntPtr.Zero, errFile = IntPtr.Zero, nulFile = IntPtr.Zero;
+        try
+        {
+            // Handles must be inheritable or the child's redirected standard
+            // handles are invalid.
+            var sa = new SECURITY_ATTRIBUTES();
+            sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+            sa.lpSecurityDescriptor = IntPtr.Zero;
+            sa.bInheritHandle = true;
+            outFile = CreateFileW(stdoutPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ref sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
+            errFile = CreateFileW(stderrPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ref sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
+            nulFile = CreateFileW("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ref sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
+            if (outFile == new IntPtr(-1) || errFile == new IntPtr(-1) || nulFile == new IntPtr(-1))
+            {
+                lastError = Marshal.GetLastWin32Error();
+                return false;
+            }
+
+            var si = new STARTUPINFO();
+            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = nulFile;
+            si.hStdOutput = outFile;
+            si.hStdError = errFile;
+
+            PROCESS_INFORMATION pi;
+            bool ok = CreateProcessW(
+                exe, commandLine, IntPtr.Zero, IntPtr.Zero, true,
+                CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                IntPtr.Zero, workingDirectory, ref si, out pi);
+            if (!ok)
+            {
+                lastError = Marshal.GetLastWin32Error();
+                return false;
+            }
+            if (pi.hThread != IntPtr.Zero) { CloseHandle(pi.hThread); }
+            processHandle = pi.hProcess;
+            processId = pi.dwProcessId;
+            return true;
+        }
+        finally
+        {
+            if (outFile != IntPtr.Zero && outFile != new IntPtr(-1)) { CloseHandle(outFile); }
+            if (errFile != IntPtr.Zero && errFile != new IntPtr(-1)) { CloseHandle(errFile); }
+            if (nulFile != IntPtr.Zero && nulFile != new IntPtr(-1)) { CloseHandle(nulFile); }
+        }
+    }
+
+    public static IntPtr OpenJobHandle(int processId)
+    {
+        return OpenProcess(PROCESS_JOB_ACCESS, false, processId);
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct IO_COUNTERS
     {
@@ -562,11 +710,6 @@ public static class RevoraJob
         public UIntPtr PeakProcessMemoryUsed;
         public UIntPtr PeakJobMemoryUsed;
     }
-
-    public const int JobObjectExtendedLimitInformation = 9;
-    public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
-    public const int ProcessSetQuota = 0x0100;
-    public const int ProcessTerminate = 0x0001;
 
     public static IntPtr CreateKillOnCloseJob()
     {
@@ -604,6 +747,7 @@ public static class RevoraJob
         Add-Type -TypeDefinition $signature -ErrorAction Stop
         $script:JobHandle = [RevoraJob]::CreateKillOnCloseJob()
     } catch {
+        Write-Badge 'WARN' "Job object unavailable: $($_.Exception.Message.Split([Environment]::NewLine)[0])"
         $script:JobHandle = [IntPtr]::Zero
     }
     return ($script:JobHandle -ne [IntPtr]::Zero)
@@ -614,17 +758,22 @@ function Add-ToServiceJob($Process) {
     if ($script:JobHandle -eq [IntPtr]::Zero) { return $false }
     $key = [int]$Process.Id
     if ($script:JobAssigned.ContainsKey($key)) { return $true }
-    try {
-        $handle = $Process.Handle
-    } catch {
-        # The process already exited, or we lack PROCESS_SET_QUOTA.
-        return $false
+    # A process obtained by id carries limited rights; open a handle with the
+    # quota/terminate access the job assignment needs, falling back to the
+    # process's own handle.
+    $handle = [IntPtr]::Zero
+    $opened = $false
+    try { $handle = [RevoraJob]::OpenJobHandle($key); $opened = ($handle -ne [IntPtr]::Zero) } catch { }
+    if (-not $opened) {
+        try { $handle = $Process.Handle } catch { return $false }
     }
     $ok = $false
     try {
         $ok = [RevoraJob]::Assign($script:JobHandle, $handle)
     } catch {
         $ok = $false
+    } finally {
+        if ($opened) { try { [RevoraJob]::CloseHandle($handle) | Out-Null } catch { } }
     }
     if ($ok) { $script:JobAssigned[$key] = $true }
     return $ok
@@ -635,6 +784,62 @@ function Close-ServiceJob {
     try { [RevoraJob]::CloseHandle($script:JobHandle) | Out-Null } catch { }
     $script:JobHandle = [IntPtr]::Zero
     $script:JobAssigned = @{}
+}
+
+function ConvertTo-CommandLineArg([string]$Arg) {
+    if ($Arg -match '^[^\s"]*$' -and $Arg -ne '') { return $Arg }
+    # MSVCRT quoting: backslashes before a quote (or at the end, before the
+    # closing quote) are doubled; embedded quotes are backslash-escaped.
+    $builder = [Text.StringBuilder]::new()
+    [void]$builder.Append('"')
+    $backslashes = 0
+    foreach ($ch in $Arg.ToCharArray()) {
+        if ($ch -eq '\') {
+            $backslashes++
+            continue
+        }
+        if ($ch -eq '"') {
+            [void]$builder.Append('\' * ($backslashes * 2 + 1))
+            [void]$builder.Append('"')
+        } else {
+            [void]$builder.Append('\' * $backslashes)
+            [void]$builder.Append($ch)
+        }
+        $backslashes = 0
+    }
+    [void]$builder.Append('\' * ($backslashes * 2))
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Start-IsolatedProcess([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory, [string]$StdOut, [string]$StdErr) {
+    # Preferred path: Win32 CreateProcess in a NEW process group so a console
+    # Ctrl+C cannot reach the service before the supervisor's Y/N prompt.
+    $procHandle = [IntPtr]::Zero
+    $procId = 0
+    $spawnError = 0
+    $ok = $false
+    try {
+        $quoted = (@($FilePath) + @($Arguments) | ForEach-Object { ConvertTo-CommandLineArg ([string]$_) }) -join ' '
+        $ok = [RevoraJob]::CreateIsolated(
+            $FilePath, $quoted, $WorkingDirectory, $StdOut, $StdErr, [ref]$procHandle, [ref]$procId, [ref]$spawnError)
+    } catch {
+        $ok = $false
+        $spawnError = $_.Exception.Message
+    }
+    if ($ok -and $procId -gt 0) {
+        # The CreateProcess handle stays valid for the wrapper's lifetime;
+        # GetProcessById yields the familiar Process surface (.HasExited etc).
+        try { return [Diagnostics.Process]::GetProcessById($procId) } catch { }
+        if ($procHandle -ne [IntPtr]::Zero) { try { [RevoraJob]::CloseHandle($procHandle) | Out-Null } catch { } }
+    }
+    Write-Badge 'WARN' "Isolated spawn unavailable (error $spawnError); falling back to the shared console process group"
+    return Start-Process -FilePath $FilePath `
+        -ArgumentList $Arguments `
+        -WorkingDirectory $WorkingDirectory `
+        -RedirectStandardOutput $StdOut `
+        -RedirectStandardError $StdErr `
+        -WindowStyle Hidden -PassThru
 }
 
 function Stop-ProcessTree([int]$OwnerPid) {
@@ -1206,27 +1411,46 @@ function Step-Subsystems {
 # ---------------------------------------------------------------------------
 # Port ownership
 # ---------------------------------------------------------------------------
+function Clear-ServiceLog([string]$Path, [string]$Name) {
+    # A previous run's backend may still hold the log handle for a moment
+    # after its port is released; retry briefly, then append instead of
+    # aborting the whole startup on a locked log file.
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        try {
+            Set-Content -LiteralPath $Path -Value '' -Encoding utf8 -ErrorAction Stop
+            return
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    Write-Badge 'WARN' "$Name log is locked by a previous run; appending to $Path"
+}
+
 function Assert-PortAvailable([int]$Port, [string]$Name) {
+    # A port left occupied by a previous Revora run must never block a fresh
+    # start: stop the occupant's tree, then poll until the port is verified
+    # free. (-Force is retained for compatibility; clearing is the default.)
     $owners = @(Get-ListenerOwners $Port)
     if ($owners.Count -eq 0) { return $true }
 
-    Write-Badge 'WARN' "Port $Port ($Name) is already in use:"
+    Write-Badge 'INFO' "Port $Port is already in use (PID $($owners -join ', ')); stopping existing service before restart..."
     foreach ($ownerPid in $owners) { Write-Hint (Get-ProcessLabel $ownerPid) }
+    foreach ($ownerPid in $owners) { Stop-ProcessTree $ownerPid }
 
-    if ($Force) {
-        Write-Badge 'INFO' 'Stopping the current owner because -Force was passed'
-        foreach ($ownerPid in $owners) { Stop-ProcessTree $ownerPid }
-        $deadline = (Get-Date).AddSeconds(10)
-        while ((Get-Date) -lt $deadline -and @(Get-ListenerOwners $Port).Count -gt 0) {
-            Start-Sleep -Milliseconds 300
+    $deadline = (Get-Date).AddSeconds(10)
+    $lastKill = Get-Date
+    while ((Get-Date) -lt $deadline -and @(Get-ListenerOwners $Port).Count -gt 0) {
+        if (((Get-Date) - $lastKill).TotalSeconds -ge 2) {
+            foreach ($ownerPid in @(Get-ListenerOwners $Port)) { Stop-ProcessTree $ownerPid }
+            $lastKill = Get-Date
         }
-        if (@(Get-ListenerOwners $Port).Count -eq 0) { return $true }
-        Write-Badge 'ERR' "Port $Port is still busy after stopping the owner."
-        return $false
+        Start-Sleep -Milliseconds 300
     }
-
-    Write-Hint "Free the port, or rerun with -Force to stop that process."
-    Write-Hint "Run: netstat -ano | findstr :$Port"
+    if (@(Get-ListenerOwners $Port).Count -eq 0) {
+        Write-Badge 'OK' "Port $Port released"
+        return $true
+    }
+    Write-Badge 'ERR' "Port $Port is still busy after stopping the owner."
     return $false
 }
 
@@ -1281,8 +1505,8 @@ function Step-Backend {
     New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
     $script:BackendOut = Join-Path $script:LogDir 'backend.out.log'
     $script:BackendErr = Join-Path $script:LogDir 'backend.err.log'
-    Set-Content -LiteralPath $script:BackendOut -Value '' -Encoding utf8
-    Set-Content -LiteralPath $script:BackendErr -Value '' -Encoding utf8
+    Clear-ServiceLog $script:BackendOut 'Backend'
+    Clear-ServiceLog $script:BackendErr 'Backend'
 
     $env:PYTHONPATH = $script:Backend
     $uvicornArgs = @('-m', 'uvicorn', 'app.main:app', '--host', $bindHost, '--port', "$BackendPort")
@@ -1294,12 +1518,7 @@ function Step-Backend {
     Write-Badge 'INFO' $shownArgs
 
     try {
-        $script:BackendProc = Start-Process -FilePath $script:Python `
-            -ArgumentList $uvicornArgs `
-            -WorkingDirectory $script:Backend `
-            -RedirectStandardOutput $script:BackendOut `
-            -RedirectStandardError $script:BackendErr `
-            -WindowStyle Hidden -PassThru
+        $script:BackendProc = Start-IsolatedProcess $script:Python $uvicornArgs $script:Backend $script:BackendOut $script:BackendErr
     } catch {
         Write-Badge 'ERR' "Could not start the backend: $($_.Exception.Message)"
         return $false
@@ -1340,20 +1559,15 @@ function Step-Frontend {
     New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
     $script:FrontendOut = Join-Path $script:LogDir 'frontend.out.log'
     $script:FrontendErr = Join-Path $script:LogDir 'frontend.err.log'
-    Set-Content -LiteralPath $script:FrontendOut -Value '' -Encoding utf8
-    Set-Content -LiteralPath $script:FrontendErr -Value '' -Encoding utf8
+    Clear-ServiceLog $script:FrontendOut 'Frontend'
+    Clear-ServiceLog $script:FrontendErr 'Frontend'
 
     # A quiet, deterministic port: without --port, Next.js silently moves to
     # 3001 when 3000 is taken.
     $env:NEXT_TELEMETRY_DISABLED = '1'
     Write-Badge 'INFO' "next dev --port $FrontendPort"
     try {
-        $script:FrontendProc = Start-Process -FilePath $script:Npm `
-            -ArgumentList @('run', 'dev', '--', '--port', "$FrontendPort") `
-            -WorkingDirectory $script:Frontend `
-            -RedirectStandardOutput $script:FrontendOut `
-            -RedirectStandardError $script:FrontendErr `
-            -WindowStyle Hidden -PassThru
+        $script:FrontendProc = Start-IsolatedProcess $script:Npm @('run', 'dev', '--', '--port', "$FrontendPort") $script:Frontend $script:FrontendOut $script:FrontendErr
     } catch {
         Write-Badge 'ERR' "Could not start the frontend: $($_.Exception.Message)"
         return $false
@@ -1395,7 +1609,7 @@ function Write-ReadyBox {
     Write-Host ('   ' + (Paint $script:Palette.Muted[0] $script:Palette.Muted[1] $script:Palette.Muted[2] 'Local workspace   ') + $script:LocalWorkspaceDir)
     Write-Host ('   ' + (Paint $script:Palette.Muted[0] $script:Palette.Muted[1] $script:Palette.Muted[2] 'Service logs      ') + $script:LogDir)
     Write-Host ''
-    Write-ColorLine $script:Palette.Slate '   Press Ctrl+C to stop all Revora services cleanly.'
+    Write-ColorLine $script:Palette.Slate '   Press Ctrl+C to stop all Revora services (you will be asked to confirm).'
     Write-Host ''
 }
 
@@ -1406,7 +1620,7 @@ function Write-Help {
     Write-Host '    -NoBrowser     Do not open the web UI once it is ready'
     Write-Host '    -Check         Steps 1-3 (preflight + migrations) only, then exit'
     Write-Host '    -Reload        Start Uvicorn with --reload'
-    Write-Host '    -Force         Stop whatever owns the port before starting'
+    Write-Host '    -Force         Ports 8000/3000 are always cleared before restart (kept for compatibility)'
     Write-Host '    -NoAnim        Skip the logo animation'
     Write-Host '    -BackendPort   Backend API port (default 8000)'
     Write-Host '    -FrontendPort  Frontend port (default 3000)'
@@ -1425,10 +1639,15 @@ function Write-Help {
 # ---------------------------------------------------------------------------
 function Register-CancelGuard {
     try {
+        # Keep Ctrl+C as a console event (not key input) so this handler is
+        # the single prompt owner; cmd.exe sees the same event but defers its
+        # own prompt until this process exits, by when Y/N already decided.
+        [Console]::TreatControlCAsInput = $false
         $script:CancelHandler = [ConsoleCancelEventHandler]{
             param($sender, $eventArgs)
-            # Cancel the hard kill so the supervision loop can unwind and the
-            # finally block can tear the child trees down.
+            # Record the request only: the supervise loop owns the Y/N prompt,
+            # and the services (isolated process groups) stay untouched until
+            # the user confirms.
             $eventArgs.Cancel = $true
             $script:Cancelled = $true
         }
@@ -1508,6 +1727,36 @@ function Get-NewLines([string]$Path) {
     return $fresh
 }
 
+function Test-CtrlCKey($Key) {
+    # With TreatControlCAsInput = $true, Ctrl+C arrives as ordinary input:
+    # ETX (0x03) in KeyChar, or the C key with the Control modifier.
+    return ([int]$Key.KeyChar -eq 3) -or
+        ($Key.Key -eq [ConsoleKey]::C -and (($Key.Modifiers -band [ConsoleModifiers]::Control) -ne 0))
+}
+
+function Confirm-Shutdown {
+    # True = tear everything down, False = keep running. With Ctrl+C read as
+    # a keystroke (TreatControlCAsInput), no console event reaches cmd.exe or
+    # PowerShell, so this prompt owns the decision and the services --
+    # isolated in their own process groups -- stay untouched until the user
+    # answers. Repeated Ctrl+C while prompting is ignored. Enter defaults to
+    # No, like cmd.exe. Without a real console there is nobody to ask, so
+    # default to the clean shutdown.
+    if ([Console]::IsInputRedirected) { return $true }
+    [Console]::Write("`nStop all Revora services and exit? [Y/N]: ")
+    while ($true) {
+        $key = [Console]::ReadKey($true)
+        if (Test-CtrlCKey $key) { continue }
+        if ($key.Key -eq [ConsoleKey]::Enter) {
+            [Console]::WriteLine('N')
+            return $false
+        }
+        $ch = [char]::ToLowerInvariant($key.KeyChar)
+        if ($ch -eq 'y') { [Console]::WriteLine('Y'); return $true }
+        if ($ch -eq 'n') { [Console]::WriteLine('N'); return $false }
+    }
+}
+
 function Watch-Services {
     $streams = @(
         @{ Path = $script:BackendOut;  Tag = 'api'; Rgb = $script:Palette.Sky }
@@ -1515,13 +1764,48 @@ function Watch-Services {
         @{ Path = $script:FrontendOut; Tag = 'web'; Rgb = $script:Palette.Indigo }
         @{ Path = $script:FrontendErr; Tag = 'web'; Rgb = $script:Palette.Indigo }
     )
-    foreach ($stream in $streams) { $script:LogOffsets[$stream.Path] = 0 }
+    foreach ($stream in $streams) {
+        # Start at the current end of each log: files are truncated on start,
+        # so this is normally 0, but a locked leftover log must not replay.
+        $existing = 0
+        try { $existing = @([System.IO.File]::ReadAllLines($stream.Path)).Count } catch { }
+        $script:LogOffsets[$stream.Path] = $existing
+    }
 
     Write-Host ''
-    Write-ColorLine $script:Palette.Muted '   ---- live service log (Ctrl+C stops everything) ----'
+    Write-ColorLine $script:Palette.Muted '   ---- live service log (Ctrl+C asks before stopping) ----'
+
+    # Interactive supervision reads Ctrl+C as a keystroke: with
+    # TreatControlCAsInput, Windows clears ENABLE_PROCESSED_INPUT, so no
+    # CTRL_C_EVENT reaches cmd.exe ("Terminate batch job (Y/N)?") or stops
+    # PowerShell's pipeline ("Revora exited with code 2"). The finally block
+    # of the entry point restores the default.
+    $interactive = -not [Console]::IsInputRedirected
+    if ($interactive) {
+        try { [Console]::TreatControlCAsInput = $true } catch { $interactive = $false }
+    }
 
     $exitCode = 0
-    while (-not $script:Cancelled) {
+    while ($true) {
+        $stopRequested = $script:Cancelled
+        if (-not $stopRequested -and $interactive) {
+            try {
+                while ([Console]::KeyAvailable) {
+                    $key = [Console]::ReadKey($true)
+                    if (Test-CtrlCKey $key) { $stopRequested = $true; break }
+                }
+            } catch { }
+        }
+
+        if ($stopRequested) {
+            if (Confirm-Shutdown) {
+                Write-Badge 'INFO' 'Ctrl+C confirmed; shutting down'
+                break
+            }
+            $script:Cancelled = $false
+            Write-Badge 'INFO' 'Shutdown cancelled - resuming live service logs...'
+        }
+
         foreach ($stream in $streams) {
             $lines = @(Get-NewLines $stream.Path)
             foreach ($line in $lines) {
@@ -1542,10 +1826,16 @@ function Watch-Services {
             break
         }
 
-        Start-Sleep -Milliseconds 700
+        # Short slices so a Ctrl+C keystroke reaches the prompt at once
+        # instead of waiting out a long poll sleep.
+        for ($slice = 0; $slice -lt 14 -and -not $script:Cancelled; $slice++) {
+            if ($interactive) {
+                try { if ([Console]::KeyAvailable) { break } } catch { }
+            }
+            Start-Sleep -Milliseconds 50
+        }
     }
 
-    if ($script:Cancelled) { Write-Badge 'INFO' 'Ctrl+C received; shutting down' }
     return $exitCode
 }
 
@@ -1604,8 +1894,19 @@ try {
             Write-Host ''
         }
     }
+} catch [System.Management.Automation.PipelineStoppedException] {
+    # Ctrl+C during startup sleeps/waits surfaces as a stopped pipeline; a
+    # user-initiated stop is a clean exit (code 0), not an error code 2.
+    if ($script:Cancelled) {
+        $exitCode = 0
+    } else {
+        throw
+    }
 } finally {
     Unregister-CancelGuard
+    # Ctrl+C is ordinary input only while supervising; restore the default
+    # so the shell/cmd.exe behaves normally after Revora exits.
+    try { [Console]::TreatControlCAsInput = $false } catch { }
     if ($script:AnyStarted -or $null -ne $script:BackendProc -or $null -ne $script:FrontendProc) {
         Stop-AllServices
     } elseif ($script:JobHandle -ne [IntPtr]::Zero) {

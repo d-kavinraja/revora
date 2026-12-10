@@ -16,11 +16,11 @@ export function BloomHero() {
 
       <div className="cloud cloud-l" data-par="-60" aria-hidden="true">
         {/* eslint-disable-next-line @next/next/no-img-element -- remote CloudFront watercolor asset */}
-        <img className="drift-a" src={ASSETS.CLOUD_A} alt="" />
+        <img className="drift-a" src={ASSETS.CLOUD_A} alt="" width={2688} height={1520} />
       </div>
       <div className="cloud cloud-r" data-par="-90" aria-hidden="true">
         {/* eslint-disable-next-line @next/next/no-img-element -- remote CloudFront watercolor asset */}
-        <img className="drift-b" src={ASSETS.CLOUD_B} alt="" />
+        <img className="drift-b" src={ASSETS.CLOUD_B} alt="" width={2688} height={1520} />
       </div>
 
       <Split as="h1" className="hero-title" id="heroTitle">
@@ -47,6 +47,8 @@ export function BloomHero() {
           loop
           playsInline
           preload="auto"
+          width={1920}
+          height={1080}
           poster={ASSETS.HERO_POSTER}
           src={ASSETS.HERO_VIDEO}
         />

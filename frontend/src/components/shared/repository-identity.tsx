@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { VisibilityBadge } from '@/components/shared/visibility-badge';
-import { safeAvatarUrl } from '@/lib/git-explorer';
+import { githubProfileAvatar, safeAvatarUrl } from '@/lib/git-explorer';
 import { useAuthStore } from '@/store/useAuthStore';
 
 /**
@@ -96,9 +96,6 @@ export function RepositoryAvatar({
   );
 }
 
-/** GitHub logins: alphanumerics and single hyphens, no leading/trailing hyphen. */
-const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
-
 /** The avatar source chain every repository surface shares. */
 export function repositoryAvatarSources({
   githubAvatarUrl,
@@ -109,15 +106,12 @@ export function repositoryAvatarSources({
   owner?: string | null;
   userAvatarUrl?: string | null;
 }): Array<string | null> {
-  const login = (owner ?? '').trim();
   return [
     safeAvatarUrl(githubAvatarUrl),
     // 160px covers the 72px hero on 2x displays without pixelation. Only a
     // syntactically valid login is worth a request: placeholders such as
     // `local` or a root-folder label would 404 and delay the profile image.
-    login && GITHUB_LOGIN_RE.test(login) && login.toLowerCase() !== 'local'
-      ? `https://github.com/${login}.png?size=160`
-      : null,
+    githubProfileAvatar(owner, 160),
     safeAvatarUrl(userAvatarUrl),
   ];
 }

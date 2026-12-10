@@ -5,6 +5,11 @@ import assert from 'node:assert/strict';
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
 const loginPage = () => read('../app/(auth)/login/page.tsx');
+// The login page delegates its markup to the Auth7 shell in components/ui,
+// so the behaviour guards cover the page (state/hand-off) and the shell
+// (copy/disabled wiring) together.
+const loginSurface = () =>
+  loginPage() + '\n' + read('../components/ui/auth-7.tsx');
 const sidebar = () => read('../components/layout/sidebar.tsx');
 const guard = () => read('../components/layout/local-mode-guard.tsx');
 const store = () => read('../store/useAuthStore.ts');
@@ -13,11 +18,11 @@ const bff = () => read('../app/api/auth/local-session/route.ts');
 const layout = () => read('../app/(dashboard)/layout.tsx');
 
 test('the sign-in page offers the local workspace with the agreed copy', () => {
-  const page = loginPage();
+  const page = loginSurface();
   assert.match(page, /Working locally\?/);
   assert.match(
     page,
-    /Open a repository on this machine\. GitHub features stay off\s+until you sign in\./,
+    /Open a repository on this machine\. GitHub features stay\s+off\s+until you sign in\./,
   );
   assert.match(page, /Use a local repository/);
   assert.match(page, /data-continue-local/);
@@ -27,14 +32,17 @@ test('the sign-in page offers the local workspace with the agreed copy', () => {
 });
 
 test('the local card starts a session and lands in the workspace', () => {
-  const page = loginPage();
+  const page = loginSurface();
   assert.match(page, /await createLocalSession\(\)/);
   assert.match(page, /setAuth\(/);
   assert.match(page, /isLocalMode: true/);
   assert.match(page, /window\.location\.href = '\/local-repositories'/);
-  // Duplicate-click protection while the request is in flight.
+  // Duplicate-click protection while the request is in flight: the page
+  // handler guards synchronously and the shell disables its buttons on busy.
   assert.match(page, /if \(loadingLocal \|\| loadingConfig\) return;/);
-  assert.match(page, /disabled=\{loadingLocal \|\| loadingConfig\}/);
+  assert.match(page, /loadingGitHub=\{loadingConfig\}/);
+  assert.match(page, /const busy = loadingGitHub \|\| loadingLocal;/);
+  assert.match(page, /disabled=\{busy\}/);
 });
 
 test('the session request goes through the same-origin BFF', () => {
@@ -68,9 +76,9 @@ test('the sidebar hides GitHub-only routes in local mode', () => {
   assert.match(source, /const visibleBottomLinks = isLocalMode/);
 
   const guardSource = guard();
-  // Cloud-only surfaces are absent from the allowed list. Usage and Analytics
-  // are allowed because local mode serves them from local telemetry.
-  for (const route of ['/reviews', '/dashboard']) {
+  // Cloud-only surfaces are absent from the allowed list. Dashboard, Usage
+  // and Analytics are allowed because local mode serves them from local data.
+  for (const route of ['/reviews']) {
     assert.equal(
       guardSource.includes(`'${route}',`),
       false,
@@ -180,12 +188,31 @@ test('identity avatars scale for cards and heroes with a retina source', () => {
   assert.match(identity, /hero: 'ring-1 ring-border shadow-sm'/);
   assert.match(identity, /card: 'ring-1 ring-border'/);
   // A 160px source keeps the 72px avatar sharp on HiDPI screens.
-  assert.match(identity, /https:\/\/github\.com\/\$\{login\}\.png\?size=160/);
+  assert.match(identity, /githubProfileAvatar\(owner, 160\)/);
+  assert.match(read('./git-explorer.ts'), /https:\/\/github\.com\/\$\{value\}\.png\?size=\$\{size\}/);
 
   const detail = read('../app/(dashboard)/local-repositories/[id]/page.tsx');
   const list = read('../app/(dashboard)/local-repositories/page.tsx');
   assert.match(detail, /avatarSize="hero"/);
   assert.match(list, /avatarSize="card"/);
+});
+
+test('Dashboard is a local route backed by local data, not cloud counters', () => {
+  // The guard admits it, so the sidebar shows Dashboard in local mode...
+  assert.match(guard(), /'\/dashboard',/);
+  const page = read('../app/(dashboard)/dashboard/page.tsx');
+  assert.match(page, /useLocalMode\(\)/);
+  assert.match(page, /if \(isLocalMode\) return <LocalDashboard \/>;/);
+  // ...and the cloud-only queries never fire for a local session.
+  assert.equal((page.match(/enabled: !isLocalMode/g) ?? []).length, 2);
+
+  const local = read('../components/dashboard/local-dashboard.tsx');
+  assert.match(local, /api\.getLocalRepositories/);
+  assert.match(local, /api\.getLocalUsage\(\)/);
+  assert.match(local, /VisibilityBadge/);
+  assert.match(local, /LocalTelemetryBadge/);
+  // It renders local repository data, never the GitHub dashboard endpoints.
+  assert.doesNotMatch(local, /api\.getStats\b|api\.getReviews\(/);
 });
 
 test('usage and analytics are local routes in local mode only', () => {

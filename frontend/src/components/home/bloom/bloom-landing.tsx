@@ -11,6 +11,7 @@ import { BloomStats } from './bloom-stats';
 import { BloomPreview } from './bloom-preview';
 import { BloomModels } from './bloom-models';
 import { BloomLoop } from './bloom-loop';
+import { BloomSetup } from './bloom-setup';
 import { BloomCta } from './bloom-cta';
 import { BloomFooter } from './bloom-footer';
 import { buildGlass, buildPetals, buildSqFields, startGlassFlicker } from './bloom-motion';
@@ -32,8 +33,29 @@ export function BloomLanding() {
     const root = rootRef.current;
     if (!root) return;
 
+    // A reload must start at the top. Browsers otherwise restore the previous
+    // scroll offset before the intro runs, which leaves the hero cropped and
+    // every pinned ScrollTrigger mis-aligned. Deep links (`/#setup`) are kept.
+    const initialHash = window.location.hash;
+    const previousScrollRestoration = history.scrollRestoration;
+    if ('scrollRestoration' in history) {
+      history.scrollRestoration = 'manual';
+    }
+    if (!initialHash) {
+      window.scrollTo(0, 0);
+    }
+
     gsap.registerPlugin(ScrollTrigger, Observer);
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const heroVideo = root.querySelector<HTMLVideoElement>('#heroVideo');
+
+    // `autoPlay` renders in SSR; stop the moving hero for reduced-motion users
+    // as soon as we can, leaving the stable poster/first frame in place.
+    if (reduceMotion && heroVideo) {
+      heroVideo.pause();
+      heroVideo.currentTime = 0;
+      heroVideo.removeAttribute('autoplay');
+    }
 
     document.body.classList.add('bloom-page');
 
@@ -49,18 +71,46 @@ export function BloomLanding() {
     gsap.ticker.lagSmoothing(0);
 
     // Anchor links scroll through Lenis; external + route links untouched.
+    // A jump can pass straight through the pinned #loop, so the step gate is
+    // muted for the duration of the glide instead of snapping back.
+    let suppressGateUntil = 0;
+    let hashTimer = 0;
+    // Clicks during the intro are queued: Lenis is stopped until the timeline
+    // finishes, so an immediate scrollTo would be discarded.
+    let pendingAnchor: string | null = null;
+    // Pin spacers are injected by ScrollTrigger.refresh(), which happens after
+    // the first paint. Lenis caches its scroll limit before that, so a jump
+    // made without re-measuring lands one viewport short (or clamps at the
+    // pre-pin document height). Every hash jump therefore goes through this
+    // single deferred path: refresh, resize, then scroll.
+    const jumpToHash = (hash: string, immediate: boolean): boolean => {
+      const section = document.querySelector(hash);
+      if (!section) return false;
+      suppressGateUntil = performance.now() + 2400;
+      releaseLoopGate?.();
+      hashTimer = window.setTimeout(() => {
+        ScrollTrigger.refresh();
+        lenis.resize();
+        lenis.scrollTo(
+          section as HTMLElement,
+          immediate ? { immediate: true, force: true } : { duration: 1.2, force: true },
+        );
+      }, 120);
+      return true;
+    };
     const onAnchorClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       const anchor = target?.closest?.('a[href^="#"]');
       if (!anchor) return;
       const href = anchor.getAttribute('href');
       if (!href || href.length < 2) return;
-      const section = document.querySelector(href);
-      if (!section) return;
+      if (!document.querySelector(href)) return;
       event.preventDefault();
-      // Never let the #loop step gate swallow an in-page navigation.
-      releaseLoopGate?.();
-      lenis.scrollTo(section as HTMLElement, { duration: 1.6, force: true });
+      if (root.hasAttribute('data-intro')) {
+        pendingAnchor = href;
+        return;
+      }
+      jumpToHash(href, false);
     };
     root.addEventListener('click', onAnchorClick);
 
@@ -111,7 +161,7 @@ export function BloomLanding() {
 
       // ── Word reveals (stats / loop / cta) ────────────────────────────────
       gsap.utils.toArray<HTMLElement>(
-        '#stats .split, #preview .split, #models .split, #loop .split, #cta .split',
+        '#stats .split, #preview .split, #models .split, #loop .split, #setup .split, #cta .split',
       ).forEach((el) => {
         gsap.from(el.querySelectorAll('.w'), {
           opacity: 0,
@@ -128,6 +178,7 @@ export function BloomLanding() {
       const showcaseGroups = [
         { selector: '#preview .reveal-card', stagger: 0.12 },
         { selector: '#models .model-card', stagger: 0.12 },
+        { selector: '#setup .model-card', stagger: 0.12 },
       ] as const;
       showcaseGroups.forEach(({ selector, stagger }) => {
         const cards = gsap.utils.toArray<HTMLElement>(selector);
@@ -182,6 +233,12 @@ export function BloomLanding() {
           y: 24,
           ease: 'none',
           scrollTrigger: { trigger: '#models', start: 'top bottom', end: 'bottom top', scrub: 1 },
+        });
+        gsap.to('.setup-cloud', {
+          x: -45,
+          y: 20,
+          ease: 'none',
+          scrollTrigger: { trigger: '#setup', start: 'top bottom', end: 'bottom top', scrub: 1 },
         });
       }
 
@@ -338,13 +395,14 @@ export function BloomLanding() {
           }
           // First/last step is settled — hand scrolling back to Lenis.
           releaseGate();
-          lenis.scrollTo(direction > 0 ? '#cta' : '#models', {
+          lenis.scrollTo(direction > 0 ? '#setup' : '#models', {
             duration: 0.9,
             force: true,
             lock: true,
           });
         };
         const engageGate = (index: 0 | 1 | 2): boolean => {
+          if (performance.now() < suppressGateUntil) return false;
           if (performance.now() < gateRef.releaseUntil) return false;
           gateRef.activeIndex = index;
           gateRef.isGateActive = true;
@@ -581,6 +639,11 @@ export function BloomLanding() {
       ScrollTrigger.refresh();
     };
 
+    const scrollToInitialHash = () => {
+      if (initialHash.length < 2) return;
+      jumpToHash(initialHash, true);
+    };
+
     // ── Generated scenery + intro timeline ────────────────────────────────
     const ctx = gsap.context(() => {
       buildSqFields(root, reduceMotion);
@@ -593,6 +656,7 @@ export function BloomLanding() {
         gsap.set('.bloom-app', { clearProps: 'all' });
         root.querySelector('.backdrop')?.remove();
         setupScroll();
+        scrollToInitialHash();
         return;
       }
 
@@ -600,10 +664,13 @@ export function BloomLanding() {
 
       const intro = gsap.timeline({ delay: 0.25 });
       intro
+        // Keep the opening fit subtle and strictly ease-out. Animating page
+        // layout or adding overshoot makes the hero look like it snaps to size.
+        // Only GPU-composited `transform` changes; the final layout is unchanged.
         .fromTo(
           '.bloom-app',
-          { scale: 0.9, borderRadius: 28 },
-          { scale: 1, borderRadius: 0, duration: 1.4, ease: 'expo.inOut' },
+          { scale: 0.98 },
+          { scale: 1, duration: 1.4, ease: 'power3.out' },
         )
         .fromTo(
           ['.nav', '.github-pill'],
@@ -631,13 +698,13 @@ export function BloomLanding() {
         )
         .fromTo(
           '#heroGlass .glass',
-          { opacity: 0, scale: 0.6 },
+          { opacity: 0, scale: 0.96 },
           {
             opacity: 1,
             scale: 1,
             duration: 0.6,
             stagger: { each: 0.05, from: 'random' },
-            ease: 'back.out(2)',
+            ease: 'power3.out',
           },
           '-=1',
         );
@@ -648,16 +715,37 @@ export function BloomLanding() {
         root.querySelector('.backdrop')?.remove();
         lenis.start();
         scrollCtx = gsap.context(() => setupScroll(), root);
+        if (pendingAnchor) {
+          // Honour a nav click made while the intro was still running.
+          const href = pendingAnchor;
+          pendingAnchor = null;
+          if (jumpToHash(href, false)) return;
+        }
+        scrollToInitialHash();
       });
     }, root);
 
     const onWindowLoad = () => ScrollTrigger.refresh();
     window.addEventListener('load', onWindowLoad);
 
+    // Back/forward cache restores a frozen page; put it back at the top so the
+    // hero is not cropped by a stale scroll offset.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || initialHash) return;
+      window.scrollTo(0, 0);
+      ScrollTrigger.refresh();
+    };
+    window.addEventListener('pageshow', onPageShow);
+
     // ── Full teardown on any client navigation away from `/` ──────────────
     return () => {
       window.removeEventListener('load', onWindowLoad);
+      window.removeEventListener('pageshow', onPageShow);
+      window.clearTimeout(hashTimer);
       root.removeEventListener('click', onAnchorClick);
+      if ('scrollRestoration' in history) {
+        history.scrollRestoration = previousScrollRestoration;
+      }
       // Release the #loop gate before anything is destroyed: no wheel
       // preventDefault or frozen Lenis instance may survive navigation.
       stepObserver?.kill();
@@ -685,6 +773,7 @@ export function BloomLanding() {
         <BloomPreview />
         <BloomModels />
         <BloomLoop />
+        <BloomSetup />
         <BloomCta />
         <BloomFooter />
       </div>

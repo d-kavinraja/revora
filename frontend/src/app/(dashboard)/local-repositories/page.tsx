@@ -26,6 +26,7 @@ import { FolderIcon, SettingsIcon } from '@animateicons/react/lucide';
 import { control } from '@/lib/control-styles';
 import { LocalFolderBrowserModal } from '@/components/shared/local-folder-browser-modal';
 import { RepositoryIdentity } from '@/components/shared/repository-identity';
+import { parseGithubRemote } from '@/lib/git-explorer';
 import { ActiveReviewBadge } from '@/components/shared/status-badge';
 import {
   Activity,
@@ -97,11 +98,17 @@ function LocalRepoCard({
     retry: false,
   });
 
-  const owner = gitInfo?.github?.owner || repo.root_label || 'local';
-  const repoName = gitInfo?.github?.repo || repo.name;
+  // The verified identity wins; otherwise the origin remote is still an
+  // authoritative owner/repo source (a private repository has no anonymous
+  // identity, and a root-folder label is not a GitHub login).
+  const remote = parseGithubRemote(gitInfo?.origin);
+  const owner = gitInfo?.github?.owner || remote?.owner || repo.root_label || 'local';
+  const repoName = gitInfo?.github?.repo || remote?.repo || repo.name;
   const identity = gitInfo?.github
     ? `${gitInfo.github.owner}/${gitInfo.github.repo}`
-    : repo.name;
+    : remote
+      ? `${remote.owner}/${remote.repo}`
+      : repo.name;
 
   const assignedModel = repo.settings?.assigned_model;
   const assignedProvider = repo.settings?.assigned_provider;

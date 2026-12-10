@@ -26,7 +26,7 @@ export function VisibilityBadge({
     <span
       title={visibilityTooltip(visibility)}
       data-visibility={visibility}
-      className={`px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted/60 text-muted-foreground border border-border/50 ${className}`}
+      className={`px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted/60 text-muted-foreground border border-border/50 ${className}`}
     >
       {visibilityLabel(visibility)}
     </span>

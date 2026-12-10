@@ -279,6 +279,76 @@ def test_cache_freshness_window():
     assert visibility_service._is_cache_fresh(stale, now) is False
     assert visibility_service._is_cache_fresh(unknown, now) is False
 
+    # An unverified row is retried after UNKNOWN_RETRY, not pinned for a day.
+    unknown_recent = Repository(
+        name="demo",
+        full_name="local/abcdef12-demo",
+        source_kind="local_fs",
+        visibility="unknown",
+        is_private=None,
+        visibility_fetched_at=now - timedelta(minutes=1),
+    )
+    unknown_old = Repository(
+        name="demo",
+        full_name="local/abcdef12-demo",
+        source_kind="local_fs",
+        visibility="unknown",
+        is_private=None,
+        visibility_fetched_at=now - timedelta(hours=1),
+    )
+    assert visibility_service._is_cache_fresh(unknown_recent, now) is True
+    assert visibility_service._is_cache_fresh(unknown_old, now) is False
+
+
+@pytest.mark.asyncio
+async def test_stale_unknown_is_reverified_on_a_plain_read(
+    client, test_db, monkeypatch, tmp_path
+):
+    """A failed lookup used to pin Unknown for 24h; a normal card read must retry."""
+    calls = _no_network(
+        monkeypatch,
+        result={
+            "owner": "d-kavinraja",
+            "repo": "test-revora",
+            "avatar_url": None,
+            "visibility": "private",
+            "is_private": True,
+        },
+    )
+    repo_path = _make_checkout(
+        tmp_path, origin="https://github.com/d-kavinraja/test-revora.git"
+    )
+    _enable_local(monkeypatch, tmp_path)
+    created = client.post("/api/v1/repositories/local", json={"path": str(repo_path)})
+    assert created.status_code == 201, created.text
+    repo_id = uuid.UUID(created.json()["id"])
+
+    from sqlalchemy import select
+
+    repo = (
+        await test_db.execute(select(Repository).where(Repository.id == repo_id))
+    ).scalars().first()
+    assert repo is not None
+    # The state left behind by a failed lookup an hour ago.
+    repo.visibility = "unknown"
+    repo.is_private = None
+    repo.visibility_fetched_at = datetime.now(UTC) - timedelta(hours=1)
+    test_db.add(repo)
+    await test_db.commit()
+
+    # No ?refresh: the ordinary git read the card performs.
+    git_info = client.get(f"/api/v1/repositories/local/{repo_id}/git")
+    assert git_info.status_code == 200, git_info.text
+    assert git_info.json()["visibility"] == "private"
+    assert git_info.json()["is_private"] is True
+    assert len(calls) == 1
+
+    # A verified value is authoritative again: no further GitHub call.
+    again = client.get(f"/api/v1/repositories/local/{repo_id}/git")
+    assert again.status_code == 200, again.text
+    assert again.json()["visibility"] == "private"
+    assert len(calls) == 1
+
 
 @pytest.mark.asyncio
 async def test_fetch_github_identity_sends_no_token_by_default(monkeypatch):
@@ -323,6 +393,50 @@ async def test_fetch_github_identity_sends_no_token_by_default(monkeypatch):
     authed = await fetch_github_identity("octo", "demo", token="tok-123")
     assert authed is not None
     assert seen[1]["headers"]["Authorization"] == "Bearer tok-123"
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_identity_reads_a_private_404_as_private(monkeypatch):
+    """Anonymous GitHub hides private repositories behind 404.
+
+    The remote came from a local checkout, so a 404 for an anonymous call
+    means the repository exists but is not public. With a token the same
+    status only means "no access" and must stay unknown.
+    """
+    class _Response:
+        status_code = 404
+
+        @staticmethod
+        def json():
+            return {"message": "Not Found"}
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            return _Response()
+
+    monkeypatch.setattr("app.services.local_repo_git.httpx.AsyncClient", _Client)
+    monkeypatch.setattr("app.services.local_repo_git._GITHUB_IDENTITY_CACHE", {})
+
+    anon = await fetch_github_identity("d-kavinraja", "test-revora")
+    assert anon is not None
+    assert anon["visibility"] == "private"
+    assert anon["is_private"] is True
+    assert anon["visibility_source"] == "anonymous_not_found"
+    assert anon["owner"] == "d-kavinraja"
+
+    # A token that cannot see the repository proves nothing.
+    monkeypatch.setattr("app.services.local_repo_git._GITHUB_IDENTITY_CACHE", {})
+    authed = await fetch_github_identity("d-kavinraja", "test-revora", token="tok-123")
+    assert authed is None
 
 @pytest.mark.parametrize(
     ("visibility", "expected"),

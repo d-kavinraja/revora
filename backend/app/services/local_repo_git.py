@@ -460,6 +460,21 @@ async def fetch_github_identity(
                     "visibility": visibility,
                     "is_private": raw_private if isinstance(raw_private, bool) else None,
                 }
+            elif response.status_code == 404 and not token:
+                # GitHub answers 404 to anonymous callers for repositories
+                # they may not see. The remote came from a local checkout, so
+                # the repository exists: it is simply not public. (A renamed
+                # or deleted remote also 404s; visibility_source records that
+                # this value was inferred rather than returned by the API.)
+                # With a token, 404 means "no access", which stays unknown.
+                identity = {
+                    "owner": owner,
+                    "repo": repo,
+                    "avatar_url": None,
+                    "visibility": "private",
+                    "is_private": True,
+                    "visibility_source": "anonymous_not_found",
+                }
     except Exception:
         identity = None
     if identity is not None:

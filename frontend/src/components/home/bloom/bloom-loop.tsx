@@ -6,20 +6,20 @@ import { Split } from './bloom-split';
 const STEPS = [
   {
     n: '1',
-    title: 'PR lands',
-    body: 'The Revora-PR GitHub App picks up your pull request — the diff, changed files, and commit context.',
+    title: 'Pick your change',
+    body: 'Review a GitHub pull request through the Revora-PR app, or start a Local Review on uncommitted changes in your own checkout.',
     cloud: ASSETS.CLOUD_B,
   },
   {
     n: '2',
     title: 'Repo deep-read',
-    body: 'Revora maps imports, calls, modules, APIs, config and tests, then retrieves the context each finding needs.',
+    body: 'Revora indexes the repository — 11 repo-intelligence detectors and 8 code-graph modules — then retrieves the context each finding needs.',
     cloud: ASSETS.CLOUD_A,
   },
   {
     n: '3',
     title: 'Verified findings',
-    body: 'Every finding is checked against the repository before it is posted to the PR. Pick models per repo in Settings.',
+    body: 'Every finding is checked against the code before it is posted to the PR or shown in the review workspace. Re-runs keep a full history.',
     cloud: ASSETS.CLOUD_B,
   },
 ] as const;
@@ -40,7 +40,7 @@ export function BloomLoop() {
         <Split className="h2 split">
           Revora reads your whole repo
           <br />
-          before it reviews a diff.
+          before it reviews a change.
         </Split>
       </div>
 

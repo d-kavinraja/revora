@@ -19,10 +19,11 @@ export function BloomCta() {
       <div className="cta-card" id="ctaCard">
         <span className="pill">Open source, BYOK</span>
         <Split as="h2" className="h2 split">
-          Ship PRs you can trust.
+          Ship changes you can trust.
         </Split>
         <p className="reveal">
-          Install Revora-PR and get a repository-aware review on your next pull request.
+          Self-host Revora, connect a GitHub repository or a local checkout, and get a
+          verified review on your next change.
         </p>
         <a
           className="btn reveal"
@@ -31,6 +32,10 @@ export function BloomCta() {
           rel="noopener noreferrer"
         >
           Install Revora-PR
+        </a>
+        <br />
+        <a className="cta-link reveal" href="#setup">
+          Read the setup guide →
         </a>
       </div>
     </section>

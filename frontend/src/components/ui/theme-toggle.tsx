@@ -33,7 +33,7 @@ export function ThemeToggle({
             transition={{ duration: 0.18, ease: 'easeOut' }}
             className="block"
           >
-            <SunIcon size={16} className="text-amber-400" />
+            <SunIcon size={16} className="text-amber-600 dark:text-amber-400" />
           </motion.span>
         ) : (
           <motion.span

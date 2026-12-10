@@ -101,6 +101,16 @@ test('a local commit identity resolves the signed-in owner avatar', () => {
     [],
   );
 
+  // The local workspace username is not a GitHub login: never request
+  // github.com/local.png ahead of the next candidate.
+  assert.deepEqual(
+    commitAvatarSources(
+      { author_name: 'Local Developer', author_email: 'local-developer@example.com', author_avatar: null },
+      { viewer: { name: 'Local Developer', email: 'local-developer@example.com', username: 'local' } },
+    ),
+    [],
+  );
+
   // A stored backend avatar always wins and unsafe URLs are skipped.
   assert.deepEqual(
     commitAvatarSources(
@@ -128,11 +138,21 @@ test('token-order differences still resolve the repository owner avatar', () => 
     'https://github.com/d-kavinraja.png?size=80',
   ]);
 
-  // A single shared token is not identity evidence.
+  // A distinctive shared token (a longer alias like kavinraja-developer)
+  // still resolves the same owner.
   assert.deepEqual(
     commitAvatarSources(
-      { author_name: 'Kavinraja', author_email: 'other@example.com', author_avatar: null },
+      { author_name: 'kavinraja-developer', author_email: 'dev@example.com', author_avatar: null },
       { owner: { login: 'd-kavinraja' } },
+    ),
+    ['https://github.com/d-kavinraja.png?size=80'],
+  );
+
+  // A short generic token is not identity evidence.
+  assert.deepEqual(
+    commitAvatarSources(
+      { author_name: 'Dev', author_email: 'other@example.com', author_avatar: null },
+      { owner: { login: 'dev-tools' } },
     ),
     [],
   );

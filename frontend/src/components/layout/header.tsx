@@ -50,7 +50,7 @@ export function Header({
           style={{ width: 32, height: 32 }}
           className="rounded-lg object-contain shrink-0"
         />
-        <Link href="/" className="font-bold text-xl tracking-tight" style={{ fontFamily: 'var(--font-oxanium, inherit)' }}>
+        <Link href="/" className="rounded-md font-bold text-xl tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background" style={{ fontFamily: 'var(--font-oxanium, inherit)' }}>
           Revora
         </Link>
       </div>
@@ -62,7 +62,7 @@ export function Header({
           rel="noopener noreferrer"
           aria-label="Revora source code on GitHub"
           title="Revora source code on GitHub"
-          className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-11 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07]")}
+          className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-11 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07]", isAuth && "active:translate-y-px focus-visible:ring-ring/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background dark:hover:text-sky-100 dark:focus-visible:ring-ring/70")}
         >
           <GithubMarkIcon />
         </a>
@@ -73,7 +73,7 @@ export function Header({
             rel="noopener noreferrer"
             className={cn(
               buttonVariants({ variant: "outline", size: "lg" }),
-              "min-h-11 border-border bg-transparent px-3.5 text-[13px] font-medium text-foreground hover:bg-surface-2",
+              "min-h-11 border-sky-200/80 bg-transparent px-3.5 text-[13px] font-medium text-foreground hover:border-sky-400 hover:bg-sky-50 hover:text-sky-950 active:translate-y-px focus-visible:ring-ring/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background dark:border-sky-400/20 dark:hover:border-sky-400/50 dark:hover:bg-[#122033] dark:hover:text-sky-50",
             )}
           >
             Install GitHub App

@@ -48,5 +48,5 @@ export function visibilityTooltip(visibility: RepositoryVisibility): string {
   if (visibility === 'unknown') return VISIBILITY_UNKNOWN_TOOLTIP;
   if (visibility === 'public') return 'Public repository (verified from the GitHub remote)';
   if (visibility === 'internal') return 'Internal repository (visible to the organisation)';
-  return 'Private repository (verified from the GitHub remote)';
+  return 'Private repository (not publicly visible on GitHub)';
 }

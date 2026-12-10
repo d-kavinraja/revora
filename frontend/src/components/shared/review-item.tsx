@@ -31,7 +31,7 @@ export function ReviewItem({ review, queuePosition }: { review: Review; queuePos
 
   const iconSlot = (
     <div className="shrink-0">
-      <div className="w-9 h-9 rounded-lg bg-white/[0.04] flex items-center justify-center text-muted-foreground group-hover:text-brand transition-colors">
+      <div className="w-9 h-9 rounded-lg bg-foreground/[0.04] flex items-center justify-center text-muted-foreground group-hover:text-brand transition-colors">
         <MessageCircleIcon ref={iconRef} size={16} isAnimated={false} />
       </div>
     </div>

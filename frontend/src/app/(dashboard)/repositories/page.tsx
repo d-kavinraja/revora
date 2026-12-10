@@ -247,18 +247,18 @@ function RepositoryCard({
               <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                 <VisibilityBadge repo={repo} />
                 {repo.status === 'permission_required' && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-warning/15 text-warning border border-warning/30">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-warning/15 text-warning border border-warning/30">
                     <ShieldAlert className="w-2.5 h-2.5" />
                     Permission Required
                   </span>
                 )}
                 {repo.status === 'installation_suspended' && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-warning/15 text-warning border border-warning/30">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-warning/15 text-warning border border-warning/30">
                     Installation Suspended
                   </span>
                 )}
                 {repo.status === 'installation_inaccessible' && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-500/15 text-red-700 border border-red-500/30">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-red-500/15 text-red-700 border border-red-500/30">
                     Installation Inaccessible
                   </span>
                 )}
@@ -289,7 +289,7 @@ function RepositoryCard({
 
         {/* Assigned model */}
         {assignedModel && !removed && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-brand/10 text-brand border border-brand/20 self-start max-w-full truncate">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-brand/8 text-brand border border-brand/20 self-start max-w-full truncate">
             {assignedProvider && <ProviderIcon slug={assignedProvider} size={12} />}
             {assignedProvider && (assignedProvider === 'nvidia' || assignedProvider === 'nvidia_nim' ? 'NVIDIA NIM' : (assignedProvider.charAt(0).toUpperCase() + assignedProvider.slice(1)))}: {assignedModel}{keyLabel}
           </span>
@@ -318,7 +318,7 @@ function RepositoryCard({
           {/* Left: sync status */}
           <div className="text-xs">
             {syncStatus.variant === 'danger' && (
-              <span className="flex items-center gap-1.5 text-red-400">
+              <span className="flex items-center gap-1.5 text-error">
                 <AlertTriangle className="w-3 h-3" />
                 {syncStatus.label}
               </span>
@@ -330,7 +330,7 @@ function RepositoryCard({
               </span>
             )}
             {syncStatus.variant === 'info' && (
-              <span className="flex items-center gap-1.5 text-blue-400">
+              <span className="flex items-center gap-1.5 text-info">
                 <LoaderIcon size={12} className="animate-spin" />
                 {syncStatus.label}
               </span>
@@ -691,13 +691,13 @@ export default function RepositoriesPage() {
       <div className="mb-6 flex items-center gap-2">
         <button
           onClick={() => setView('active')}
-          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${view === 'active' ? 'bg-brand/10 text-brand border border-brand/20' : 'bg-surface-1 border border-border text-muted-foreground hover:text-foreground'}`}
+          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${view === 'active' ? 'bg-brand/8 dark:bg-brand/10 text-brand border border-brand/20' : 'bg-surface-1 border border-border text-muted-foreground hover:text-foreground'}`}
         >
           Active ({activeQuery.data?.length ?? 0})
         </button>
         <button
           onClick={() => setView('removed')}
-          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${view === 'removed' ? 'bg-brand/10 text-brand border border-brand/20' : 'bg-surface-1 border border-border text-muted-foreground hover:text-foreground'}`}
+          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${view === 'removed' ? 'bg-brand/8 dark:bg-brand/10 text-brand border border-brand/20' : 'bg-surface-1 border border-border text-muted-foreground hover:text-foreground'}`}
         >
           Removed ({removedQuery.data?.length ?? 0})
         </button>

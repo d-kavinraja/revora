@@ -66,11 +66,30 @@ function identityTokens(value?: string | null): Set<string> {
   );
 }
 
+/** GitHub logins: alphanumerics and single hyphens, no leading/trailing hyphen. */
+export function isGithubLogin(login?: string | null): boolean {
+  const value = (login ?? '').trim();
+  return (
+    /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(value) &&
+    value.toLowerCase() !== 'local'
+  );
+}
+
+/** A GitHub profile image URL for a valid login, else null. */
+export function githubProfileAvatar(login?: string | null, size = 80): string | null {
+  const value = (login ?? '').trim();
+  return isGithubLogin(value) ? `https://github.com/${value}.png?size=${size}` : null;
+}
+
 /**
- * Token-set identity match: equal token sets, or a multi-token subset.
- * Covers order/format differences the flattened key misses, e.g. the
- * commit author "Kavinraja D" against the login `d-kavinraja`. A single
- * shared token is not enough to claim the same identity.
+ * Token-set identity match.
+ *
+ * A shared *distinctive* token (>= 5 characters, e.g. `kavinraja`) is
+ * identity evidence: git authors write "Kavinraja R" or
+ * "kavinraja-developer" while the GitHub login is `d-kavinraja`, and no
+ * ordering rule covers every spelling. Otherwise the smaller token set must
+ * be fully contained (>= 2 tokens), so generic overlaps like `dev` never
+ * claim a match.
  */
 function tokensMatchAuthor(
   authorTokens: Set<string>,
@@ -78,6 +97,8 @@ function tokensMatchAuthor(
 ): boolean {
   const otherTokens = identityTokens(other);
   if (authorTokens.size === 0 || otherTokens.size === 0) return false;
+  const shared = [...authorTokens].filter((token) => otherTokens.has(token));
+  if (shared.some((token) => token.length >= 5)) return true;
   const subset = (a: Set<string>, b: Set<string>) =>
     [...a].every((token) => b.has(token));
   if (subset(authorTokens, otherTokens) || subset(otherTokens, authorTokens)) {
@@ -145,8 +166,7 @@ export function commitAvatarSources(
       tokensMatchAuthor(nameTokens, viewer.username);
     if (matchesViewer) {
       add(viewer.image);
-      const login = (viewer.username ?? '').trim();
-      if (login) add(`https://github.com/${login}.png?size=80`);
+      add(githubProfileAvatar(viewer.username));
     }
   }
 
@@ -159,7 +179,7 @@ export function commitAvatarSources(
       (email.length > 0 && identityKey(email) === ownerKey);
     if (matchesOwner) {
       add(context.owner?.avatarUrl);
-      add(`https://github.com/${ownerLogin}.png?size=80`);
+      add(githubProfileAvatar(ownerLogin));
     }
   }
 

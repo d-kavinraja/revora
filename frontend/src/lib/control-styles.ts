@@ -14,7 +14,7 @@ const BASE =
   'transition-all duration-150 cursor-pointer select-none ' +
   'active:scale-[0.99] ' +
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 focus-visible:ring-offset-1 focus-visible:ring-offset-background ' +
-  'disabled:pointer-events-none disabled:opacity-45';
+  'disabled:pointer-events-none disabled:opacity-50';
 
 const VARIANTS: Record<ControlVariant, string> = {
   // `--brand-solid` is tuned per theme so the white label clears 4.5:1 in
@@ -50,6 +50,6 @@ export function control(
 /** Selected/toggled state for a segmented or toggle control. */
 export function controlPressed(pressed: boolean): string {
   return pressed
-    ? 'border-brand/40 bg-brand/10 text-brand hover:bg-brand/15'
+    ? 'border-brand/40 bg-brand/8 dark:bg-brand/10 text-brand hover:bg-brand/8 dark:hover:bg-brand/15'
     : 'border-border bg-card text-muted-foreground hover:bg-surface-2 hover:text-foreground';
 }

@@ -32,7 +32,7 @@ function StatCard({ label, value, icon: Icon, accent, sub }: { label: string; va
             <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">{sub}</p>
           )}
         </div>
-        <div className="rounded-lg bg-white/[0.04] p-2 text-muted-foreground">
+        <div className="rounded-lg bg-foreground/[0.04] p-2 text-muted-foreground">
           <Icon ref={iconRef} size={18} isAnimated={false} />
         </div>
       </div>
@@ -56,10 +56,13 @@ function ViewAllLink() {
 }
 
 import { ReviewItem } from '@/components/shared/review-item';
+import { LocalDashboard } from '@/components/dashboard/local-dashboard';
+import { useLocalMode } from '@/lib/use-local-mode';
 
 
 export default function Dashboard() {
   const { user } = useAuthStore();
+  const isLocalMode = useLocalMode();
   const [searchQuery, setSearchQuery] = useState('');
   const [timeText, setTimeText] = useState('just now');
 
@@ -67,12 +70,16 @@ export default function Dashboard() {
     queryKey: ['dashboard-stats'],
     queryFn: api.getStats,
     refetchInterval: 5000,
+    // The cloud stats endpoint is refused to a local-only session; the local
+    // dashboard reads the workspace store instead.
+    enabled: !isLocalMode,
   });
 
   const { data: reviews = [], isLoading: reviewsLoading, error: reviewsError, refetch: reviewsRefetch } = useQuery({
     queryKey: ['dashboard-reviews'],
     queryFn: () => api.getReviews(10),
     refetchInterval: 5000,
+    enabled: !isLocalMode,
   });
 
   useEffect(() => {
@@ -92,6 +99,10 @@ export default function Dashboard() {
   const issuesCaughtSub = !stats || stats.issues_caught_available
     ? undefined
     : stats.issues_caught_reason ?? 'Findings data unavailable';
+
+  // Local Workspace mode gets its own dashboard: the GitHub counters above
+  // come from the cloud platform, which a local-only session is refused.
+  if (isLocalMode) return <LocalDashboard />;
 
   return (
     <div className="w-full max-w-[1200px] mx-auto p-4 md:p-6 lg:p-8">

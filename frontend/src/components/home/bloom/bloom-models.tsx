@@ -7,13 +7,18 @@ import { ASSETS } from './assets';
 import { Split } from './bloom-split';
 
 const BYOK_PROVIDERS = [
-  'Gemini',
-  'Groq',
-  'Cohere',
-  'OpenRouter',
-  'NVIDIA NIM',
   'OpenAI',
-  'Anthropic',
+  'Anthropic / Claude',
+  'Google Gemini',
+  'Groq',
+  'DeepSeek',
+  'OpenRouter',
+  'Cohere',
+  'Mistral',
+  'xAI / Grok',
+  'Ollama',
+  'Ollama Cloud',
+  'NVIDIA NIM',
 ] as const;
 
 export function BloomModels() {
@@ -30,7 +35,7 @@ export function BloomModels() {
       </div>
 
       <div className="section-head">
-        <span className="pill reveal">Open-source stack</span>
+        <span className="pill reveal">Providers &amp; models</span>
         <Split className="h2 split">Models for every deployment.</Split>
       </div>
 
@@ -40,9 +45,9 @@ export function BloomModels() {
           <span className="pill">Managed</span>
           <h3>Managed models, no key required.</h3>
           <p>
-            kLLM Cloud starts from <code>qwen3.8-27b</code> and includes Qwen-Coder and
-            Mixtral-8x22B swarm variants. kLLM covers local inference. No API key
-            setup — available when enabled by your deployment.
+            kLLM Cloud is an optional managed relay in front of a pool of kLLM backends;
+            per-model approval is deny-by-default. kLLM covers local inference on your own
+            machine. No API key setup — available when enabled by your deployment.
           </p>
           <ul className="model-list" aria-label="Managed model families">
             <li>Qwen3.8</li>

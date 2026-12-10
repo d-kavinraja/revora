@@ -42,6 +42,13 @@ from app.services.local_repo_git import fetch_github_identity, parse_github_remo
 #: is attempted again (a repository can be flipped public -> private at any time).
 VISIBILITY_TTL = timedelta(hours=24)
 
+#: How long an *unverified* result is trusted before retrying. A failed lookup
+#: must not pin "unknown" for a whole day: the common reason for a failure is
+#: transient (GitHub rate limit, network, a private remote now resolvable), and
+#: the next successful read corrects the row. Long enough not to hammer the
+#: anonymous GitHub budget on every card mount.
+UNKNOWN_RETRY = timedelta(minutes=10)
+
 
 def visibility_is_known(visibility: str | None) -> bool:
     return visibility in ("public", "private", "internal")
@@ -66,7 +73,11 @@ def _is_cache_fresh(repo: Repository, now: datetime) -> bool:
         return False
     if fetched_at.tzinfo is None:
         fetched_at = fetched_at.replace(tzinfo=UTC)
-    return now - fetched_at < VISIBILITY_TTL
+    age = now - fetched_at
+    if not visibility_is_known(repo.visibility):
+        # Unverified: retry soon instead of serving "unknown" for a day.
+        return age < UNKNOWN_RETRY
+    return age < VISIBILITY_TTL
 
 
 async def _installation_token_for(
@@ -176,8 +187,9 @@ async def resolve_local_visibility(
 
     parsed = parse_github_remote(origin) if origin else None
     if parsed is None:
-        # No supported GitHub remote: there is nothing to verify.
-        if not visibility_is_known(repo.visibility):
+        # No supported GitHub remote: there is nothing to verify, so record
+        # the attempt once instead of rewriting the row on every retry.
+        if not visibility_is_known(repo.visibility) and repo.visibility_fetched_at is None:
             await _persist(db, repo, visibility="unknown", identity=None, now=now)
         return cached_identity(repo)
 

@@ -28,10 +28,12 @@ import { control } from '@/lib/control-styles';
  *
  * Everything else needs a GitHub account (cloud repositories, reviews, sync),
  * so a direct visit gets an explanation instead of a page that fails halfway
- * through a request. Usage and Analytics are allowed because local mode serves
- * them from local telemetry rather than the cloud platform analytics.
+ * through a request. Dashboard, Usage and Analytics are allowed because local
+ * mode serves them from local repository data and telemetry rather than the
+ * cloud platform.
  */
 export const LOCAL_MODE_ROUTES = [
+  '/dashboard',
   '/local-repositories',
   '/usage',
   '/analytics',
