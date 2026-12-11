@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import Auth7 from '@/components/ui/auth-7';
+import Auth9 from '@/components/ui/auth-9';
 import { StorageMigrationGate } from '@/components/shared/storage-migration-gate';
 import { checkHealth, createLocalSession } from '@/lib/api';
 import { featureState, usePlatformFeatures } from '@/lib/use-platform-features';
@@ -18,10 +18,10 @@ function subscribeToUrl(): () => void {
 type ServiceState = 'checking' | 'reachable' | 'unreachable';
 
 /**
- * Sign-in page: Auth7 shell (components/ui/auth-7) wired to Revora's real
+ * Sign-in page: Auth9 shell (components/ui/auth-9) wired to Revora's real
  * authentication paths — GitHub OAuth and, on self-hosted instances that
  * enable it, the local workspace. All state and hand-off handling stay here;
- * the Auth7 component is presentational.
+ * the Auth9 component is presentational.
  */
 export default function LoginPage() {
   const [loadingConfig, setLoadingConfig] = useState(false);
@@ -240,7 +240,7 @@ export default function LoginPage() {
   };
 
   return (
-    <Auth7
+    <Auth9
       disabledMessage={disabledMessage}
       serviceUnreachable={service === 'unreachable'}
       showChecking={showChecking && service === 'checking'}

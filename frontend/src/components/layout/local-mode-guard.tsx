@@ -34,6 +34,9 @@ import { control } from '@/lib/control-styles';
  */
 export const LOCAL_MODE_ROUTES = [
   '/dashboard',
+  // In-app documentation: static content, no backend data, so it works in
+  // every session state.
+  '/docs',
   '/local-repositories',
   '/usage',
   '/analytics',

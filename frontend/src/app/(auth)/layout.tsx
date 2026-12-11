@@ -1,6 +1,4 @@
 import type { Metadata } from 'next';
-import { Header } from '@/components/layout/header';
-import { Footer } from '@/components/ui/footer';
 // The instrument panel styles belong to the auth shell, not only to the page
 // that happens to render the backdrop: /register uses the same panel.
 import '@/components/auth/auth-stage.css';
@@ -15,6 +13,13 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
+/**
+ * Shared auth shell. The top Header, the <main> landmark, and the compact
+ * footer are owned by each segment layout (login/ and register/) instead of
+ * this shell: /register renders Header + main + footer as before, while
+ * /login renders only its main — its Auth9 panels carry the back link and
+ * header controls (theme toggle, GitHub, Install GitHub App) themselves.
+ */
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-[calc(100dvh-var(--revora-announcement-height,0px))] flex-col bg-surface-1 dark:bg-background">
@@ -24,14 +29,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
       >
         Skip to sign in
       </a>
-      <Header variant="auth" />
-      <main
-        id="auth-main"
-        className="relative flex flex-1 flex-col items-center justify-center overflow-hidden"
-      >
-        {children}
-      </main>
-      <Footer compact logoSrc="/revora-logo.png" className="relative z-20" />
+      {children}
     </div>
   );
 }

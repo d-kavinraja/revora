@@ -3,7 +3,7 @@
 import React, { type FC, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import SplitFlapText from '@/components/ui/SplitFlapText';
-import { REVORA } from '@/lib/site';
+import { DOCS_URL, REVORA } from '@/lib/site';
 
 const GithubIcon = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.73.5.9 5.33.9 11.6c0 4.9 3.17 9.05 7.58 10.53.55.1.76-.24.76-.53v-1.87c-3.08.68-3.73-1.29-3.73-1.29-.51-1.29-1.24-1.63-1.24-1.63-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 1.72 2.63 1.22 3.27.94.1-.73.39-1.24.71-1.52-2.46-.28-5.05-1.23-5.05-5.48 0-1.21.43-2.21 1.14-2.99-.11-.28-.49-1.41.11-2.94 0 0 .93-.3 3.05 1.15a10.5 10.5 0 0 1 5.55 0c2.12-1.45 3.05-1.15 3.05-1.15.6 1.53.22 2.66.11 2.94.71.78 1.14 1.78 1.14 2.99 0 4.26-2.6 5.19-5.07 5.47.4.35.76 1.03.76 2.08v3.09c0 .3.2.65.77.53A11.1 11.1 0 0 0 23.1 11.6C23.1 5.33 18.27.5 12 .5Z" /></svg>
@@ -49,7 +49,7 @@ export const Footer: FC<FooterProps> = ({
   companyName = 'Revora',
   description = 'Revora is an open-source, repository-aware AI code review platform for GitHub pull requests.',
   usefulLinks = [
-    { label: 'Documentation', href: REVORA.github.readme },
+    { label: 'Documentation', href: DOCS_URL },
     { label: 'Install GitHub App', href: REVORA.github.app },
     { label: 'License', href: REVORA.github.license },
   ],

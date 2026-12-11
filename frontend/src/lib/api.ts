@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { useAuthStore, normalizeUserProfile } from '@/store/useAuthStore';
+import { useAuthStore, normalizeUserProfile, type RawUserProfile } from '@/store/useAuthStore';
 import { API_BASE } from '@/lib/api-transport';
 import {
   classifyUserSessionFailure,
@@ -191,34 +191,40 @@ async function performSessionRestore(requestId: number): Promise<RestoreOutcome>
       credentials: 'same-origin',
       signal: AbortSignal.timeout(RESTORE_TIMEOUT_MS),
     });
-    if (!res.ok) {
-      let data: { detail?: unknown; code?: unknown } = {};
-      try {
-        data = (await res.json()) as { detail?: unknown; code?: unknown };
-      } catch {
-        data = {};
-      }
-      const reason = classifyUserSessionFailure(res.status, data);
-      if (isCurrentRequest()) {
-        useAuthStore.setState({ restoreReason: reason });
-      }
-      return { ok: false, reason };
-    }
-    const data = (await res.json()) as {
-      id: string;
-      email: string;
-      name: string;
-      role: string;
+    let data: {
+      authenticated?: boolean;
+      detail?: unknown;
+      code?: unknown;
+      id?: string;
+      email?: string;
+      name?: string;
+      role?: string;
       image?: string;
       avatar_url?: string | null;
       github_username?: string;
       onboarding_completed?: boolean | null;
       is_local_mode?: boolean;
-    };
+    } = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    // The BFF answers an anonymous probe with 200 { authenticated: false }
+    // instead of an upstream 401 (a normal state on public pages, and a
+    // guaranteed browser console error otherwise). Semantics are unchanged:
+    // no session, so guards route to /login exactly as for a real 401.
+    if (!res.ok || data.authenticated === false) {
+      const reason = res.ok ? 'unauthorized' : classifyUserSessionFailure(res.status, data);
+      if (isCurrentRequest()) {
+        useAuthStore.setState({ restoreReason: reason });
+      }
+      return { ok: false, reason };
+    }
     if (isCurrentRequest()) {
       useAuthStore.setState({
         token: null, // never reintroduce a JS-readable token
-        user: normalizeUserProfile(data),
+        user: normalizeUserProfile(data as RawUserProfile),
         isAuthenticated: true,
         isLocalMode: data.is_local_mode === true,
         restoreReason: null,

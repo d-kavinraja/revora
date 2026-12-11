@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { REVORA } from '@/lib/site';
+import { DOCS_URL, REVORA } from '@/lib/site';
 
 const GithubIcon = () => (
   <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
@@ -27,10 +27,12 @@ const IssueIcon = () => (
   </svg>
 );
 
+const DOCS_EXTERNAL = /^https?:\/\//i.test(DOCS_URL);
+
 const FOOTER_LINKS = [
   { label: 'Dashboard', href: '/dashboard', external: false },
   { label: 'Getting started', href: `${REVORA.github.repo}#quick-start`, external: true },
-  { label: 'Docs', href: REVORA.github.docs, external: true },
+  { label: 'Docs', href: DOCS_URL, external: DOCS_EXTERNAL },
   {
     label: 'Architecture',
     href: `${REVORA.github.blob}/docs/architecture/overview.md`,
