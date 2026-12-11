@@ -104,6 +104,33 @@ test('ordinary concurrent session restores remain single-flight', async () => {
   }
 });
 
+test('an anonymous probe is a normal answer, not a failed request', async () => {
+  resetAuthStore();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ authenticated: false }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+
+  try {
+    const outcome = await restoreSession();
+    assert.deepEqual(outcome, { ok: false, reason: 'unauthorized' });
+    const state = useAuthStore.getState();
+    assert.equal(state.isAuthenticated, false);
+    assert.equal(state.restoreReason, 'unauthorized');
+    assert.equal(state.sessionChecked, true);
+    // The BFF maps the upstream 401 to this explicit marker instead of
+    // relaying a guaranteed console error.
+    const route = read('../app/api/auth/me/route.ts');
+    assert.match(route, /authenticated: false/);
+    assert.match(route, /x-revora-auth/);
+    assert.match(route, /response\.status === 401/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('forced recovery supersedes a late pre-recovery 502 without re-latching auth state', async () => {
   resetAuthStore();
   const originalFetch = globalThis.fetch;
@@ -207,4 +234,28 @@ test('overlay cancels and replaces its recovery timer before declaring recovery'
   assert.ok(cancellationStart >= 0, 'the effect must track cleanup');
   assert.ok(cancellationGuard > cancellationStart, 'late health responses must be ignored');
   assert.ok(cancellationCleanup > cancellationGuard, 'cleanup must invalidate in-flight health work');
+});
+
+test('landing and docs stay reachable while the backend is unreachable', () => {
+  // The overlay's public-content exemption covers / and /docs (with
+  // subpaths) through the same isExcluded gate that suppresses both the
+  // initial wake redirect and the down overlay.
+  assert.match(overlay, /function isPublicContentPath\(pathname: string \| null\): boolean \{/);
+  assert.match(overlay, /path === '\/' \|\| path === '\/docs' \|\| path\.startsWith\('\/docs\/'\)/);
+  assert.match(overlay, /const isExcluded =\s*\n?\s*isPublicContentPath\(pathname\) \|\|/);
+  // The rest of the wake behavior is unchanged: other routes still redirect
+  // to waking-up on the initial failed probe.
+  assert.match(overlay, /router\.replace\(`\/waking-up\?redirect=\$\{encodeURIComponent\(pathname\)\}`\)/);
+});
+
+test('waking-up offers Back to Website and Documentation escape hatches', () => {
+  assert.match(wakePage, /<Link\s*\n?\s*href="\/"/);
+  assert.match(wakePage, /Back to Website/);
+  assert.match(wakePage, /href=\{DOCS_URL\}/);
+  assert.match(wakePage, />\s*\n?\s*Documentation\s*\n?\s*</);
+  // Centered hero action group beneath the Attempt pill (via the meadow
+  // heroActions slot), not top-corner overlay buttons.
+  assert.match(wakePage, /heroActions=\{/);
+  assert.match(wakePage, /mt-5 flex flex-wrap items-center justify-center gap-2\.5 sm:mt-6 sm:gap-3/);
+  assert.doesNotMatch(wakePage, /absolute inset-x-0 top-0/);
 });

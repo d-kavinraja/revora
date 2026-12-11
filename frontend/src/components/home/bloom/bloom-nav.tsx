@@ -1,11 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { REVORA } from '@/lib/site';
+import { DOCS_URL, REVORA } from '@/lib/site';
+
+const DOCS_EXTERNAL = /^https?:\/\//i.test(DOCS_URL);
 
 const LINKS = [
   { label: 'Setup', href: '#setup' },
-  { label: 'Docs', href: REVORA.github.readme, external: true },
+  { label: 'Docs', href: DOCS_URL, external: DOCS_EXTERNAL },
   { label: 'Chat', href: '/chat' },
   { label: 'Sign in', href: '/login' },
 ] as const;

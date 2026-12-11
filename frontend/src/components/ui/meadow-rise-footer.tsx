@@ -86,6 +86,9 @@ export interface MeadowRiseFooterProps {
   subheading?: string
   /** The pill under the headline. null hides it. */
   cta?: { label: string; href?: string } | null
+  /** Extra actions rendered in the hero directly beneath the CTA pill,
+   * revealed with the same staggered rise. Absent by default. */
+  heroActions?: React.ReactNode
   /** The line under the brand. "" hides it. */
   tagline?: string
   /** Show the email signup. Defaults to true. */
@@ -1279,6 +1282,7 @@ export default function MeadowRiseFooter({
   heading,
   subheading = "Confidential, compassionate support is just one click away.",
   cta = { label: "Contact Support", href: "#" },
+  heroActions,
   tagline = "Join our community for mindful insights and gentle guidance.",
   newsletter = true,
   placeholder = "Enter your email",
@@ -1828,6 +1832,11 @@ export default function MeadowRiseFooter({
                 <Arrow className="mrf-a2" />
               </span>
             </a>
+          </div>
+        ) : null}
+        {heroActions ? (
+          <div className="mrf-r" style={{ "--d": 1450 } as React.CSSProperties}>
+            {heroActions}
           </div>
         ) : null}
       </div>

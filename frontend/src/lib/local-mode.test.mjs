@@ -5,11 +5,11 @@ import assert from 'node:assert/strict';
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
 const loginPage = () => read('../app/(auth)/login/page.tsx');
-// The login page delegates its markup to the Auth7 shell in components/ui,
+// The login page delegates its markup to the Auth9 shell in components/ui,
 // so the behaviour guards cover the page (state/hand-off) and the shell
 // (copy/disabled wiring) together.
 const loginSurface = () =>
-  loginPage() + '\n' + read('../components/ui/auth-7.tsx');
+  loginPage() + '\n' + read('../components/ui/auth-9.tsx');
 const sidebar = () => read('../components/layout/sidebar.tsx');
 const guard = () => read('../components/layout/local-mode-guard.tsx');
 const store = () => read('../store/useAuthStore.ts');
@@ -213,6 +213,98 @@ test('Dashboard is a local route backed by local data, not cloud counters', () =
   assert.match(local, /LocalTelemetryBadge/);
   // It renders local repository data, never the GitHub dashboard endpoints.
   assert.doesNotMatch(local, /api\.getStats\b|api\.getReviews\(/);
+});
+
+test('Docs links point at the in-app documentation in every entry point', () => {
+  // One URL, overridable for deployments that host docs elsewhere,
+  // defaulting to the in-app route.
+  assert.match(read('./site.ts'), /NEXT_PUBLIC_DOCS_URL/);
+  assert.match(read('./site.ts'), /\|\| '\/docs'/);
+
+  // Landing page: top navigation and footer.
+  assert.match(read('../components/home/bloom/bloom-nav.tsx'), /DOCS_URL/);
+  assert.match(read('../components/home/bloom/bloom-footer.tsx'), /DOCS_URL/);
+
+  // Sign-in footer (the compact Footer's Documentation link).
+  assert.match(read('../components/ui/footer.tsx'), /label: 'Documentation', href: DOCS_URL/);
+
+  // Both sidebar modes: the Docs item stays reachable without a backend
+  // route, and /docs itself is allowed in local mode.
+  assert.match(sidebar(), /href: DOCS_URL, label: 'Docs'/);
+  assert.match(guard(), /'\/docs',/);
+});
+
+test('the in-app docs route ships every guide', () => {
+  const registry = read('./docs-content.ts');
+  for (const slug of [
+    'intro',
+    'quickstart',
+    'environment-setup',
+    'local-repositories',
+    'github-app-setup',
+    'providers-and-kllm',
+    'verification-architecture',
+    'launcher-reference',
+    'troubleshooting',
+  ]) {
+    assert.ok(registry.includes(`slug: "${slug}"`), `missing ${slug}`);
+  }
+  assert.match(read('../app/docs/layout.tsx'), /DocsNav/);
+  assert.match(read('../app/docs/[slug]/page.tsx'), /generateStaticParams/);
+  assert.match(read('../app/docs/[slug]/page.tsx'), /DocsArticle/);
+});
+
+test('docs accessibility, search and TOC findings stay fixed', () => {
+  const layout = read('../app/docs/layout.tsx');
+  const search = read('../components/docs/docs-search.tsx');
+  const article = read('../components/docs/docs-article.tsx');
+  const code = read('../components/docs/docs-code.tsx');
+  const toc = read('./docs-toc.ts');
+
+  // Focus traps for the drawer and the search dialog.
+  assert.match(layout, /useFocusTrap\(drawerRef, drawerOpen/);
+  assert.match(search, /useFocusTrap\(dialogRef, open/);
+  // Esc at the dialog level, not only on the input.
+  assert.match(search, /onKeyDown=\{\(event: KeyboardEvent\)/);
+  // Keyboard-scrollable overflow containers.
+  assert.match(article, /role="region"\s+aria-label="Data table"|aria-label="Data table"/);
+  assert.match(article, /tabIndex=\{0\}/);
+  assert.match(code, /role="region"/);
+  assert.match(code, /aria-label="Code snippet"/);
+  // OS-aware badge and search highlighting.
+  assert.match(layout, /ModKbd/);
+  assert.match(search, /function Highlight/);
+  assert.match(search, /<mark/);
+  // h4 headings participate in the same line-based id map as the TOC.
+  assert.match(toc, /\^\(#\{2,4\}\)/);
+  assert.match(toc, /level: 2 \| 3 \| 4/);
+});
+
+test('docs code, tables and callouts use the polished treatments', () => {
+  const article = read('../components/docs/docs-article.tsx');
+  const code = read('../components/docs/docs-code.tsx');
+  const home = read('../app/docs/page.tsx');
+  // Tokenised code: comments, commands, strings, paths and flags differ.
+  assert.match(code, /italic text-\[#1565c0\]/);
+  assert.match(code, /text-emerald-700/);
+  assert.match(code, /Copied!/);
+  // The language pill and copy affordance sit in the block header.
+  assert.match(code, /bg-\[#0d47a1\]\/10/);
+  // Tables: one not-prose shell, explicit header fill, body dividers + hover.
+  assert.match(article, /not-prose my-6 w-full overflow-x-auto rounded-xl/);
+  assert.match(article, /bg-\[#bbdefb\] text-xs font-semibold uppercase/);
+  assert.match(article, /\[&>tr:hover\]:bg-\[var\(--brand\)\]\/\[0\.06\]/);
+  assert.match(article, /\[&>tr\]\:border-border\/70/);
+  // Callouts carry their kind label instead of a bare quote.
+  assert.match(article, /NOTE\|TIP\|WARNING\|IMPORTANT\|INFO/);
+  // Inline code is a brand-tinted chip, not the prose default.
+  assert.match(code, /border-\[#90caf9\] bg-\[#e3f2fd\]/);
+  // Heading ids come from a pure source-line lookup (never a counter that a
+  // re-render could advance), and no decorative radial glow sits behind titles.
+  assert.match(article, /idByLine\.get\(line\)/);
+  assert.doesNotMatch(article, /createHeadingIdAllocator/);
+  assert.doesNotMatch(article, /radial-gradient/);
+  assert.doesNotMatch(home, /radial-gradient/);
 });
 
 test('usage and analytics are local routes in local mode only', () => {

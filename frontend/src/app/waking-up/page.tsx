@@ -2,8 +2,11 @@
 
 import { Suspense, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowLeft, BookOpen } from 'lucide-react';
 import { checkHealth, restoreSession } from '@/lib/api';
+import { DOCS_URL } from '@/lib/site';
 import { isSafeInternalPath } from '@/lib/safe-redirect';
 import { resetWakeRedirect } from '@/lib/wake-guard';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -169,6 +172,34 @@ function WakingUpContent() {
         heading={heading}
         subheading={subheading}
         cta={cta}
+        heroActions={
+          // Escape hatches while the backend is down, centered directly
+          // beneath the Attempt pill: the landing page and the docs stay
+          // reachable (the server overlay exempts them), so offer them
+          // here instead of trapping the user until recovery.
+          <nav
+            aria-label="Waking-up page"
+            className="mt-5 flex flex-wrap items-center justify-center gap-2.5 sm:mt-6 sm:gap-3"
+          >
+            <Link
+              href="/"
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-stone-900/12 bg-white/80 px-4 text-xs font-medium text-stone-800 shadow-xs backdrop-blur-md transition-all duration-150 hover:border-stone-900/25 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f7eee2] sm:h-11 sm:px-5 sm:text-sm"
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              Back to Website
+            </Link>
+            <a
+              href={DOCS_URL}
+              {...(DOCS_URL.startsWith('http')
+                ? { target: '_blank', rel: 'noopener noreferrer' }
+                : {})}
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-[#24261b] bg-[#24261b] px-4 text-xs font-medium text-stone-50 shadow-xs transition-all duration-150 hover:bg-[#191b12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f7eee2] sm:h-11 sm:px-5 sm:text-sm"
+            >
+              <BookOpen size={16} aria-hidden="true" />
+              Documentation
+            </a>
+          </nav>
+        }
         preset="golden"
         seed={7}
         mist={0.6}

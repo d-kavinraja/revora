@@ -13,6 +13,15 @@ const FAILURE_THRESHOLD = 3;        // Require 3 consecutive failures before sho
 // Pages where we should NOT show the overlay or redirect (splash page itself, OAuth callback)
 const EXCLUDED_PATHS = ['/waking-up', '/auth/callback'];
 
+// Public content stays reachable even while the backend is unreachable: the
+// landing page and the docs are readable without it, so neither the initial
+// wake redirect nor the down overlay applies there. Every other route keeps
+// the existing wake behavior (including /login and the dashboard).
+function isPublicContentPath(pathname: string | null): boolean {
+  const path = pathname ?? '';
+  return path === '/' || path === '/docs' || path.startsWith('/docs/');
+}
+
 type ServerState = 'unknown' | 'alive' | 'down';
 
 export function ServerStatusOverlay() {
@@ -29,7 +38,9 @@ export function ServerStatusOverlay() {
   const wasDown = useRef(false);
   const failureCount = useRef(0);
 
-  const isExcluded = EXCLUDED_PATHS.some(p => pathname === p || pathname.startsWith('/auth'));
+  const isExcluded =
+    isPublicContentPath(pathname) ||
+    EXCLUDED_PATHS.some(p => pathname === p || pathname.startsWith('/auth'));
 
   // Animated dots for the message
   useEffect(() => {

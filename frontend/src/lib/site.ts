@@ -29,6 +29,16 @@ export const REVORA = {
   },
 } as const;
 
+/**
+ * Public URL of the documentation.
+ *
+ * `NEXT_PUBLIC_DOCS_URL` is inlined at build time (same rule as every other
+ * NEXT_PUBLIC value). It defaults to the in-app `/docs` route; deployments
+ * that host docs elsewhere can override it.
+ */
+export const DOCS_URL =
+  process.env.NEXT_PUBLIC_DOCS_URL?.trim().replace(/\/+$/, '') || '/docs';
+
 /** Local development fallback when no deployment origin can be detected. */
 const LOCAL_SITE_URL = 'http://localhost:3000';
 

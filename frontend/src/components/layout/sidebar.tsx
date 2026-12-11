@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useChatModes } from '@/lib/use-chat-modes';
 import { LOCAL_MODE_ROUTES } from '@/components/layout/local-mode-guard';
 import { usePlatformFeatures, isFeatureEnabled } from '@/lib/use-platform-features';
+import { DOCS_URL } from '@/lib/site';
 
 // `feature` links a nav entry to a platform flag (§11.1); entries without one
 // are always shown. Hiding is cosmetic — the server still enforces 503.
@@ -31,6 +32,8 @@ const navLinks: NavLink[] = [
   { href: '/analytics', label: 'Analytics', icon: TrendingUpIcon, feature: 'analytics' },
   { href: '/chat', label: 'Chat', icon: MessageCircleIcon, feature: 'chat' },
   { href: '/guide', label: 'Setup guide', icon: BookOpenIcon, feature: 'guide' },
+  // External documentation site: the same entry in GitHub and local modes.
+  { href: DOCS_URL, label: 'Docs', icon: BookOpenIcon },
 ];
 
 const bottomLinks: NavLink[] = [
@@ -46,32 +49,25 @@ type IconHandle = { startAnimation: () => void; stopAnimation: () => void };
 
 function NavLinkItem({ href, label, icon: Icon, isActive, collapsed, isNew, isDisabled }: { href: string; label: string; icon: React.ComponentType<{ ref?: React.Ref<IconHandle>; size?: number; isAnimated?: boolean }>; isActive: boolean; collapsed: boolean; isNew?: boolean; isDisabled?: boolean }) {
   const iconRef = useRef<IconHandle>(null);
-  return (
-    <Link
-      href={href}
-      onMouseEnter={() => iconRef.current?.startAnimation()}
-      onMouseLeave={() => iconRef.current?.stopAnimation()}
-      aria-current={isActive ? 'page' : undefined}
-      title={
-        isDisabled
-          ? `${label} — unavailable`
-          : collapsed
-            ? isNew
-              ? `${label} — New`
-              : label
-            : undefined
-      }
-      aria-label={isNew ? `${label} — New` : isDisabled ? `${label} — unavailable` : undefined}
-      className={`cursor-target group/nav${isNew ? ' relative group/navnew nav-new-card' : ''} flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 ${
-        collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
-      } ${
-        isDisabled && !isActive
-          ? 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05]'
-          : isActive
-            ? 'bg-brand/8 dark:bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
-            : 'text-foreground/70 hover:text-foreground hover:bg-foreground/[0.06]'
-      }`}
-    >
+  const isExternal = /^https?:\/\//i.test(href);
+  const className = `cursor-target group/nav${isNew ? ' relative group/navnew nav-new-card' : ''} flex items-center gap-3 rounded-lg text-sm font-medium transition-all duration-150 ${
+    collapsed ? 'justify-center px-2 py-2.5' : 'px-3 py-2.5'
+  } ${
+    isDisabled && !isActive
+      ? 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05]'
+      : isActive
+        ? 'bg-brand/8 dark:bg-brand/12 text-brand ring-1 ring-inset ring-brand/25'
+        : 'text-foreground/70 hover:text-foreground hover:bg-foreground/[0.06]'
+  }`;
+  const title = isDisabled
+    ? `${label} — unavailable`
+    : collapsed
+      ? isNew
+        ? `${label} — New`
+        : label
+      : undefined;
+  const content = (
+    <>
       <span className={isActive ? 'text-brand' : 'text-foreground/70'}>
         <Icon ref={iconRef} size={16} isAnimated={false} />
       </span>
@@ -88,6 +84,33 @@ function NavLinkItem({ href, label, icon: Icon, isActive, collapsed, isNew, isDi
       {isActive && !collapsed && (
         <div className="ml-auto w-1.5 h-1.5 rounded-full bg-brand" />
       )}
+    </>
+  );
+  const interaction = {
+    onMouseEnter: () => iconRef.current?.startAnimation(),
+    onMouseLeave: () => iconRef.current?.stopAnimation(),
+    title,
+    'aria-label': isNew ? `${label} — New` : isDisabled ? `${label} — unavailable` : undefined,
+    className,
+  };
+  if (isExternal) {
+    // The Docs site is another origin: a real anchor opens it, while Next's
+    // router would treat the absolute URL as an internal route.
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-current={undefined}
+        {...interaction}
+      >
+        {content}
+      </a>
+    );
+  }
+  return (
+    <Link href={href} aria-current={isActive ? 'page' : undefined} {...interaction}>
+      {content}
     </Link>
   );
 }
@@ -198,6 +221,8 @@ export function Sidebar() {
   // checkouts, chat/Model lab on BYOK providers, settings). Cloud surfaces are
   // hidden rather than shown disabled: a local user must never hit a dead end.
   const allowedInLocalMode = (href: string) =>
+    // External links (the Docs site) need no backend route and are always safe.
+    /^https?:\/\//i.test(href) ||
     LOCAL_MODE_ROUTES.some(
       (route) => href === route || href.startsWith(`${route}/`),
     );
