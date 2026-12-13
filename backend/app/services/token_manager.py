@@ -46,11 +46,23 @@ class TokenManager:
             )
             return None
 
+        # Callers historically pass ids as strings (the pipeline's
+        # api_key_id is a str). PostgreSQL's UUID bind tolerates that; the
+        # SQLite Uuid bind does not ('str' object has no attribute 'hex'),
+        # which silently dropped every usage row on local installs.
+        def _uuid(value: uuid.UUID | str | None) -> uuid.UUID | None:
+            if value is None or isinstance(value, uuid.UUID):
+                return value
+            try:
+                return uuid.UUID(str(value))
+            except (TypeError, ValueError):
+                return None
+
         record = LlmTokenUsage(
-            user_id=user_id,
+            user_id=_uuid(user_id),
             provider=provider,
             model=model,
-            api_key_id=api_key_id,
+            api_key_id=_uuid(api_key_id),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=input_tokens + output_tokens,
@@ -58,7 +70,7 @@ class TokenManager:
             output_cost_usd=output_cost_usd,
             total_cost_usd=input_cost_usd + output_cost_usd,
             feature=feature,
-            review_id=review_id,
+            review_id=_uuid(review_id),
             request_id=request_id,
             latency_ms=latency_ms,
             is_fallback=is_fallback,

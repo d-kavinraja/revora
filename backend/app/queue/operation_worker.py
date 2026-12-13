@@ -7,6 +7,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.time_utils import is_future
 from app.db.session import AsyncSessionLocal
 
 _session_factory = AsyncSessionLocal
@@ -43,7 +44,11 @@ async def recover_operation_jobs() -> None:
             result = await session.execute(stmt)
             jobs = list(result.scalars().all())
             for job in jobs:
-                lease_expired = job.lease_expires_at is None or job.lease_expires_at < now
+                # ``lease_expires_at`` is offset-aware on PostgreSQL and naive
+                # on SQLite; normalize before comparing.
+                lease_expired = job.lease_expires_at is None or not is_future(
+                    job.lease_expires_at, now
+                )
                 if not lease_expired:
                     continue
                 if job.attempt_count < settings.OPERATION_MAX_ATTEMPTS:

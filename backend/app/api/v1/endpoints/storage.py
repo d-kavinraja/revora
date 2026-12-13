@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db import session as db_session
 from app.db.session import get_db
 from app.storage import coordinator, json_pg_migrate, storage_state
 
@@ -55,6 +56,13 @@ class StorageStatus(BaseModel):
     reason: str = ""
     backups: list[dict] = Field(default_factory=list)
     can_migrate: bool = False
+    #: The backend the process is *actually* connected to. ``active_backend``
+    #: is the configured mode; this is the observed one. They must agree, and
+    #: ``degraded`` is how a caller finds out when they do not.
+    connected_backend: str | None = None
+    degraded: bool = False
+    schema_report: dict = Field(default_factory=dict)
+    migrations: dict = Field(default_factory=dict)
 
 
 @router.get("/status", response_model=StorageStatus)
@@ -62,10 +70,16 @@ async def storage_status() -> StorageStatus:
     """Current storage mode. Safe to call before sign-in."""
     mode = coordinator.current_mode()
     payload = mode.to_payload()
+    state = db_session.engine_state()
+    report = state.get("schema")
     return StorageStatus(
         **payload,
         backups=storage_state.list_backups(limit=5),
         can_migrate=mode.migration_required,
+        connected_backend=state.get("backend"),
+        degraded=bool(state.get("degraded")),
+        schema_report=report.to_payload() if hasattr(report, "to_payload") else {},
+        migrations=state.get("migrations") or {},
     )
 
 
@@ -113,7 +127,12 @@ async def migrate_from_postgres(payload: MigrateFromPostgresRequest) -> Migratio
 
 @router.post("/migrate-to-postgres", response_model=MigrationSummary)
 async def migrate_to_postgres(db: AsyncSession = Depends(get_db)) -> MigrationSummary:
-    """Copy local JSON records into the configured PostgreSQL database."""
+    """Copy the local workspace into the configured PostgreSQL database.
+
+    Uses the relational copier (the embedded SQLite database), not the JSON
+    mirror: the mirror is a byproduct of a previous export and does not contain
+    review executions, findings, review jobs or anything written after it.
+    """
     mode = coordinator.current_mode()
     if mode.mode != storage_state.MODE_POSTGRES:
         raise HTTPException(
@@ -124,7 +143,9 @@ async def migrate_to_postgres(db: AsyncSession = Depends(get_db)) -> MigrationSu
             },
         )
     try:
-        result = await json_pg_migrate.export_to_postgres(db)
+        result = await json_pg_migrate.migrate_sqlite_to_postgres(
+            conflict_policy="source_wins"
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=422,
@@ -135,12 +156,9 @@ async def migrate_to_postgres(db: AsyncSession = Depends(get_db)) -> MigrationSu
                 ),
             },
         ) from exc
-    storage_state.record_transition(
-        backend=storage_state.BACKEND_POSTGRES,
-        transition="json->postgres",
-        url=storage_state.configured_database_url(),
-    )
-    storage_state.mark_json_synced()
     coordinator.refresh_mode()
+    # The cached engine was built for the previous backend; reopen it so the
+    # next request (and every worker) reads what was just written.
+    await coordinator.rebuild_engine()
     return MigrationSummary(**result.to_payload())
 

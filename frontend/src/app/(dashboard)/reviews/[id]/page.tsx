@@ -23,6 +23,8 @@ import { useReviewStream, reviewStreamUrl } from '@/lib/events';
 import { modelSelectionView } from '@/lib/review-model-selection';
 import { reviewExecutionCount, reviewHistoryCountLabel } from '@/lib/review-history';
 import { useAuthStore } from '@/store/useAuthStore';
+import { useToast } from '@/components/ui/toaster';
+import { apiErrorMessage, lifecycleFailureLog } from '@/lib/api-error';
 
 // Code blocks in AI reviews always render in the light CodeView (white,
 // GitHub-style) regardless of the portal theme. Loaded on demand so the
@@ -72,12 +74,7 @@ const markdownComponents: Components = {
 };
 
 function requestErrorMessage(error: unknown): string {
-  if (isAxiosError(error)) {
-    const detail = error.response?.data?.detail;
-    if (typeof detail === 'string') return detail;
-  }
-  if (error instanceof Error && error.message) return error.message;
-  return 'An unexpected error occurred.';
+  return apiErrorMessage(error);
 }
 
 type TimelineEntry = {
@@ -93,6 +90,7 @@ type TimelineEntry = {
 
 export default function ReviewDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const isLocalMode = useAuthStore((state) => state.isLocalMode);
   const { id } = use(params);
   const [showHistory, setShowHistory] = useState(false);
@@ -150,7 +148,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       refetch();
     },
     onError: (err: unknown) => {
-      console.error('Rerun failed:', requestErrorMessage(err));
+      toast({ title: 'Rerun failed', description: apiErrorMessage(err, 'The rerun was not queued. Please try again.'), type: 'error' });
     },
   });
 
@@ -162,7 +160,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       refetch();
     },
     onError: (err: unknown) => {
-      console.error('Retry failed:', requestErrorMessage(err));
+      toast({ title: 'Retry failed', description: apiErrorMessage(err, 'The retry was not queued. Please try again.'), type: 'error' });
     },
   });
 
@@ -174,7 +172,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       refetch();
     },
     onError: (err: unknown) => {
-      console.error('Restart failed:', requestErrorMessage(err));
+      toast({ title: 'Restart failed', description: apiErrorMessage(err, 'The restart was not queued. Please try again.'), type: 'error' });
     },
   });
 
@@ -182,7 +180,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
     mutationFn: () => api.cancelReview(id),
     onSuccess: () => refetch(),
     onError: (err: unknown) => {
-      console.error('Cancel failed:', requestErrorMessage(err));
+      toast({ title: 'Cancel failed', description: apiErrorMessage(err, 'The review could not be cancelled.'), type: 'error' });
     },
   });
 
@@ -200,8 +198,10 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       }
     } catch (error) {
       // Each mutation's onError already reports the failure; this prevents
-      // the async click handler from producing an unhandled rejection.
-      console.error('[review] lifecycle action failed', { action, error });
+      // the async click handler from producing an unhandled rejection. Log
+      // the normalized projection — the raw axios error serializes as `{}`
+      // and may carry request headers.
+      console.error('[review] lifecycle action failed', lifecycleFailureLog(action, error));
     } finally {
       setActioningReview(null);
     }

@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
 import Image from 'next/image';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -160,6 +161,15 @@ export default function AdminLoginPage() {
             )}
           </button>
         </form>
+
+        <p className="mt-5 text-center text-sm">
+          <Link
+            href="/recover"
+            className="text-muted-foreground underline underline-offset-2 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            Forgot administrator credentials?
+          </Link>
+        </p>
       </motion.div>
     </div>
   );

@@ -36,6 +36,9 @@ All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
 | `/analytics`, `/platform-analytics` | Usage/analytics dashboards | `endpoints/analytics_read.py`, `endpoints/analytics.py` |
 | `/platform-usage` | Usage records | `endpoints/usage.py` |
 | `/admin` | Admin console API (separate auth) | `endpoints/admin/` |
+| `/admin/environment` | Environment file read/validated write, template sync (admin only) | `endpoints/admin/environment.py` |
+| `/admin/system/restart` | Launcher-managed restart queue and outcome (admin only) | `endpoints/admin/system.py` |
+| `/setup` | First-run state and first-administrator bootstrap (unauthenticated; inert once complete) | `endpoints/setup.py` |
 | `/operations` | Operational actions | `endpoints/operations.py` |
 | `/ui/settings` | UI settings | `endpoints/ui_settings.py` |
 

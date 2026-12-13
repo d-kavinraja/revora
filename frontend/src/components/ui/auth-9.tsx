@@ -48,6 +48,13 @@ export interface Auth9Props {
   showSwitchAccount: boolean;
   /** Local workspace is offered only where the backend can honour it. */
   localWorkspaceEnabled: boolean;
+  /** Shown instead of githubError when the admin has not configured OAuth. */
+  githubNotice?: {
+    title: string;
+    message: string;
+    action: string;
+    adminHref: string;
+  } | null;
   onGitHubLogin: () => void;
   onSwitchAccount: () => void;
   onLocalWorkspace: () => void;
@@ -116,6 +123,7 @@ export default function Auth9({
   loadingLocal,
   showSwitchAccount,
   localWorkspaceEnabled,
+  githubNotice = null,
   onGitHubLogin,
   onSwitchAccount,
   onLocalWorkspace,
@@ -266,7 +274,33 @@ export default function Auth9({
             </motion.div>
           )}
 
-          {githubError && (
+          {githubNotice && (
+            <motion.div
+              variants={itemVariants}
+              ref={githubAlertRef}
+              tabIndex={-1}
+              role="alert"
+              className={cn(alertClass, 'mb-6 border-amber-500/60')}
+            >
+              <p className="text-xs font-semibold leading-relaxed text-neutral-900 dark:text-neutral-100">
+                {githubNotice.title}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-neutral-800 dark:text-neutral-200">
+                {githubNotice.message}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-neutral-800 dark:text-neutral-200">
+                {githubNotice.action}
+              </p>
+              <Link
+                href={githubNotice.adminHref}
+                className="mt-2 inline-flex min-h-8 items-center rounded-full text-[11px] font-medium text-blue-700 transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/70 dark:text-blue-300 dark:hover:text-blue-200"
+              >
+                Administrator? Open Admin Portal → Environment
+              </Link>
+            </motion.div>
+          )}
+
+          {!githubNotice && githubError && (
             <motion.div
               variants={itemVariants}
               ref={githubAlertRef}

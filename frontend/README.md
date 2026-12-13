@@ -25,7 +25,9 @@ src/app/
 │   ├── usage/  analytics/
 │   ├── guide/  profile/
 │   └── settings/{providers,api-keys,routing,review-policy,usage,analytics,health,kllm,kllm-cloud}
+├── setup/             # first-run administrator setup (unauthenticated, inert once complete)
 ├── admin/             # separate admin console (+ admin login, auth callback)
+│   └── (console)/environment/  # environment editor (backend/.env, frontend/.env.local)
 ├── auth/callback/     # GitHub OAuth callback
 ├── maintenance/       # planned-maintenance screen
 └── waking-up/         # cold-start / wake-up screen
@@ -38,7 +40,8 @@ src/
 ├── app/               # App Router pages, layouts, BFF route handlers
 │   └── api/
 │       ├── auth/      # BFF: start, exchange, local-session, me, logout
-│       └── admin/auth # BFF: admin login, session, logout
+│       ├── admin/auth # BFF: admin login, session, logout
+│       └── setup/     # BFF: setup status, initialize (relays the admin cookie)
 ├── components/        # admin, auth, chat, layout, onboarding, seo, shared, ui, usage
 ├── lib/               # API transport, SSE, stores, formatting, *.test.mjs
 ├── hooks/  store/     # React hooks and Zustand stores
@@ -77,6 +80,15 @@ proxy timeout is raised to outlast the backend's streaming read timeout.
 - The session is an HttpOnly cookie written by the backend. Do not move tokens
   into `localStorage` or a client-readable cookie.
 - The admin console has its own BFF routes under `src/app/api/admin/auth/*`.
+- `/setup` and its BFF routes (`src/app/api/setup/*`) exist only while the backend
+  reports `required`; the edge proxy sends every other page there until an
+  administrator exists, and the create response's session cookie is relayed so
+  the first administrator is signed in immediately.
+- `src/lib/setup.ts` and `src/lib/env-config.ts` hold the pure validation and
+  change-set logic; their tests run under `npm test` without a backend.
+
+Environment editing, restart semantics, and the operator CLI:
+[environment-configuration.md](../docs/operations/environment-configuration.md).
 
 Backend details: [auth-and-security.md](../docs/architecture/auth-and-security.md).
 

@@ -18,10 +18,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.config import settings
 from app.db.base import Base
+from app.models.api_key import ApiKey
 from app.models.github import PullRequest, Repository
 from app.models.local_storage import LocalAnalysisRun, LocalUsageEvent
 from app.models.platform import PlatformSetting
@@ -94,7 +97,7 @@ def _seed_local_workspace() -> dict[str, str]:
     return {"repo_a": repo_a, "repo_b": repo_b, "run_id": run_id}
 
 
-async def _source_engine(tmp_path):
+async def _source_engine(tmp_path, *, encryption_key: str | None = None):
     """A populated Revora schema standing in for the user's PostgreSQL."""
     engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'source.db').as_posix()}")
     async with engine.begin() as connection:
@@ -169,6 +172,17 @@ async def _source_engine(tmp_path):
             )
         )
         session.add(PlatformSetting(key="chat_modes", value={"modes": ["kllm"]}))
+        if encryption_key:
+            session.add(
+                ApiKey(
+                    user_id=user_id,
+                    provider="openai",
+                    encrypted_key=Fernet(encryption_key.encode())
+                    .encrypt(b"sk-source-value")
+                    .decode(),
+                    label="source credential",
+                )
+            )
         await session.commit()
     return engine, {"user_id": user_id, "repo_id": repo_id, "pr_id": pr_id, "review_id": review_id, "run_id": run_id}
 
@@ -327,24 +341,61 @@ async def test_export_preserves_assigned_provider_and_model(test_db):
 
 
 @pytest.mark.anyio
-async def test_upgrade_records_postgres_state(test_db, monkeypatch):
+async def test_startup_transition_records_postgres_state(test_db, monkeypatch):
+    """A successful SQLite → PostgreSQL copy is what activates PostgreSQL.
+
+    The copy itself is exercised by ``test_migration_destination`` and by the
+    opt-in PostgreSQL suite; here only the coordinator decision is asserted, with
+    the copier replaced so no real server is contacted.
+    """
     _seed_local_workspace()
-    monkeypatch.setattr(
-        storage_state.settings, "DATABASE_URL", "postgresql://u:p@localhost:5432/revora", raising=False
-    )
+    url = "postgresql://u:p@localhost:5432/revora"
+    monkeypatch.setattr(storage_state.settings, "DATABASE_URL", url, raising=False)
     storage_state.write_state({"active_backend": "json"})
+
+    async def fake_migration():
+        storage_state.record_transition(
+            backend=storage_state.BACKEND_POSTGRES, transition="sqlite->postgres", url=url
+        )
+        storage_state.mark_sqlite_synced()
+        return json_pg_migrate.MigrationResult(direction="sqlite->postgres", counts={"users": 1})
+
+    monkeypatch.setattr(coordinator, "_migrate_sqlite_into_postgres_under_lock", fake_migration)
+    # The local database is what decides "needs upgrade", not the JSON mirror.
+    monkeypatch.setattr(storage_state, "sqlite_needs_sync", lambda: True)
 
     session_factory = async_sessionmaker(test_db.bind, expire_on_commit=False)
     mode = await coordinator.run_startup_transition(session_factory)
 
     assert mode.mode == storage_state.MODE_POSTGRES
-    assert mode.needs_upgrade is False  # the upgrade just ran
     state = storage_state.read_state()
     assert state["active_backend"] == "postgres"
-    assert state["last_transition"] == "json->postgres"
-    assert state["postgres_fingerprint"] == storage_state.fingerprint(
-        "postgresql://u:p@localhost:5432/revora"
-    )
+    assert state["last_transition"] == "sqlite->postgres"
+    assert state["postgres_fingerprint"] == storage_state.fingerprint(url)
+    assert "sqlite_synced" in state
+
+
+@pytest.mark.anyio
+async def test_startup_transition_failure_keeps_the_source_authoritative(test_db, monkeypatch):
+    """A failed copy must not record PostgreSQL as active."""
+    _seed_local_workspace()
+    url = "postgresql://u:p@localhost:5432/revora"
+    monkeypatch.setattr(storage_state.settings, "DATABASE_URL", url, raising=False)
+    storage_state.write_state({"active_backend": "json"})
+    monkeypatch.setattr(storage_state, "sqlite_needs_sync", lambda: True)
+
+    async def boom():
+        raise json_pg_migrate.MigrationError("destination refused the copy")
+
+    monkeypatch.setattr(coordinator, "_migrate_sqlite_into_postgres_under_lock", boom)
+
+    session_factory = async_sessionmaker(test_db.bind, expire_on_commit=False)
+    mode = await coordinator.run_startup_transition(session_factory)
+
+    assert mode.mode == storage_state.MODE_POSTGRES  # configured, but not activated
+    state = storage_state.read_state()
+    assert state.get("last_transition") != "sqlite->postgres"
+    assert state.get("sqlite_synced") is None
 
 
 # ---------------------------------------------------------------------------
@@ -476,6 +527,184 @@ def test_normalize_postgres_url_variants():
     )
 
 
+def test_normalize_postgres_url_accepts_copy_paste_noise():
+    expected = "postgresql+asyncpg://u:p@h/db"
+    for raw in (
+        "  postgres://u:p@h/db  ",
+        "POSTGRESQL://u:p@h/db",
+        "postgres+asyncpg://u:p@h/db",
+        '"postgresql://u:p@h/db"',
+        "'postgresql://u:p@h/db'",
+        "DATABASE_URL=postgresql://u:p@h/db",
+        "# DATABASE_URL=postgresql://u:p@h/db",
+        "\ufeffpostgresql://u:p@h/db",
+    ):
+        assert json_pg_migrate.normalize_postgres_url(raw) == expected
+
+
+def test_normalize_postgres_url_rejects_other_drivers_without_echoing_input():
+    for raw in (
+        "postgresql+psycopg://u:p@h/db",
+        "mysql://u:p@h/db",
+        "not-a-url",
+        "postgresql://",
+    ):
+        with pytest.raises(json_pg_migrate.MigrationError) as raised:
+            json_pg_migrate.normalize_postgres_url(raw)
+        assert "u:p" not in str(raised.value)
+
+
+def test_normalize_postgres_url_keeps_special_characters_encoded():
+    url = "postgresql://u:p%40ss%23word@h:5432/db"
+    assert json_pg_migrate.normalize_postgres_url(url) == (
+        "postgresql+asyncpg://u:p%40ss%23word@h:5432/db"
+    )
+
+
+@pytest.mark.anyio
+async def test_import_restores_the_relational_database(tmp_path):
+    """The JSON documents are a mirror; the SQLite database is what the app reads."""
+    from app.storage.local_workspace_store import local_database_url
+
+    engine, _ = await _source_engine(tmp_path)
+    try:
+        result = await json_pg_migrate.import_from_postgres(
+            "postgresql://alice:secret@db.internal:5432/revora",
+            engine_factory=lambda _url: engine,
+        )
+    finally:
+        await engine.dispose()
+
+    assert result.relational is not None
+    assert result.relational["verified"] is True
+    assert result.relational["source_total"] > 0
+
+    local = create_async_engine(local_database_url())
+    try:
+        async with local.connect() as connection:
+            for name in (
+                "users",
+                "repositories",
+                "pull_requests",
+                "reviews",
+                "review_comments",
+                "admin_users",
+                "platform_settings",
+            ):
+                count = await connection.scalar(
+                    select(func.count()).select_from(Base.metadata.tables[name])
+                )
+                if name == "admin_users":
+                    continue  # the source fixture has no administrator
+                assert count and count > 0, name
+    finally:
+        await local.dispose()
+
+
+@pytest.mark.anyio
+async def test_sqlite_to_postgres_copies_and_switches(tmp_path):
+    from app.storage import relational_migrate
+    from app.storage.local_workspace_store import local_database_url
+
+    local = create_async_engine(local_database_url())
+    try:
+        await relational_migrate.ensure_sqlite_schema(local)
+        factory = async_sessionmaker(local, expire_on_commit=False)
+        async with factory() as session:
+            user = User(name="Local", email="local@example.com")
+            session.add(user)
+            await session.flush()
+            session.add(
+                Repository(owner_id=user.id, name="local", full_name="local/repo")
+            )
+            await session.commit()
+    finally:
+        await local.dispose()
+
+    destination_url = f"sqlite+aiosqlite:///{(tmp_path / 'destination.db').as_posix()}"
+    destination = create_async_engine(destination_url)
+    try:
+        await relational_migrate.ensure_sqlite_schema(destination)
+    finally:
+        await destination.dispose()
+
+    result = await json_pg_migrate.migrate_sqlite_to_postgres(destination_url)
+    assert result.relational is not None
+    assert result.relational["verified"] is True
+    assert storage_state.read_state()["active_backend"] == "postgres"
+
+    check = create_async_engine(destination_url)
+    try:
+        async with check.connect() as connection:
+            assert await connection.scalar(select(func.count()).select_from(User)) == 1
+            assert await connection.scalar(select(func.count()).select_from(Repository)) == 1
+    finally:
+        await check.dispose()
+
+
+@pytest.mark.anyio
+async def test_sqlite_to_postgres_refuses_a_conflicting_destination(tmp_path):
+    from app.storage import relational_migrate
+    from app.storage.local_workspace_store import local_database_url
+
+    shared_id = uuid.uuid4()
+    local = create_async_engine(local_database_url())
+    try:
+        await relational_migrate.ensure_sqlite_schema(local)
+        factory = async_sessionmaker(local, expire_on_commit=False)
+        async with factory() as session:
+            session.add(User(id=shared_id, name="Local name", email="local@example.com"))
+            await session.commit()
+    finally:
+        await local.dispose()
+
+    destination_url = f"sqlite+aiosqlite:///{(tmp_path / 'destination.db').as_posix()}"
+    destination = create_async_engine(destination_url)
+    try:
+        await relational_migrate.ensure_sqlite_schema(destination)
+        factory = async_sessionmaker(destination, expire_on_commit=False)
+        async with factory() as session:
+            session.add(User(id=shared_id, name="Remote name", email="remote@example.com"))
+            await session.commit()
+    finally:
+        await destination.dispose()
+
+    with pytest.raises(relational_migrate.RelationalMigrationError):
+        await json_pg_migrate.migrate_sqlite_to_postgres(destination_url)
+    # The failed copy must not switch the backend or overwrite the row.
+    assert storage_state.read_state().get("active_backend") != "postgres"
+    check = create_async_engine(destination_url)
+    try:
+        async with check.connect() as connection:
+            name = await connection.scalar(select(User.name).where(User.id == shared_id))
+            assert name == "Remote name"
+    finally:
+        await check.dispose()
+
+
+def test_backup_includes_the_embedded_database(tmp_path):
+    import sqlite3
+
+    from app.storage.local_workspace_store import local_data_dir
+
+    database = local_data_dir() / "revora.db"
+    connection = sqlite3.connect(database)
+    connection.execute("create table t (id integer primary key, v text)")
+    connection.execute("insert into t (v) values ('kept')")
+    connection.commit()
+    connection.close()
+
+    target = storage_state.backup_local_workspace("pre-pg")
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["database"] == "revora.db"
+    assert "revora.db" in manifest["checksums"]
+    restored = sqlite3.connect(target / "revora.db")
+    try:
+        assert restored.execute("select v from t").fetchone()[0] == "kept"
+    finally:
+        restored.close()
+
+
 def test_usage_event_ids_are_deterministic():
     event = {"timestamp": "2026-01-01T00:00:00+00:00", "provider": "kllm"}
     assert json_pg_migrate.usage_event_id(event) == json_pg_migrate.usage_event_id(dict(event))
@@ -492,3 +721,43 @@ def test_backup_copies_documents_and_manifest():
     assert (target / "manifest.json").exists()
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["counts"]["repositories"] == 2
+
+# ---------------------------------------------------------------------------
+# Flow 3c — the source key is proven before a single destination row is written
+# ---------------------------------------------------------------------------
+async def test_import_refuses_a_wrong_encryption_key_before_writing(tmp_path, monkeypatch):
+    source_key = Fernet.generate_key().decode()
+    engine, _ = await _source_engine(tmp_path, encryption_key=source_key)
+    monkeypatch.setattr(settings, "ENCRYPTION_KEY", Fernet.generate_key().decode(), raising=False)
+    try:
+        with pytest.raises(json_pg_migrate.MigrationError) as error:
+            await json_pg_migrate.import_from_postgres(
+                "postgresql://alice:secret@db.internal:5432/revora",
+                engine_factory=lambda _url: engine,
+            )
+    finally:
+        await engine.dispose()
+
+    message = str(error.value)
+    assert "cannot decrypt encrypted values" in message
+    assert "api_keys.encrypted_key" in message
+    # Nothing was prepared locally: no checkpoint, no backup, no transition.
+    assert storage_state.read_checkpoint() in (None, {})
+    workspace = Path(settings.REVORA_LOCAL_DATA_DIR)
+    assert not (workspace / "backups").exists()
+
+
+async def test_import_accepts_the_key_that_decrypts_the_source(tmp_path, monkeypatch):
+    source_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(settings, "ENCRYPTION_KEY", source_key, raising=False)
+    engine, ids = await _source_engine(tmp_path, encryption_key=source_key)
+    try:
+        result = await json_pg_migrate.import_from_postgres(
+            "postgresql://alice:secret@db.internal:5432/revora",
+            engine_factory=lambda _url: engine,
+        )
+    finally:
+        await engine.dispose()
+
+    assert result.counts["users"] == 1
+    assert not any("could not be verified" in warning for warning in result.warnings)

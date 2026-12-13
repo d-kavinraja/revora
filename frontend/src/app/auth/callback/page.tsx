@@ -137,6 +137,18 @@ function CallbackHandler() {
       }
 
       if (!res.ok) {
+        // Configuration-unavailable: not a transient exchange failure. Name the
+        // situation accurately instead of a generic exchange error.
+        if (payload.code === 'github_oauth_not_configured') {
+          showError(
+            'GitHub sign-in is not configured on this Revora instance. ' +
+              'GitHub authentication is unavailable until the administrator completes ' +
+              'the GitHub OAuth configuration (contact your administrator).',
+            2,
+            true,
+          );
+          return;
+        }
         const isDisabled =
           payload.code === 'account_disabled' ||
           (res.status === 403 &&

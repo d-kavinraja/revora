@@ -26,10 +26,12 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -40,8 +42,8 @@ from app.models.local_storage import LocalAnalysisRun, LocalUsageEvent
 from app.models.platform import PlatformSetting
 from app.models.review import Review, ReviewComment
 from app.models.user import User
-from app.storage import storage_state
-from app.storage.local_workspace_store import store
+from app.storage import ciphertext_probe, relational_migrate, storage_state
+from app.storage.local_workspace_store import local_database_url, store
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +150,9 @@ class MigrationResult:
     backed_up_to: str | None = None
     resumed_from_checkpoint: bool = False
     warnings: list[str] = field(default_factory=list)
+    #: Relational copy report (tables, verification). The JSON documents alone
+    #: are not the application's data, so this is what proves a migration.
+    relational: dict[str, Any] | None = None
     #: Optional (step, count) callback, used by the terminal flow.
     progress: Callable[[str, int], None] | None = field(default=None, repr=False, compare=False)
 
@@ -158,6 +163,7 @@ class MigrationResult:
             "backup": self.backed_up_to,
             "resumed": self.resumed_from_checkpoint,
             "warnings": self.warnings,
+            "relational": self.relational,
         }
 
 
@@ -411,6 +417,130 @@ async def export_to_postgres(session: AsyncSession, *, backup: bool = True) -> M
     return result
 
 
+async def migrate_sqlite_to_postgres(
+    postgres_url: str | None = None,
+    *,
+    conflict_policy: str = "fail",
+    progress: Callable[[str, int], None] | None = None,
+    engine_factory: Callable[[str], Any] | None = None,
+    allow_unresolved: bool = False,
+) -> MigrationResult:
+    """Copy the complete local SQLite workspace into PostgreSQL.
+
+    This is the reverse of :func:`import_from_postgres` and the reason adding
+    ``DATABASE_URL`` back does not start an empty PostgreSQL installation: every
+    relational table (users, administrators and their setup marker, repositories,
+    reviews, review executions, findings, local review snapshots, queue jobs,
+    chats, settings, ...) is copied by id before the active backend is recorded
+    as PostgreSQL.
+
+    ``conflict_policy="source_wins"`` (the automatic startup transition, the
+    storage endpoint and the CLI default) reconciles a row that
+    exists on both sides by its
+    ``updated_at``: a newer local row is rewritten into the destination, a newer
+    destination row is kept and reported, and a difference that no timestamp can
+    order aborts the run rather than discarding either value - unless
+    ``allow_unresolved`` is set, which keeps the destination values. A
+    destination that already holds data is snapshotted first.
+    """
+    url = (postgres_url or storage_state.configured_database_url() or "").strip()
+    if not url:
+        raise MigrationError("DATABASE_URL is not configured.")
+
+    result = MigrationResult(direction="sqlite->postgres", progress=progress)
+    source = create_async_engine(local_database_url())
+    if engine_factory is not None:
+        # Test seam: the suite has no PostgreSQL, so it injects an engine built
+        # from the same schema. Production always takes the branch below.
+        destination = engine_factory(url)
+    else:
+        destination = create_async_engine(url, pool_pre_ping=True)
+    try:
+        # The local source is the application's live database: upgrade it to the
+        # current version first so the copy moves the *model's* columns, not an
+        # older, narrower set.
+        source_schema = await relational_migrate.ensure_sqlite_schema(source)
+        if source_schema.changed:
+            result.warnings.append(
+                "The local schema was upgraded before copying: "
+                + source_schema.summary()
+            )
+        if not await relational_migrate.database_has_rows(source):
+            result.warnings.append("The local database is empty; nothing to copy.")
+            return result
+
+        # 1. Back up the source (SQLite file + JSON documents + checksums).
+        result.backed_up_to = str(
+            storage_state.backup_local_workspace("pre-sqlite-to-pg")
+        )
+
+        # 2. Snapshot a non-empty destination before writing anything.
+        if await relational_migrate.database_has_rows(destination):
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            snapshot_dir = Path(result.backed_up_to) / f"destination-{stamp}"
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            snapshot = await relational_migrate.snapshot_into_sqlite(
+                destination, (snapshot_dir / "destination.db").as_posix()
+            )
+            result.warnings.append(
+                "The PostgreSQL destination already contained data; it was "
+                f"snapshotted to {snapshot_dir} and no existing row is overwritten."
+            )
+            if snapshot.conflict_total:
+                result.warnings.append(
+                    f"{snapshot.conflict_total} destination row(s) differ from the "
+                    "local copy and will be reported as conflicts."
+                )
+
+        # 3. Copy and verify.
+        try:
+            relational = await relational_migrate.copy_all(
+                source,
+                destination,
+                direction="sqlite->postgres",
+                conflict_policy=conflict_policy,
+                allow_unresolved=allow_unresolved,
+            )
+        except relational_migrate.RelationalMigrationError as exc:
+            conflicts = getattr(exc, "conflicts", None)
+            if conflicts:
+                report = storage_state.local_data_dir() / "migration-conflicts.json"
+                report.write_text(
+                    json.dumps({"conflicts": conflicts}, indent=2), encoding="utf-8"
+                )
+                exc.args = (
+                    str(exc) + f" A conflict report was written to {report}.",
+                )
+            raise
+        result.relational = relational.to_payload()
+        result.counts["database"] = relational.source_total
+        result.counts["database_updated"] = relational.updated_total
+        result.warnings.extend(relational.warnings)
+
+        # 4. Only after verification: record PostgreSQL as authoritative. The
+        # current local signature is marked synced so startup does not re-run
+        # the JSON upgrade over the freshly copied rows.
+        storage_state.record_transition(
+            backend=storage_state.BACKEND_POSTGRES,
+            transition="sqlite->postgres",
+            url=url,
+        )
+        # Both markers: the database fingerprint is what decides whether a
+        # later boot needs to copy anything, and the JSON signature keeps the
+        # legacy mirror path quiet.
+        storage_state.mark_sqlite_synced()
+        storage_state.mark_json_synced()
+        conflict_report = storage_state.local_data_dir() / "migration-conflicts.json"
+        try:
+            conflict_report.unlink()
+        except OSError:
+            pass
+        return result
+    finally:
+        await source.dispose()
+        await destination.dispose()
+
+
 async def _upsert_setting(session: AsyncSession, key: str, payload: dict[str, Any]) -> None:
     existing = (
         await session.execute(select(PlatformSetting).where(PlatformSetting.key == key))
@@ -438,22 +568,64 @@ async def _read_document_list(name: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # PostgreSQL -> JSON
 # ---------------------------------------------------------------------------
+_SUPPORTED_PG_SCHEMES = {
+    "postgres": "asyncpg",
+    "postgresql": "asyncpg",
+    "postgres+asyncpg": "asyncpg",
+    "postgresql+asyncpg": "asyncpg",
+}
+
+
 def normalize_postgres_url(url: str) -> str:
     """Turn a user-supplied URL into an asyncpg SQLAlchemy URL.
 
-    Accepts ``postgres://``, ``postgresql://`` and ``postgresql+asyncpg://``.
-    The return value is never logged or returned to a client.
+    This is the single canonical validator: the launchers deliberately do not
+    duplicate it. It accepts ``postgres://``, ``postgresql://`` and
+    ``postgresql+asyncpg://`` (any case, surrounding whitespace tolerated) and
+    returns ``postgresql+asyncpg://...``. Common copy/paste noise is removed:
+    one matching pair of surrounding quotes and a leading ``DATABASE_URL=``
+    (optionally commented with ``#``).
+
+    Error messages never contain the input: a mistyped URL can carry a
+    password. The return value is never logged or returned to a client.
     """
-    raw = (url or "").strip()
+    raw = (url or "").strip().lstrip("\ufeff")
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    lowered = raw.lower()
+    for prefix in ("# database_url=", "#database_url=", "database_url="):
+        if lowered.startswith(prefix):
+            raw = raw[len(prefix) :].strip()
+            break
     if not raw:
         raise MigrationError("A PostgreSQL connection URL is required.")
-    if raw.startswith("postgres://"):
-        raw = "postgresql://" + raw[len("postgres://") :]
-    if raw.startswith("postgresql://"):
-        raw = "postgresql+asyncpg://" + raw[len("postgresql://") :]
-    if not raw.startswith("postgresql+asyncpg://"):
-        raise MigrationError("Only PostgreSQL URLs (postgresql://...) are supported.")
-    return raw
+
+    scheme, separator, rest = raw.partition("://")
+    if not separator or not rest:
+        raise MigrationError(
+            "That does not look like a PostgreSQL URL. Use "
+            "postgresql://user:password@host:5432/database (or the same URL "
+            "with postgres:// or postgresql+asyncpg://)."
+        )
+    driver = _SUPPORTED_PG_SCHEMES.get(scheme.lower())
+    if driver is None:
+        if scheme.lower().startswith(("postgres", "postgresql")):
+            raise MigrationError(
+                "Only the asyncpg driver is supported for the storage "
+                "migration; use postgresql:// or postgresql+asyncpg://."
+            )
+        raise MigrationError("Only PostgreSQL URLs are supported.")
+
+    normalized = f"postgresql+{driver}://{rest}"
+    try:
+        make_url(normalized)
+    except Exception:  # SQLAlchemy echoes the URL; never propagate its message
+        raise MigrationError(
+            "The PostgreSQL URL is not valid. Check it for a missing host or "
+            "an unencoded character in the password (percent-encode @, #, /, "
+            "?, % and spaces)."
+        ) from None
+    return normalized
 
 
 #: Names of the tables the export reads, in dependency order.
@@ -475,6 +647,31 @@ async def import_from_postgres(
     damage it.
     """
     async_url = normalize_postgres_url(url)
+
+    # Prove the source is the same server this installation last used before
+    # asking for credentials or touching local state. The fingerprint is
+    # sha256(host:port/database) and contains no credential.
+    state = storage_state.read_state() or {}
+    expected_fingerprint = state.get("postgres_fingerprint")
+    supplied_fingerprint = storage_state.fingerprint(url)
+    if (
+        expected_fingerprint
+        and supplied_fingerprint
+        and expected_fingerprint != supplied_fingerprint
+    ):
+        hint = state.get("postgres_hint") or {}
+        expected = ""
+        if isinstance(hint, dict) and hint.get("host"):
+            expected = f" ({hint.get('host')}"
+            if hint.get("database"):
+                expected += f"/{hint.get('database')}"
+            expected += ")"
+        raise MigrationError(
+            "The supplied PostgreSQL server does not match the server this "
+            f"installation last used{expected}. Re-enter the original URL; "
+            "nothing was changed."
+        )
+
     checkpoint = storage_state.read_checkpoint() if resume else {}
     resuming = bool(checkpoint) and checkpoint.get("direction") == "postgres->json"
 
@@ -501,6 +698,7 @@ async def import_from_postgres(
                 "server_settings": {"default_transaction_read_only": "on"},
             },
         )
+    sqlite_engine = create_async_engine(local_database_url())
     try:
         async with engine.connect() as connection:
             # Prove the schema is a Revora database before touching anything.
@@ -514,6 +712,41 @@ async def import_from_postgres(
                     "(missing users/repositories tables)."
                 )
             result.warnings = [f"Skipped missing table: {name}" for name in missing]
+
+            # Fail closed BEFORE any backup, checkpoint or destination write: a
+            # structurally valid key is not proof that it is the original. The
+            # source connection is read-only, so this never modifies PostgreSQL.
+            try:
+                probe = await ciphertext_probe.probe_engine(
+                    engine, getattr(settings, "ENCRYPTION_KEY", "")
+                )
+            except ciphertext_probe.ProbeUnavailable as exc:
+                raise MigrationError(
+                    f"Could not verify the encryption key: {exc}. Nothing was changed."
+                ) from None
+            if probe.verdict == ciphertext_probe.VERDICT_WRONG_KEY:
+                raise MigrationError(
+                    "The current ENCRYPTION_KEY cannot decrypt encrypted values in "
+                    f"{probe.table}.{probe.column}. Restore the original key before "
+                    "migrating; no local data was changed and PostgreSQL was not "
+                    "modified."
+                )
+            if probe.verdict == ciphertext_probe.VERDICT_NO_SAMPLES:
+                result.warnings.append(
+                    "No encrypted values were found in the source database, so the "
+                    "ENCRYPTION_KEY could not be verified against it."
+                )
+
+            # Truthful stage markers for the terminal flow: each is emitted
+            # (via ``result.progress``, never a checkpoint) only after the
+            # stage actually completed. Connection and schema checks happened
+            # above; the probe ran before this point.
+            if progress is not None:
+                progress("connected", 0)
+                if probe.verdict == ciphertext_probe.VERDICT_NO_SAMPLES:
+                    progress("encryption_unverified", 0)
+                else:
+                    progress("encryption_verified", probe.checked)
 
             # Only now is it certain the URL is usable: no backup directories and
             # no checkpoint litter when the host is unreachable or the password
@@ -531,6 +764,8 @@ async def import_from_postgres(
                         "counts": {},
                     }
                 )
+            if progress is not None and not resuming:
+                progress("backup_created", 0)
 
             session_factory = async_sessionmaker(bind=connection, expire_on_commit=False)
             async with session_factory() as session:
@@ -542,11 +777,43 @@ async def import_from_postgres(
                 await _export_analysis_runs(session, result)
                 await _export_usage_events(session, result)
                 await _export_settings(session, result)
+
+        _validate_export(result)
+        result.counts.pop("_prs", None)
+        if progress is not None:
+            progress("export_verified", 0)
+
+        # The JSON documents are a mirror; the application reads the
+        # relational database. Restore it into the same SQLite file the
+        # backend opens at startup, and verify it before recording the switch.
+        # Prepare the destination schema before a single row is written: an
+        # older local database missing columns would otherwise receive a
+        # partial copy and still be unreadable by the application.
+        destination_schema = await relational_migrate.ensure_sqlite_schema(sqlite_engine)
+        if destination_schema.changed:
+            result.warnings.append(
+                "The local destination schema was upgraded before restoring: "
+                + destination_schema.summary()
+            )
+        relational = await relational_migrate.copy_all(
+            engine,
+            sqlite_engine,
+            direction="postgres->sqlite",
+            # Reconcile by timestamp instead of blanket "local wins": a row that
+            # was updated while PostgreSQL was active must land in SQLite, and a
+            # local row that is genuinely newer must survive. A difference no
+            # timestamp can order stops the switch instead of being dropped.
+            conflict_policy="source_wins",
+        )
+        result.relational = relational.to_payload()
+        result.counts["database"] = relational.source_total
+        result.counts["database_updated"] = relational.updated_total
+        result.warnings.extend(relational.warnings)
+        if progress is not None:
+            progress("relational_copied", relational.source_total)
     finally:
         await engine.dispose()
-
-    _validate_export(result)
-    result.counts.pop("_prs", None)
+        await sqlite_engine.dispose()
 
     storage_state.record_transition(
         backend=storage_state.BACKEND_JSON,
@@ -555,6 +822,9 @@ async def import_from_postgres(
         keep_fingerprint=True,
     )
     storage_state.clear_checkpoint()
+    if progress is not None:
+        # Only after the switch is actually recorded.
+        progress("storage_activated", 0)
     logger.info("postgres->json migration complete: %s", result.counts)
     return result
 

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.time_utils import as_utc, is_future
 from app.github.errors import bounded_backoff
 from app.models.github import Installation
 
@@ -19,7 +20,17 @@ CONFIGURATION_ERROR = "configuration_error"
 
 
 def _now(now: datetime | None = None) -> datetime:
-    return now or datetime.now(UTC)
+    return as_utc(now) or datetime.now(UTC)
+
+
+def _retry_after_in_future(installation: Installation, now: datetime) -> bool:
+    """Whether the installation is still inside its backoff window.
+
+    PostgreSQL returns ``retry_after`` offset-aware; SQLite returns it naive.
+    Comparing the two directly raised ``TypeError`` only on a local-first
+    install, so both sides are normalized first.
+    """
+    return is_future(getattr(installation, "retry_after", None), now)
 
 
 def _configured_app_id() -> str | None:
@@ -47,16 +58,82 @@ def can_attempt_token(installation: Installation, now: datetime | None = None) -
         return False
     if installation.lifecycle_status != ACTIVE:
         return False
-    if installation.retry_after is not None and installation.retry_after > now:
+    if _retry_after_in_future(installation, now):
         return False
     return app_id_matches(installation)
 
 
+def needs_app_id_backfill(installation: Installation) -> bool:
+    """True for legacy rows whose owning App was never recorded.
+
+    Installations written before ``app_id`` was tracked carry NULL. Fail-closed
+    gating is right for token minting, but the row is recoverable: one
+    metadata probe against the configured App learns the real ``app_id`` and
+    either backfills it (same App) or proves a genuine mismatch (other App).
+    """
+    return _configured_app_id() is not None and installation.app_id is None
+
+
+def is_app_mismatch(installation: Installation) -> bool:
+    """True when the row provably belongs to a different GitHub App."""
+    configured = _configured_app_id()
+    return (
+        configured is not None
+        and installation.app_id is not None
+        and str(installation.app_id) != str(configured)
+    )
+
+
+def block_reason(installation: Installation, now: datetime | None = None) -> str | None:
+    """Why token attempts are blocked, as a stable reason code (None = allowed).
+
+    ``configuration_error`` as a lifecycle status collapses several distinct
+    causes (missing App ID, missing/invalid private key, App mismatch, JWT
+    rejected). Callers that must explain a block to a user switch on this
+    reason — refined by ``last_auth_error_category`` where recorded — instead
+    of echoing the raw status.
+    """
+    now = _now(now)
+    if can_attempt_token(installation, now):
+        return None
+    if installation.suspended_at is not None or installation.lifecycle_status == SUSPENDED:
+        return SUSPENDED
+    if is_app_mismatch(installation):
+        return "app_mismatch"
+    if installation.lifecycle_status == CONFIGURATION_ERROR and (
+        installation.last_auth_error_category not in (None, "app_mismatch")
+    ):
+        # A probe already ran and GitHub rejected the configured credentials;
+        # that concrete cause outranks the generic legacy-row reason below.
+        return CONFIGURATION_ERROR
+    if installation.lifecycle_status == INACCESSIBLE:
+        return INACCESSIBLE
+    if installation.lifecycle_status == REAUTHORIZATION_REQUIRED or not installation.permissions_ok:
+        return REAUTHORIZATION_REQUIRED
+    if installation.lifecycle_status == CONFIGURATION_ERROR:
+        return CONFIGURATION_ERROR
+    if needs_app_id_backfill(installation):
+        # Generic legacy-row reason: only when no concrete failure status
+        # above explains the block (e.g. ACTIVE but app_id never recorded).
+        return "legacy_app_id_unverified"
+    if _retry_after_in_future(installation, now):
+        return "backoff"
+    return installation.lifecycle_status or "inaccessible"
+
+
 def metadata_recheck_due(installation: Installation, now: datetime | None = None) -> bool:
     now = _now(now)
-    if not app_id_matches(installation):
+    if is_app_mismatch(installation):
+        # A probe minted with the configured App's JWT cannot prove anything
+        # about another App's installation; only a config change (pointing
+        # GITHUB_APP_ID at the owning App) or a reinstall makes it usable.
         return False
-    return not (installation.retry_after is not None and installation.retry_after > now)
+    if needs_app_id_backfill(installation):
+        # Legacy row: probing is exactly how the owning app_id gets learned.
+        # Refusing here made the old app-mismatch branch in the sync engine
+        # mark these rows configuration_error permanently.
+        return True
+    return not _retry_after_in_future(installation, now)
 
 
 class InstallationNotAttemptableError(RuntimeError):
@@ -171,6 +248,87 @@ def mark_reauthorization_required(installation: Installation, *, now: datetime |
 
 def mark_configuration_error(installation: Installation, *, now: datetime | None = None) -> None:
     record_auth_failure(installation, CONFIGURATION_ERROR, now=now)
+
+
+def missing_github_app_settings() -> list[str]:
+    """GitHub App credential variable names absent from server settings.
+
+    Names only — never values. An empty private key counts as missing: the
+    Admin Environment Manager writes what the operator saved, and an empty
+    assignment must read as "not configured", not "invalid key".
+    """
+    missing: list[str] = []
+    if not settings.GITHUB_APP_ID:
+        missing.append("GITHUB_APP_ID")
+    if not (settings.GITHUB_APP_PRIVATE_KEY or "").strip():
+        missing.append("GITHUB_APP_PRIVATE_KEY")
+    return missing
+
+
+def github_app_credentials_configured() -> bool:
+    return not missing_github_app_settings()
+
+
+async def refresh_installation_from_github(installation: Installation) -> tuple[bool, str | None]:
+    """Re-probe one installation's metadata and update its lifecycle state.
+
+    This is the recovery path for stale persisted state (a ``configuration_error``
+    recorded while credentials were missing/invalid, a suspended installation
+    that has since been unsuspended, or a legacy row whose ``app_id`` was never
+    recorded). Returns ``(attemptable, safe_error_message)``; the caller owns
+    the transaction and must commit. Never raises for GitHub auth outcomes —
+    typed failures are recorded on the row and reported in the message.
+    """
+    from app.github.auth import github_app_auth
+    from app.github.errors import GitHubAuthError
+
+    # Imported lazily: sync_engine imports this module, so a top-level cycle
+    # would otherwise form. The permission predicate is shared, not copied.
+    from app.services.sync_engine import _has_required_permissions
+
+    now = _now()
+    try:
+        gh_inst = await github_app_auth.get_installation(installation.installation_id)
+    except GitHubAuthError as exc:
+        record_auth_failure(
+            installation,
+            exc.category,
+            status_code=exc.status_code,
+            retry_after=exc.retry_after,
+            now=now,
+        )
+        return False, exc.message
+    if gh_inst is None:
+        mark_inaccessible(installation, now=now)
+        return False, "GitHub installation no longer exists (deleted or inaccessible)."
+
+    payload_app_id = gh_inst.get("app_id")
+    if payload_app_id is not None:
+        installation.app_id = int(payload_app_id)
+    if is_app_mismatch(installation):
+        mark_configuration_error(installation, now=now)
+        installation.last_auth_error_category = "app_mismatch"
+        return False, "Installation belongs to a different GitHub App than the configured GITHUB_APP_ID."
+
+    suspended = gh_inst.get("suspended_at")
+    installation.suspended_at = (
+        datetime.fromisoformat(str(suspended)) if suspended else None
+    )
+    gh_perms = gh_inst.get("permissions") or {}
+    if gh_perms:
+        installation.permissions = gh_perms
+    installation.permissions_ok = _has_required_permissions(
+        installation.permissions, installation.suspended_at
+    )
+    if installation.suspended_at is not None:
+        mark_suspended(installation, now=now)
+        return False, "GitHub installation is suspended."
+    if not installation.permissions_ok:
+        mark_reauthorization_required(installation, now=now)
+        return False, "GitHub installation is missing required permissions."
+    clear_auth_state(installation, now=now)
+    record_auth_success(installation, app_id=installation.app_id or settings.GITHUB_APP_ID, now=now)
+    return True, None
 
 
 def clear_auth_state(installation: Installation, *, now: datetime | None = None) -> None:

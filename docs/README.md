@@ -36,7 +36,7 @@ short redirects only; their content now lives in
 | [Review workspace](features/review-workspace.md) | Findings, feedback, story mode, test intelligence, review policy. |
 | [Local Review](features/local-review.md) | Reviewing uncommitted changes in a local Git checkout with the same engine. |
 | [Chat](features/chat.md) | Temporary vs persistent chat, limits, streaming, chat modes. |
-| [Admin platform](features/admin-platform.md) | Feature flags, chat modes, maintenance, announcements, oversight. |
+| [Admin platform](features/admin-platform.md) | First-run administrator, environment editor, feature flags, chat modes, maintenance, announcements, oversight. |
 | [kLLM Cloud in automatic Review routing](features/kllm-cloud-review-routing.md) | Behavior of the kLLM Cloud relay inside automatic Review routing. **Status: product decision pending.** |
 
 ## Providers
@@ -61,7 +61,9 @@ catalogue and routing rules.
 
 | Document | What it covers |
 |---|---|
+| [Environment configuration](operations/environment-configuration.md) | First-run setup, env files, secret handling, template sync, restart/rebuild, Docker limits, recovery CLI. |
 | [Troubleshooting](operations/troubleshooting.md) | Health, storage gate, worker, SSE, providers, Compose, logs. |
+| [Storage transition runbook](operations/storage-transition-runbook.md) | Moving between the local workspace and PostgreSQL safely, verifying the result, recovering from a stopped run. |
 | [Review worker concurrency](operations/WORKER_CONCURRENCY.md) | Tuning worker concurrency locally and in Compose. |
 
 ## Historical plans
