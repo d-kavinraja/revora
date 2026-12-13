@@ -10,6 +10,7 @@ of truth.
 | --- | --- |
 | [BYOK LLM Orchestrator plan](byok-orchestrator-plan.md) | Historical. The provider registry, encrypted keys, routing, health, and observability it describes are now implemented; use [providers-and-routing.md](../architecture/providers-and-routing.md). |
 | [Prompt Builder Engine plan](prompt-builder-engine-plan.md) | Historical. The `prompt_engine/` module exists and has evolved; use [review-engine.md](../architecture/review-engine.md) and the module source. |
+| [kLLM Cloud in automatic Review routing](kllm-cloud-review-routing.md) | Archived. Records the routing behaviour and an open product question; verify against `model_router.py` and [providers-and-routing.md](../architecture/providers-and-routing.md). |
 
 Rules:
 

@@ -94,8 +94,8 @@ flow.
 
 ## Editing variables in the Admin Portal
 
-The portal page **Configuration → Environment** edits the real files. It has a
-tab per file; secrets are masked and can only be replaced or cleared.
+The portal page **System → Environment** edits the real files. It has a tab per
+file; secrets are masked and can only be replaced or cleared.
 
 - `GET /api/v1/admin/environment` returns the supported variables, their state
   (configured/empty/managed/custom), groups, pending-restart marker and backups.
@@ -205,7 +205,7 @@ control containers it does not own.
 |---|---|
 | Stale setup marker, no administrator (setup reopens automatically) | Use the `/setup` form; it repairs the marker. Terminal fallback: `python scripts/admin_cli.py create` |
 | Administrator exists but setup is not marked complete | nothing to do — `complete` is derived from the administrator row |
-| Lost administrator password | `python scripts/admin_cli.py set-password <username>` |
+| Lost administrator password | `python scripts/admin_cli.py set-password <username>`, or mint a browser code with `python scripts/admin_cli.py recovery-token <username>` and submit it at `/recover` |
 | Inspect internal keys (values not printed) | `python scripts/env_manager.py show` |
 | Recover a missing key on an existing install (terminal only) | `python scripts/bootstrap_env.py --repair` or `python scripts/env_manager.py doctor` |
 | List automatic backups | `python scripts/env_manager.py backups --target backend` |
@@ -242,3 +242,12 @@ process supervision differs.
 If the launcher is not running (a bare `uvicorn app.main:app`, a container, or a
 custom supervisor), `managed_restart` is `false` and the UI says exactly that
 instead of offering a button that cannot work.
+
+## See also
+
+- [Environment manager](environment-manager.md) — the editor contract, revisions,
+  backups, template sync, and the restart protocol.
+- [Administrator recovery](admin-recovery.md) — `/recover`, recovery codes, and
+  the `admin_cli.py` matrix.
+- [Environment variables](../reference/environment-variables.md) — the full key
+  reference.

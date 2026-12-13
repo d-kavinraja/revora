@@ -43,9 +43,10 @@ Source: `backend/app/services/local_workspace.py`,
 ### First-run administrator bootstrap
 
 A fresh install has no administrator and no user registration requirement for
-one. `backend/app/api/v1/endpoints/setup.py` exposes exactly two unauthenticated
-routes — `GET /api/v1/setup/status` and `POST /api/v1/setup/initialize` — and
-both are inert once setup is complete:
+one. `backend/app/api/v1/endpoints/setup.py` exposes three unauthenticated routes
+— `GET /api/v1/setup/status`, `POST /api/v1/setup/initialize`, and
+`POST /api/v1/setup/recover` — and the first two are inert once setup is
+complete:
 
 - the state comes from the database (`setup.admin_bootstrap` marker in
   `platform_settings` and the `admin_users` rows), never from file existence;
@@ -64,6 +65,24 @@ both are inert once setup is complete:
   again and the setup form recovers the install (repairing the marker in the
   same transaction); the CLI (`python scripts/admin_cli.py create`) remains a
   fallback, not the only path.
+
+### Administrator password recovery
+
+There is no public reset link and no email delivery. An operator with shell
+access mints a code with
+`python scripts/admin_cli.py recovery-token <username>`
+(`backend/app/services/admin_recovery.py`). Only the SHA-256 hash is stored, in
+`platform_settings` under `admin.recovery`, with the admin id, username, and a
+15-minute expiry; the raw code is printed once and never persisted or logged.
+
+`POST /api/v1/setup/recover` is the only consumer. It locks the settings row,
+deletes an expired code, compares the hash in constant time, validates the new
+password **after** the code is proven (so one typo does not burn it), then in
+one transaction replaces the password hash, clears failed-login counters and
+lockout, revokes every admin session, deletes the code row, and writes
+`admin.password_reset_recovery`. It issues no session cookie; the operator signs
+in at `/admin/login`. Missing, expired, wrong, and already-used codes share one
+generic failure message. The route is rate limited to five attempts per minute.
 
 ## Sessions
 

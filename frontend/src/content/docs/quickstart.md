@@ -2,6 +2,8 @@
 id: quickstart
 title: 5-Minute Quickstart
 slug: /quickstart
+section: Getting Started
+order: 2
 description: Clone Revora, start the stack with one launcher command, and verify ports 3000 and 8000.
 ---
 
@@ -89,7 +91,8 @@ curl http://localhost:8000/livez     # backend process alive
 curl http://localhost:8000/readyz    # backend + storage ready
 ```
 
-Open **http://localhost:3000**. Auto-generated API docs live at
+Open **http://localhost:3000**. On a fresh install the first visit goes to
+`/setup`; see the next step. Auto-generated API docs live at
 **http://localhost:8000/docs** (development only).
 
 Expected launcher shape:
@@ -107,14 +110,24 @@ Web UI            http://localhost:3000
 API docs          http://localhost:8000/docs
 ```
 
-## 4. Choose how you sign in
+## 4. Create the administrator
+
+The first visit opens the setup form, because no administrator exists yet. Choose
+a username and password; that account signs in at `/admin/login` and lands in
+the Admin Portal. Setup never runs again once an administrator exists.
+
+See [First run & recovery](/docs/first-run-setup) for the setup states, the
+optional `ADMIN_BOOTSTRAP_*` variables, and the terminal recovery code if the
+password is lost.
+
+## 5. Choose how you sign in
 
 - **GitHub:** sign in with the account that installed `Revora-PR` (see
   [GitHub App setup](/docs/github-app-setup)).
 - **Local workspace:** if `ALLOW_LOCAL_REPOSITORIES=true` and
   `LOCAL_NO_AUTH_MODE=true`, use “Use a local repository” on the sign-in page.
 
-## 5. Add a model
+## 6. Add a model
 
 Open **Settings → Providers** and **Settings → API keys** to connect a provider,
 or use `kLLM` for local inference. See

@@ -12,6 +12,19 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- In-app documentation registry is now generated from
+  `frontend/src/content/docs/*.md` by `frontend/scripts/build-docs-content.mjs`.
+  `npm run docs:build` regenerates it, `npm run docs:check` fails when it is
+  stale, and `predev`/`prebuild` keep it current. A parity test covers registry
+  membership, section order, `/docs/<slug>` links, archive exclusion, and stale
+  output.
+- In-app guides: first-run setup and recovery, admin portal, environment
+  variables, storage and migrations, review lifecycle, and API/health.
+- Repository docs: `docs/getting-started/installation.md`,
+  `docs/getting-started/first-run-setup.md`,
+  `docs/operations/environment-manager.md`,
+  `docs/operations/admin-recovery.md`, `docs/features/review-lifecycle.md`,
+  `docs/reference/environment-variables.md`, and `docs/reference/cli.md`.
 - Repository community-health files: Code of Conduct, Support guide,
   issue/PR templates, `CODEOWNERS`, Dependabot config, and CI workflows
   (backend tests, frontend build, secret scan).
@@ -29,6 +42,21 @@ PR titles (Conventional Commits).
 
 ### Changed
 
+- `README.md` quick start is now one ordered path (prerequisites, Compose or
+  launcher, first-run administrator, provider key), with the duplicated installer
+  section removed, the storage section retitled, and the documented frontend
+  variables corrected (`NEXT_PUBLIC_GITHUB_CLIENT_ID` removed;
+  `NEXT_PUBLIC_DOCS_URL` added).
+- Corrected documentation to match the code: lifecycle actions reuse the review
+  row and append an execution (they do not create new reviews); storage
+  transitions reconcile conflicts by `updated_at` with `source_wins` as the CLI
+  and automatic default; SQLite creates and verifies its own schema while Alembic
+  owns PostgreSQL; the admin environment page is **System → Environment**;
+  `NEXT_PUBLIC_GITHUB_REDIRECT_URI` is preserved but unread.
+- `docs/operations/WORKER_CONCURRENCY.md` is now
+  `docs/operations/review-worker.md` (old path is a redirect);
+  `docs/features/kllm-cloud-review-routing.md` moved to `docs/archive/` because
+  it records a pending product decision rather than settled behaviour.
 - `.gitignore` hygiene: the blanket `.github` and `docs/` ignore rules were
   replaced with targeted rules so GitHub community files and docs are tracked,
   while local agent state and audit artifacts remain untracked.

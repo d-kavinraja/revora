@@ -108,7 +108,8 @@ The frontend pages are `/settings/routing` and `/settings/providers`.
 - Never required for local kLLM or BYOK.
 
 Automatic Review routing through kLLM Cloud is documented separately because it
-is an open product decision: [kllm-cloud-review-routing.md](../features/kllm-cloud-review-routing.md).
+is an open product decision; the archived analysis is
+[kllm-cloud-review-routing.md](../archive/kllm-cloud-review-routing.md).
 
 ## OpenAI-compatible endpoints
 

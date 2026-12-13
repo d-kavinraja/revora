@@ -19,6 +19,13 @@ controlled by `ADMIN_BOOTSTRAP_USERNAME` and
 `ADMIN_BOOTSTRAP_PASSWORD`/`ADMIN_BOOTSTRAP_PASSWORD_HASH` (never overwrites an
 existing admin).
 
+A lost password is recovered with a terminal-issued, single-use code
+(`python scripts/admin_cli.py recovery-token <username>`) submitted at
+`/recover`; the 15-minute code is stored only as a SHA-256 hash and revokes every
+admin session when used. The endpoint issues no cookie — sign in at
+`/admin/login` afterwards. See
+[administrator recovery](../operations/admin-recovery.md).
+
 Admin actions are recorded in the audit log.
 
 ## First-run setup and environment editor
@@ -29,16 +36,17 @@ the edge proxy (`frontend/src/proxy.ts`) whenever
 administrator with the existing hashing and session code
 (`backend/app/services/setup.py`). On success the account, the completion marker
 and the admin session commit in one transaction; the browser is signed in and
-lands on **Configuration → Environment**.
+lands on **System → Environment**.
 
 Once an administrator exists the setup endpoint answers `409` and never renders a
 form. If the marker is present but no administrator row does (a stale marker),
 the status is `required` again: the browser is redirected to `/setup` and the
 successful submit repairs the marker. See
-[environment configuration](../operations/environment-configuration.md) for the
-state table and the recovery CLI.
+[first-run setup](../getting-started/first-run-setup.md) for the state table and
+[administrator recovery](../operations/admin-recovery.md) for the recovery CLI
+and the public `/recover` page.
 
-**Configuration → Environment** edits `backend/.env` and `frontend/.env.local`
+**System → Environment** edits `backend/.env` and `frontend/.env.local`
 through `backend/app/services/environment_config.py` and
 `backend/app/core/env_registry.py`:
 

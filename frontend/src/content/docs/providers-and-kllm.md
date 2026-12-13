@@ -2,6 +2,8 @@
 id: providers-and-kllm
 title: AI Providers & kLLM Configuration
 slug: /providers-and-kllm
+section: Core Workflows
+order: 7
 description: Connect BYOK providers, OpenAI-compatible endpoints, local kLLM models, and manage API keys and routing.
 ---
 

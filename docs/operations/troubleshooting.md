@@ -178,7 +178,7 @@ Check and repair:
 - Cancelled jobs are aborted by the worker's status watcher; if a cancel seems
   ignored, confirm the worker process is still alive.
 
-Details: [WORKER_CONCURRENCY.md](WORKER_CONCURRENCY.md).
+Details: [review-worker.md](review-worker.md).
 
 ## SSE progress stalls or disconnects
 
@@ -421,7 +421,7 @@ last used, before reading any rows.
 
 ## A saved environment change is not live
 
-- Check **Configuration → Environment**: variables saved but not applied are
+- Check **System → Environment**: variables saved but not applied are
   listed as "Saved, waiting for a restart", and the marker survives a backend
   restart (`.runtime/pending-restart.json`).
 - Backend values need a backend restart. `NEXT_PUBLIC_*` values are compiled into

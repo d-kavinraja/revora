@@ -7,13 +7,19 @@ import {
   BookOpen,
   Boxes,
   ChevronRight,
+  Database,
   FileCode2,
   FolderGit2,
+  HeartPulse,
+  History,
+  KeyRound,
   LifeBuoy,
   Rocket,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
+  UserRoundPlus,
 } from 'lucide-react';
 import { FaGithub } from 'react-icons/fa6';
 
@@ -24,10 +30,16 @@ const SLUG_ICONS: Record<string, typeof BookOpen> = {
   intro: BookOpen,
   quickstart: Rocket,
   'environment-setup': Settings2,
+  'first-run-setup': UserRoundPlus,
   'local-repositories': FolderGit2,
   'providers-and-kllm': Boxes,
+  'review-lifecycle': History,
+  'admin-portal': SlidersHorizontal,
+  'storage-and-migrations': Database,
+  'environment-variables': KeyRound,
   'verification-architecture': ShieldCheck,
   'launcher-reference': Terminal,
+  'api-and-health': HeartPulse,
   troubleshooting: LifeBuoy,
 };
 

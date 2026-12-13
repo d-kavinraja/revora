@@ -2,6 +2,8 @@
 id: github-app-setup
 title: GitHub App & Sign-In Setup
 slug: /github-app-setup
+section: Core Workflows
+order: 6
 description: Create and install Revora-PR, configure GitHub OAuth, and enable automated pull-request reviews.
 ---
 
@@ -18,18 +20,16 @@ GitHub → **Settings → Developer settings → OAuth Apps → New OAuth App**.
 - **Homepage URL:** `http://localhost:3000`
 - **Authorization callback URL:** `http://localhost:3000/auth/callback`
 
-Put the credentials in:
+Put the credentials in `backend/.env`:
 
 ```ini
-# backend/.env
 GITHUB_CLIENT_ID=...
 GITHUB_CLIENT_SECRET=...
 ```
 
-```ini
-# frontend/.env.local
-NEXT_PUBLIC_GITHUB_CLIENT_ID=...
-```
+The frontend derives the callback from its own origin
+(`<origin>/auth/callback`); it does not need the client id in
+`frontend/.env.local`.
 
 The sign-in flow uses single-use login-CSRF state relayed through the
 same-origin BFF (`/api/auth/*`), returning an HttpOnly cookie session. Tokens are

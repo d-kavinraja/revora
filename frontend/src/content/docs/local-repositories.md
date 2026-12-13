@@ -2,6 +2,8 @@
 id: local-repositories
 title: Local Repositories Guide
 slug: /local-repositories
+section: Core Workflows
+order: 5
 description: Connect a read-only local checkout, inspect branches and commits, and run a local AI review with zero push.
 ---
 

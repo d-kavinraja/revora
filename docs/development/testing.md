@@ -69,16 +69,24 @@ npm install
 npx tsc --noEmit
 npm run lint
 npm test
+npm run docs:check
 npm run build
 ```
 
-- `npm test` runs the colocated `src/lib/*.test.mjs` suite (30 files) with
+- `npm test` runs the colocated `src/lib/*.test.mjs` suite (32 files) with
   `node --test`. `setup.test.mjs` covers the first-run form validation and
   `env-config.test.mjs` covers the environment editor's change set (blank secret
   means "keep", clearing is explicit, locked keys are never sent).
+- `docs-content.test.mjs` is the in-app documentation parity test. It checks
+  that every `src/content/docs/*.md` page maps to exactly one generated registry
+  entry, that sections and order match the frontmatter, that every
+  `/docs/<slug>` link resolves, that archive material is not published, and
+  that `docs-content.ts` is not hand-edited.
 - The tests do not need a running backend; API/SSE behavior is tested through
   pure modules.
-- `npm run build` is the production build check.
+- `npm run build` is the production build check. Both `predev` and `prebuild`
+  regenerate `src/lib/docs-content.ts` from `src/content/docs/`, so a page
+  added during development is picked up automatically.
 - `.env.local` is not needed for CI; `frontend-ci.yml` copies `.env.example`.
 
 ## What CI runs
@@ -88,6 +96,29 @@ npm run build
 | `.github/workflows/backend-ci.yml` | Python 3.11, install requirements, generate throwaway secrets, prepare the SQLite schema, `pytest`, Ruff baseline |
 | `.github/workflows/frontend-ci.yml` | Node 24, `npm ci`, `npm run lint`, `npx tsc --noEmit`, `npm test`, `npm run build` |
 | `.github/workflows/secret-scan.yml` | Secret scanning |
+
+## In-app documentation
+
+`frontend/src/content/docs/*.md` is the source for the in-app `/docs` pages.
+`frontend/src/lib/docs-content.ts` is **generated**; never edit it by hand.
+
+```bash
+cd frontend
+npm run docs:build   # regenerate docs-content.ts from the markdown
+npm run docs:check   # fail if docs-content.ts is stale (writes nothing)
+```
+
+The generator is `frontend/scripts/build-docs-content.mjs` (Node ESM, built-ins
+only). Each page needs frontmatter with exactly one `id`, `title`, `slug`,
+`description`, `section`, and `order`; `slug` must be `/<id>`. `order` is unique
+across the whole set. The generator fails with the file name and field when a
+page is malformed, a slug or order is duplicated, or a `/docs/<slug>` link does
+not resolve. Output is deterministic: two runs produce byte-identical files.
+Your editor and Git use different newline settings, so review the diff rather
+than assuming "no change" means "no write".
+
+The repository docs under `docs/` are separate: they are normal Markdown, are
+not generated, and are linked from `docs/README.md`.
 
 ## Test-writing rules
 
