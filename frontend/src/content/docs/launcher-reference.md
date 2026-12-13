@@ -2,6 +2,8 @@
 id: launcher-reference
 title: Cross-Platform Launcher Guide
 slug: /launcher-reference
+section: Reference
+order: 13
 description: run.bat, run.ps1, run.sh and run.command flags, ports, logging, and the Ctrl+C Y/N lifecycle.
 ---
 
@@ -24,7 +26,9 @@ Six reported steps:
    (created from `.env.example` if missing), frontend dependencies.
 2. **Local workspace & storage** — resolves `REVORA_LOCAL_DATA_DIR`, detects
    SQLite/JSON or PostgreSQL, and handles a required storage migration prompt.
-3. **Database migrations** — `alembic upgrade head`.
+3. **Database migrations** — PostgreSQL only: `alembic upgrade head`. With an
+   empty `DATABASE_URL` the backend creates and verifies the embedded SQLite
+   schema itself, so Alembic is skipped.
 4. **Background workers/subsystems** — reported; they run inside the backend.
 5. **Backend API** on port **8000**.
 6. **Frontend Web UI** on port **3000**.

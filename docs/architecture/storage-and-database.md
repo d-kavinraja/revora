@@ -133,9 +133,12 @@ processes starting together cannot interleave a copy.
 
 ### Reconciliation on restart (`source_wins`)
 
-The automatic transition and `POST /storage/migrate-to-postgres` pass
-`conflict_policy="source_wins"`; the CLI default stays `fail` so a hand-run
-migration never overwrites anything without being asked.
+The automatic transition, `POST /storage/migrate-to-postgres`, and the
+`migrate-to-postgres` CLI all default to `conflict_policy="source_wins"`. The
+library-level default in `relational_migrate.copy_all()` is `fail`, so a caller
+that does not choose a policy stops on the first difference instead of
+overwriting it; pass `--conflict-policy fail` to get that behaviour from the
+CLI.
 
 For a primary key that exists on both sides with different values
 (`relational_migrate._reconcile_row`):
@@ -202,9 +205,10 @@ mechanisms, and `app/db/schema_sync.py` is the one place that decides whether a
 database is able to serve the running build.
 
 - **PostgreSQL** is owned by Alembic. Revisions live in
-  `backend/alembic/versions/`; `start.sh`, `docker-compose.yml` and `run.sh` run
-  `alembic upgrade head` before the API or worker serve traffic, serialized by a
-  PostgreSQL advisory lock (`app/db/migration_lock.py`). The application never
+  `backend/alembic/versions/`; `start.sh`, the Compose backend command and
+  `run.sh` (when `DATABASE_URL` is set) run `alembic upgrade head` before the API
+  or worker serve traffic, serialized by a PostgreSQL advisory lock
+  (`app/db/migration_lock.py`). The application never
   alters a PostgreSQL schema: at startup it inspects it and records
   `current` vs `head`. A pending revision or a missing column makes `/readyz`
   return `503` with `reason: migrations_required` / `schema: out_of_date`.

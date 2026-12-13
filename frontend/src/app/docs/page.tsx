@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { ArrowRight, Boxes, FolderGit2, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Boxes, Database, FolderGit2, ShieldCheck, UserRoundPlus } from 'lucide-react';
 import { FaGithub } from 'react-icons/fa6';
 
 import { DOC_BY_SLUG, DOC_SECTIONS } from '@/lib/docs-content';
@@ -13,6 +13,12 @@ export const metadata: Metadata = {
 };
 
 const FEATURES = [
+  {
+    title: 'First Run & Admin',
+    body: 'Create the administrator, edit environment files from the portal, restart safely, and recover a lost password.',
+    href: '/docs/first-run-setup',
+    icon: UserRoundPlus,
+  },
   {
     title: 'Local Workspace',
     body: 'Connect a checkout on this host, inspect commits, and run a review without a GitHub App. Read-only, zero push.',
@@ -30,6 +36,12 @@ const FEATURES = [
     body: 'Bring your own key: Groq, Gemini, OpenAI-compatible endpoints, or local kLLM models.',
     href: '/docs/providers-and-kllm',
     icon: Boxes,
+  },
+  {
+    title: 'Storage & Migrations',
+    body: 'Run local-first on SQLite and JSON, move to PostgreSQL when you need it, and keep a backup at every step.',
+    href: '/docs/storage-and-migrations',
+    icon: Database,
   },
   {
     title: 'Verification',

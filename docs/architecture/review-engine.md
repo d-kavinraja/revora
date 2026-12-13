@@ -56,7 +56,7 @@ discarding the whole review. Publish errors do not swallow a generated summary.
   worker claims jobs. The production Compose stack has no separate worker; the
   API process runs it.
 
-Tuning details: [WORKER_CONCURRENCY.md](../operations/WORKER_CONCURRENCY.md).
+Tuning details: [review-worker.md](../operations/review-worker.md).
 
 ## Execution context
 

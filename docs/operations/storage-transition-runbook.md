@@ -54,6 +54,19 @@ reconfiguring PostgreSQL.
 4. The app exports PostgreSQL into the embedded SQLite database, verifies every
    row, and records `active_backend: json`.
 
+By hand (the launcher uses exactly this path):
+
+```bash
+cd backend
+python -m app.storage.cli migrate-from-postgres --stdin
+# or, non-interactively, from a file only you can read:
+python -m app.storage.cli migrate-from-postgres --url-file /secure/revora.url
+```
+
+The source database is read-only during export. A `pre-pg-<timestamp>` backup of
+the workspace is written first, and an interrupted run resumes from
+`migration_checkpoint.json`.
+
 Verify:
 
 ```bash
@@ -76,10 +89,10 @@ the schema drift and the result of the representative application reads.
    Percent-encode special characters in the password (`@` → `%40`). Prefer a
    file the app reads, or the launcher's prompt, over a shell command that
    leaves the value in your history.
-3. Start Revora (`start.sh`, `docker compose up`, or `npx free-pi-cli` for the
-   local build). Before serving, the backend brings PostgreSQL to the Alembic
-   head and then copies the embedded database into it. You do not run the
-   migration by hand.
+3. Start Revora (`./run.sh`, `.\run.ps1`, `start.sh`, or `docker compose up`).
+   Before serving, the backend brings PostgreSQL to the Alembic head and then
+   copies the embedded database into it. You do not run the migration by hand.
+   The automatic startup copy uses `source_wins` reconciliation.
 4. Watch the copy finish. It is complete when `storage_state.json` records
    `active_backend: postgres`.
 
@@ -94,13 +107,24 @@ The copy is incremental by timestamp, not by "destination is empty":
 - a difference that no timestamp can order **stops the run** with
   `RelationalMigrationError` and writes nothing further.
 
-Running it a second time inserts and updates nothing.
+`relational_migrate.CONFLICT_POLICIES` defines the choices:
+
+| Policy | Behaviour |
+|---|---|
+| `source_wins` (automatic startup and CLI default) | Reconcile duplicate rows by `updated_at`, keep the newer value |
+| `fail` | Stop on the first differing row |
+| `merge` | Keep the destination row and report the conflict |
+| `--allow-unresolved` | With a policy that would stop, keep the destination row instead |
+
+Conflicting rows are listed in `migration-conflicts.json` in the local
+workspace. Running it a second time inserts and updates nothing.
 
 ## Verify after either direction
 
 ```bash
 cd backend
 python -m app.storage.cli schema                 # drift + essential reads
+python -m app.storage.cli status                 # mode, reason, recent backups
 curl -s http://127.0.0.1:8000/readyz             # ready
 curl -s http://127.0.0.1:8000/api/v1/storage/status
 ```
@@ -141,3 +165,10 @@ Nothing is lost: the run aborts before recording the new backend.
   read them: the relational database is authoritative, and a stale mirror is
   exactly what made earlier transitions drop data.
 - Run two installations against one PostgreSQL database.
+
+## Related
+
+- [Storage and database](../architecture/storage-and-database.md) — modes, schema sync, backups.
+- [Environment manager](environment-manager.md) — editing `DATABASE_URL` safely.
+- [CLI reference](../reference/cli.md) — every storage command and flag.
+- [Troubleshooting](troubleshooting.md) — health and gate errors.

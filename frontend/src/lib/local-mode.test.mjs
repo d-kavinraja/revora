@@ -240,11 +240,17 @@ test('the in-app docs route ships every guide', () => {
     'intro',
     'quickstart',
     'environment-setup',
+    'first-run-setup',
     'local-repositories',
     'github-app-setup',
     'providers-and-kllm',
+    'review-lifecycle',
+    'admin-portal',
+    'storage-and-migrations',
+    'environment-variables',
     'verification-architecture',
     'launcher-reference',
+    'api-and-health',
     'troubleshooting',
   ]) {
     assert.ok(registry.includes(`slug: "${slug}"`), `missing ${slug}`);
