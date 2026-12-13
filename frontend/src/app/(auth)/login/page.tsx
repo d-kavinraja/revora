@@ -8,7 +8,10 @@ import { checkHealth, createLocalSession } from '@/lib/api';
 import { featureState, usePlatformFeatures } from '@/lib/use-platform-features';
 import { useAuthStore } from '@/store/useAuthStore';
 import { isSafeInternalPath } from '@/lib/safe-redirect';
-import { startGitHubOAuth } from '@/lib/github-oauth';
+import {
+  isGitHubConfigError,
+  startGitHubOAuth,
+} from '@/lib/github-oauth';
 
 function subscribeToUrl(): () => void {
   // Static for the lifetime of this page; no subscription needed.
@@ -28,6 +31,14 @@ export default function LoginPage() {
   const [service, setService] = useState<ServiceState>('checking');
   const [showChecking, setShowChecking] = useState(false);
   const [githubError, setGithubError] = useState<string | null>(null);
+  // Set when the backend reports GitHub OAuth as not configured: the notice
+  // explains the situation instead of the generic failure message.
+  const [githubNotice, setGithubNotice] = useState<{
+    title: string;
+    message: string;
+    action: string;
+    adminHref: string;
+  } | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const serviceTimerRef = useRef<number | null>(null);
   const disabledReasonRef = useRef<boolean | null>(null);
@@ -206,6 +217,7 @@ export default function LoginPage() {
     // two states - the second invalidating the first.
     if (redirectingRef.current || loadingLocal) return;
     setGithubError(null);
+    setGithubNotice(null);
     setLoadingConfig(true);
     redirectingRef.current = true;
     // Safety net: if the hand-off to GitHub never happens (navigation blocked,
@@ -231,6 +243,26 @@ export default function LoginPage() {
     } catch (err) {
       console.error('Failed to start GitHub sign-in', err);
       releaseRedirect();
+      if (isGitHubConfigError(err)) {
+        // The backend (authoritative) reports OAuth as not configured. Name
+        // the missing settings, never their values; give administrators a
+        // direct route to the Environment Manager (guarded by admin auth).
+        setGithubNotice({
+          title: 'GitHub sign-in is not configured',
+          message:
+            'GitHub authentication is currently unavailable because the required ' +
+            'GitHub OAuth settings have not been configured' +
+            (err.missingSettings.length
+              ? ' (' + err.missingSettings.join(', ') + ')'
+              : '') +
+            '.',
+          action:
+            'Please contact your administrator to complete the GitHub configuration.',
+          adminHref: '/admin/environment?tab=backend&group=' + encodeURIComponent('GitHub OAuth'),
+        });
+        window.requestAnimationFrame(() => githubAlertRef.current?.focus());
+        return;
+      }
       setGithubError(
         'GitHub sign-in could not be started. Try again, or use a local repository.',
       );
@@ -250,6 +282,7 @@ export default function LoginPage() {
       loadingLocal={loadingLocal}
       showSwitchAccount={!showDisabledReason}
       localWorkspaceEnabled={localWorkspaceEnabled}
+      githubNotice={githubNotice}
       onGitHubLogin={() => void handleGitHubLogin(showDisabledReason)}
       onSwitchAccount={() => void handleGitHubLogin(true)}
       onLocalWorkspace={() => void handleLocalWorkspace()}

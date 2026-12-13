@@ -105,7 +105,8 @@ export const viewport: Viewport = {
 // theme class is on <html> from the first frame instead of after rehydration.
 const THEME_BOOT_SCRIPT = `(function () {
   var theme = "dark";
-  var isAdmin = location.pathname.indexOf("/admin") === 0;
+  var isAdmin = location.pathname.indexOf("/admin") === 0 ||
+    location.pathname.indexOf("/setup") === 0;
   try {
     var raw = localStorage.getItem(isAdmin ? "revora-admin-theme" : "revora-theme");
     if (raw) {

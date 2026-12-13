@@ -23,7 +23,23 @@ pytest
 - Tests never call a real provider. LLM calls are mocked; `KLLM_CLOUD_BASE_URL`
   may be a reserved `.invalid` host.
 - Settings require `SECRET_KEY`, `JWT_SECRET_KEY`, and `ENCRYPTION_KEY` at
-  import time. CI generates throwaway values; do not commit them.
+  import time. CI generates throwaway values; do not commit them. If a local
+  `backend/.env` is missing a key, run `python scripts/bootstrap_env.py --repair`
+  once in a terminal (or export the three values in the shell that runs pytest):
+  the suite cannot import the app without them.
+- `tests/test_bootstrap_env.py` exercises the real `backend/scripts/bootstrap_env.py`
+  against a throwaway checkout, including the "existing install, key missing"
+  recovery paths. It clears the three keys from the process environment first,
+  because importing the app loads the developer's `backend/.env` (via a
+  third-party `load_dotenv`) and would otherwise shadow the fixture files.
+- The setup and environment suites never touch a developer's real files:
+  `tests/test_setup.py` drives the API, and `tests/test_environment_config.py`
+  builds a throwaway checkout (patched `REPO_ROOT`, backup directory, container
+  detection and `REVORA_CONTROL_DIR`). `tests/test_env_manager.py` does the same
+  for `backend/scripts/env_manager.py`. Keep it that way: a regression test must
+  never rewrite `backend/.env`, `frontend/.env.local`, or `.runtime/`.
+- The first-run create endpoint is rate limited; the setup fixture resets
+  `app.middleware.rate_limit.limiter` between tests.
 
 Run one file or one test:
 
@@ -56,8 +72,10 @@ npm test
 npm run build
 ```
 
-- `npm test` runs the colocated `src/lib/*.test.mjs` suite (29 files) with
-  `node --test`.
+- `npm test` runs the colocated `src/lib/*.test.mjs` suite (30 files) with
+  `node --test`. `setup.test.mjs` covers the first-run form validation and
+  `env-config.test.mjs` covers the environment editor's change set (blank secret
+  means "keep", clearing is explicit, locked keys are never sent).
 - The tests do not need a running backend; API/SSE behavior is tested through
   pure modules.
 - `npm run build` is the production build check.

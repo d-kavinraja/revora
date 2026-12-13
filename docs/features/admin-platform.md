@@ -21,6 +21,48 @@ existing admin).
 
 Admin actions are recorded in the audit log.
 
+## First-run setup and environment editor
+
+A fresh installation has no administrator. The browser is sent to `/setup` by
+the edge proxy (`frontend/src/proxy.ts`) whenever
+`GET /api/v1/setup/status` reports `required`, and the page creates the first
+administrator with the existing hashing and session code
+(`backend/app/services/setup.py`). On success the account, the completion marker
+and the admin session commit in one transaction; the browser is signed in and
+lands on **Configuration → Environment**.
+
+Once an administrator exists the setup endpoint answers `409` and never renders a
+form. If the marker is present but no administrator row does (a stale marker),
+the status is `required` again: the browser is redirected to `/setup` and the
+successful submit repairs the marker. See
+[environment configuration](../operations/environment-configuration.md) for the
+state table and the recovery CLI.
+
+**Configuration → Environment** edits `backend/.env` and `frontend/.env.local`
+through `backend/app/services/environment_config.py` and
+`backend/app/core/env_registry.py`:
+
+- one tab per file, search and group/state filters, per-variable description and
+  state (required/optional, configured/empty, secret, server-only, custom,
+  deprecated, advanced);
+- internal keys are read-only; secrets are masked and can be replaced or cleared,
+  never read back;
+- the whole candidate file is validated before writing; a stale
+  `expected_revision` is rejected; a timestamped backup is written and the file
+  is replaced atomically;
+- template sync adds only variables a newer release introduced, preserving every
+  existing line;
+- the page states exactly which runtime has to restart and whether a
+  `NEXT_PUBLIC_*` change needs a rebuild, and survives a backend restart with its
+  pending-restart marker.
+
+**Restart Revora** is available only when the supported launcher supervises the
+processes. The API queues a request and returns `202`; the launcher performs the
+stop/start and writes the real outcome (`completed`, `rolled_back`, `failed`).
+The backend never terminates itself, and an in-app restart never claims to
+control Docker containers. The same page explains the Compose rebuild command
+when it runs in a container.
+
 ## Feature flags
 
 Canonical keys (`backend/app/models/platform.py`):

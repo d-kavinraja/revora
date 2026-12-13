@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -78,4 +79,17 @@ class ReviewExecution(Base):
     base_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
     head_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
     pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Stored PR diff for GitHub executions (rrdiff001). The worker fetches the
+    # diff live from GitHub for every run; without a copy, a later rerun could
+    # only re-derive it through a live installation token — so a stale
+    # installation lifecycle state blocked rerunning a review whose exact
+    # diff was already reviewed once. ``diff_text`` is Fernet-encrypted at
+    # rest (repository-controlled text, same treatment as Local Review
+    # snapshots); ``diff_digest`` is the SHA-256 of the plaintext so a rerun
+    # can verify it is reviewing exactly what the original execution saw.
+    # NULL on executions that predate this column or whose diff exceeded the
+    # storage cap — those reruns fall back to validating live GitHub access.
+    diff_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    diff_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
 

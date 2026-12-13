@@ -36,7 +36,7 @@ STUBS = r'''
 have() { command -v "$1" >/dev/null 2>&1; }
 ESC=$'\033'; RESET=''
 COLOR_MODE=none
-paint() { printf '%s' "${3:-}"; }
+paint() { printf '%s' "${4:-}"; }
 paint_ex() { local a b c d e t; a=$1;b=$2;c=$3;d=$4;e=$5;t=$6; printf '%s' "$t"; }
 bold() { printf '%s' "$1"; }
 dim() { printf '%s' "$1"; }
@@ -74,9 +74,12 @@ LAST_URL=""
 storage_run_migration() {{
   MIGRATION_CALLS=$((MIGRATION_CALLS + 1))
   LAST_URL="$1"
-  case "$1" in
-    *fail*) printf '   [ERR ] simulated failure\\n'; return 1 ;;
-    *)      printf '   [ OK ] simulated success\\n'; return 0 ;;
+  # Mirrors the CLI's canonical normalizer: it strips surrounding whitespace.
+  local candidate="${{1#"${{1%%[![:space:]]*}}"}}"
+  case "$candidate" in
+    *fail*)   printf '   [ERR ] simulated failure\\n'; return 1 ;;
+    postgres*) printf '   [ OK ] simulated success\\n'; return 0 ;;
+    *)        printf '   [ERR ] simulated rejection\\n'; return 1 ;;
   esac
 }}
 
@@ -142,10 +145,28 @@ def test_empty_answer_aborts_with_instructions(tmp_path):
 
 
 @posix_only
-def test_invalid_scheme_is_rejected_without_migrating(tmp_path):
+def test_scheme_validation_is_delegated_to_the_cli(tmp_path):
+    # The launcher no longer keeps its own scheme regex: the CLI's canonical
+    # normalizer rejects a bad URL before connecting. A rejection is retried.
     out = run_harness(tmp_path, "mysql://u:p@h/db")
-    assert "does not look like a PostgreSQL URL" in out
-    assert "calls=0" in out
+    assert "calls=1" in out
+    assert "rc=1" in out
+
+
+@posix_only
+def test_asyncpg_url_reaches_the_runner_once(tmp_path):
+    out = run_harness(tmp_path, "postgresql+asyncpg://alice:s3cr3t@h:5432/db")
+    assert "calls=1" in out
+    assert "rc=0" in out
+    assert "s3cr3t" not in out
+
+
+@posix_only
+def test_leading_whitespace_is_passed_through_to_the_normalizer(tmp_path):
+    # The CLI trims; the launcher must not duplicate that rule (or reject on it).
+    out = run_harness(tmp_path, "  postgres://alice:s3cr3t@h:5432/db")
+    assert "calls=1" in out
+    assert "rc=0" in out
 
 
 @posix_only
@@ -178,3 +199,54 @@ def test_non_interactive_mode_never_prompts(tmp_path):
 def test_credentials_never_appear_in_the_instructions(tmp_path):
     out = run_harness(tmp_path, "")
     assert not re.search(r"postgresql://[^ \n]*:[^ \n]*@", out.replace("postgresql://...", ""))
+
+
+# ---------------------------------------------------------------------------
+# The prompt explains itself (section: understandable prompts)
+# ---------------------------------------------------------------------------
+@posix_only
+def test_prompt_says_what_to_enter_and_how_to_abort(tmp_path):
+    out = run_harness(tmp_path, "<EOF>")
+    # The prompt asks for the OLD database URL, with an illustrative format.
+    assert "Previous PostgreSQL URL" in out
+    assert "OLD database URL, not a new database URL" in out
+    assert "postgresql+asyncpg://USERNAME:PASSWORD@HOST:5432/DATABASE_NAME" in out
+    # It says the input is hidden, the source is read-only, and Enter cancels.
+    assert "hidden while typing" in out
+    assert "read-only" in out.lower()
+    assert "press enter on its own to cancel safely" in out.lower()
+    # And where the value can be recovered.
+    assert "backup of your previous backend/.env" in out
+
+
+@posix_only
+def test_abort_word_reports_truthful_state(tmp_path):
+    out = run_harness(tmp_path, "abort")
+    assert "calls=0" in out
+    assert "cancelled by user" in out
+    assert "No database migration was performed" in out
+    assert "remains untouched" in out
+    assert "backups have been preserved" in out
+    assert "rc=1" in out
+
+
+@posix_only
+def test_launcher_recovery_parity_direct_execution_and_filtered_echo():
+    """Windows/Linux consistency guards for the key-recovery hand-off:
+
+    * both launchers run ``bootstrap_env.py --repair`` directly (output goes
+      to the terminal, never captured-and-echoed, so a recovered value can
+      never bounce back through the launcher);
+    * every path that DOES echo captured child output filters secret-shaped
+      lines.
+    """
+    run_ps1 = (REPO_ROOT / "run.ps1").read_text(encoding="utf-8")
+    run_sh = (REPO_ROOT / "run.sh").read_text(encoding="utf-8")
+
+    # Direct, uncaptured --repair execution on both platforms.
+    assert "& $script:Python $scriptPath '--repair'" in run_ps1
+    assert '"$PYTHON" "$script_path" --repair || true' in run_sh
+
+    # Captured child output is never echoed raw.
+    assert "Write-Host (Hide-SecretLine ([string]$line))" in run_ps1
+    assert 'while IFS= read -r line; do safe_line "$line"; done' in run_sh

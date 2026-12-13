@@ -21,7 +21,48 @@ const AUTHENTICATED_ROUTE_PREFIXES = [
  * reachable for recovery, and /maintenance itself must never self-redirect.
  * Static assets are already excluded by the matcher below.
  */
-const MAINTENANCE_EXEMPT_PREFIXES = ['/admin', '/maintenance'];
+const MAINTENANCE_EXEMPT_PREFIXES = ['/admin', '/maintenance', '/recover'];
+
+/**
+ * First-run setup gate. Until an administrator exists the whole product is
+ * unusable, so every page route is sent to the setup form. `/setup` itself, the
+ * maintenance page and the transient waking-up page must stay reachable.
+ *
+ * A session cookie alone never proves an administrator still exists: the
+ * account may have been deleted while the browser kept its cookie. So when
+ * a cookie is present the status is re-read fresh (bypassing the 5s cache)
+ * on every navigation — a deleted account redirects to /setup, while a
+ * just-created administrator (the setup response sets the cookie before
+ * navigating) reads back as complete and is never bounced to the form.
+ */
+const SETUP_EXEMPT_PREFIXES = ['/setup', '/maintenance', '/waking-up'];
+
+const SETUP_CACHE_TTL_MS = 5_000;
+let setupCache: { required: boolean; at: number } | null = null;
+
+async function isSetupRequired(forceFresh = false): Promise<boolean> {
+  const now = Date.now();
+  if (!forceFresh && setupCache && now - setupCache.at < SETUP_CACHE_TTL_MS) {
+    return setupCache.required;
+  }
+  try {
+    const response = await fetch(`${backendApiBase()}/setup/status`, {
+      cache: 'no-store',
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!response.ok) throw new Error(`setup status returned ${response.status}`);
+    const payload = (await response.json()) as { setup_required?: boolean };
+    const required = payload?.setup_required === true;
+    setupCache = { required, at: now };
+    return required;
+  } catch {
+    // Fail open: an unreachable backend must not trap the whole site on a form
+    // that cannot submit either.
+    setupCache = { required: false, at: now };
+    return false;
+  }
+}
 
 /**
  * Edge-side maintenance lookup cache. The backend serves status through its
@@ -82,6 +123,8 @@ const NON_INDEXABLE_ROUTE_PREFIXES = [
   // (every admin API call requires a valid admin session).
   '/admin',
   '/maintenance',
+  '/setup',
+  '/recover',
 ];
 
 function matchesPrefix(pathname: string, prefixes: string[]): boolean {
@@ -120,6 +163,23 @@ export async function proxy(request: NextRequest) {
         pathname
       );
     }
+  }
+
+  // First-run gate: no administrator yet means no usable product. A stale
+  // admin cookie does not exempt the request — with one present the status
+  // is re-read so a deleted account redirects to setup instead of serving
+  // an admin shell whose every API call then fails.
+  const hasAdminCookie = Boolean(
+    request.cookies.get('revora_admin_session')?.value,
+  );
+  if (
+    !matchesPrefix(pathname, SETUP_EXEMPT_PREFIXES) &&
+    (await isSetupRequired(hasAdminCookie))
+  ) {
+    return withRobotsPolicy(
+      NextResponse.redirect(new URL('/setup', request.url)),
+      pathname
+    );
   }
 
   // Protect application routes

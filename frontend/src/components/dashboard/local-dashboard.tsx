@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -20,8 +21,11 @@ import { VisibilityBadge } from '@/components/shared/visibility-badge';
 import { ActiveReviewBadge } from '@/components/shared/status-badge';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorBanner } from '@/components/shared/error-banner';
+import { ErrorState } from '@/components/shared/error-state';
 import { SkeletonCard, SkeletonList } from '@/components/shared/skeleton';
 import { formatInteger } from '@/lib/analytics-format';
+import { describeListState } from '@/lib/list-state';
+import { extractApiError } from '@/lib/api-error';
 
 /**
  * Dashboard for the zero-sign-in local workspace.
@@ -35,7 +39,7 @@ export function LocalDashboard() {
   const { user } = useAuthStore();
 
   const {
-    data: repositories = [],
+    data: repositoriesData,
     isLoading: repositoriesLoading,
     error: repositoriesError,
     refetch: refetchRepositories,
@@ -44,6 +48,7 @@ export function LocalDashboard() {
     queryFn: api.getLocalRepositories,
     refetchInterval: 15_000,
   });
+  const repositories = useMemo(() => repositoriesData ?? [], [repositoriesData]);
 
   const {
     data: usage,
@@ -55,6 +60,20 @@ export function LocalDashboard() {
     queryFn: () => api.getLocalUsage(),
     staleTime: 15_000,
     retry: 1,
+  });
+
+  const repositoriesFailure = repositoriesError
+    ? extractApiError(repositoriesError, 'The local repositories request failed.')
+    : null;
+  const repositoriesMessage = repositoriesFailure?.message ?? 'The request failed.';
+  const usageFailure = usageError
+    ? extractApiError(usageError, 'The usage request failed.')
+    : null;
+  const usageMessage = usageFailure?.message ?? 'The request failed.';
+  const repositoriesListState = describeListState({
+    isLoading: repositoriesLoading,
+    error: repositoriesError,
+    count: repositories.length,
   });
 
   const filesIndexed = repositories.reduce(
@@ -84,16 +103,29 @@ export function LocalDashboard() {
         <LocalTelemetryBadge />
       </div>
 
-      {(repositoriesError || usageError) && (
+      {/* Separate failures stay separate: a failed usage request used to blank
+          the repository list under the same banner. */}
+      {usageError && (
         <ErrorBanner
-          message="Failed to load some local dashboard data."
+          message={`Model run statistics could not be loaded. Repository data below is unaffected. ${usageMessage}`}
           action={
             <button
               type="button"
-              onClick={() => {
-                void refetchRepositories();
-                void refetchUsage();
-              }}
+              onClick={() => void refetchUsage()}
+              className="cursor-pointer rounded-lg border border-error/30 px-3 py-1.5 text-xs font-medium text-error transition-colors hover:bg-error/10"
+            >
+              Retry
+            </button>
+          }
+        />
+      )}
+      {repositoriesError && repositories.length > 0 && (
+        <ErrorBanner
+          message={`Could not refresh local repositories. Showing the last loaded list. ${repositoriesMessage}`}
+          action={
+            <button
+              type="button"
+              onClick={() => void refetchRepositories()}
               className="cursor-pointer rounded-lg border border-error/30 px-3 py-1.5 text-xs font-medium text-error transition-colors hover:bg-error/10"
             >
               Retry
@@ -168,9 +200,15 @@ export function LocalDashboard() {
             </Link>
           </div>
 
-          {repositoriesLoading ? (
+          {repositoriesListState.state === 'loading' ? (
             <SkeletonList count={3} />
-          ) : repositories.length === 0 ? (
+          ) : repositoriesListState.state === 'error' ? (
+            <ErrorState
+              title="Failed to load local repositories"
+              message={repositoriesMessage}
+              onRetry={() => void refetchRepositories()}
+            />
+          ) : repositoriesListState.state === 'empty' ? (
             <EmptyState
               icon={<HardDrive size={28} />}
               title="No local repositories connected yet"

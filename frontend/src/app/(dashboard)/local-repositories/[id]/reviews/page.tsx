@@ -21,6 +21,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorBanner } from '@/components/shared/error-banner';
 import { SkeletonList } from '@/components/shared/skeleton';
+import { extractApiError } from '@/lib/api-error';
 import { Pill } from '@/components/shared/pill';
 import { StatusBadge } from '@/components/shared/status-badge';
 import BorderGlow from '@/components/ui/BorderGlow';
@@ -435,7 +436,10 @@ export default function LocalRepositoryReviewsPage({
 
       {historyQuery.isError ? (
         <ErrorBanner
-          message="Failed to load this repository's review history."
+          message={`Failed to load this repository's review history. ${extractApiError(
+            historyQuery.error,
+            'The request failed.',
+          ).message}`}
           action={
             <button
               type="button"

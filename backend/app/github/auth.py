@@ -64,7 +64,19 @@ class GitHubAppAuth:
         key = private_key
         if "\\n" in key:
             key = key.replace("\\n", "\n")
-        return jwt.encode(payload, key, algorithm="RS256")
+        try:
+            return jwt.encode(payload, key, algorithm="RS256")
+        except Exception as exc:
+            # Malformed PEM / wrong key type: a configuration problem with the
+            # configured credential, not a transient GitHub failure. The
+            # underlying error never carries key material, but keep the public
+            # message free of it regardless.
+            raise GitHubConfigurationError(
+                "configuration_error",
+                status_code=None,
+                retryable=False,
+                message="GITHUB_APP_PRIVATE_KEY is set but is not a valid RSA private key.",
+            ) from exc
 
     async def get_installation(self, installation_id: int) -> dict | None:
         """Fetch installation metadata (permissions, suspension) from GitHub.

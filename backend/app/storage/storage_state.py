@@ -58,6 +58,10 @@ MODE_JSON = "json"
 MODE_POSTGRES = "postgres"
 MODE_MIGRATION_REQUIRED = "migration_required"
 
+#: Extra workspace files a migration can write; backed up but not counted as
+#: "local data" when deciding whether an upgrade is due.
+EXTRA_BACKUP_FILES = ("_pull_requests.json", "storage_state.json")
+
 #: Files that count as "there is local JSON data here" for the upgrade check.
 LOCAL_DOCUMENT_FILES = (
     REPOSITORIES_FILE,
@@ -206,6 +210,8 @@ def write_state(state: dict[str, Any]) -> dict[str, Any]:
         "last_transition": state.get("last_transition"),
         "json_synced": state.get("json_synced"),
         "json_synced_at": state.get("json_synced_at"),
+        "sqlite_synced": state.get("sqlite_synced"),
+        "sqlite_synced_at": state.get("sqlite_synced_at"),
         "notes": state.get("notes") or [],
     }
     _atomic_write(_state_path(), json.dumps(clean, indent=2, sort_keys=True))
@@ -305,6 +311,107 @@ def has_local_data() -> bool:
     return sum(local_document_counts().values()) > 0
 
 
+# ---------------------------------------------------------------------------
+# The embedded relational database (the real local source of truth)
+# ---------------------------------------------------------------------------
+def local_database_path() -> Path:
+    return local_data_dir() / "revora.db"
+
+
+def local_database_table_stats() -> dict[str, dict[str, object]]:
+    """``table -> {rows, max_updated}`` read straight from the SQLite file.
+
+    The JSON documents are a mirror produced by a PostgreSQL export; the
+    *application* reads and writes this database. Deciding "is there local data
+    PostgreSQL has not seen?" from the mirror is what let a stale snapshot
+    shadow real activity, so the decision is made here instead.
+
+    Read-only, and one aggregate per table: cheap enough for a startup check.
+    """
+    import sqlite3
+
+    path = local_database_path()
+    stats: dict[str, dict[str, object]] = {}
+    if not path.is_file():
+        return stats
+    try:
+        connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=10)
+    except sqlite3.Error:  # pragma: no cover - an unreadable file is "no data"
+        return stats
+    try:
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' AND name != 'alembic_version' "
+                "ORDER BY name"
+            )
+        ]
+        for table in tables:
+            try:
+                rows = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+            except sqlite3.Error:
+                continue
+            if not rows:
+                continue
+            columns = {
+                row[1]
+                for row in connection.execute(f'PRAGMA table_info("{table}")')
+            }
+            marker = None
+            for column in ("updated_at", "created_at"):
+                if column in columns:
+                    try:
+                        marker = connection.execute(
+                            f'SELECT MAX("{column}") FROM "{table}"'
+                        ).fetchone()[0]
+                    except sqlite3.Error:  # pragma: no cover - defensive
+                        marker = None
+                    break
+            stats[table] = {"rows": int(rows), "latest": str(marker) if marker else None}
+    finally:
+        connection.close()
+    return stats
+
+
+def local_database_row_total() -> int:
+    return sum(int(item["rows"]) for item in local_database_table_stats().values())
+
+
+def has_local_database_rows() -> bool:
+    """Whether the embedded relational database holds any user data."""
+    return local_database_row_total() > 0
+
+
+def local_database_signature() -> str:
+    """Fingerprint of the embedded database: per-table row count and newest row.
+
+    A created row or an updated row changes it, so "PostgreSQL already took a
+    copy of this" can never be assumed from an old transition marker. The marker
+    covers the newest timestamp per table, which is what makes a review written
+    moments before shutdown visible to the next startup.
+    """
+    material = json.dumps(
+        sorted(local_database_table_stats().items()), separators=(",", ":"), default=str
+    ).encode()
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
+def mark_sqlite_synced() -> dict[str, Any]:
+    """Record that the current embedded database contents reached PostgreSQL."""
+    state = read_state()
+    state["sqlite_synced"] = local_database_signature()
+    state["sqlite_synced_at"] = _now()
+    return write_state(state)
+
+
+def sqlite_needs_sync() -> bool:
+    """Whether the local database has changed since the last verified copy."""
+    if not has_local_database_rows():
+        return False
+    return read_state().get("sqlite_synced") != local_database_signature()
+
+
 def local_signature() -> str:
     """Cheap fingerprint of the current JSON contents (counts per document).
 
@@ -325,12 +432,48 @@ def mark_json_synced() -> dict[str, Any]:
     return write_state(state)
 
 
+def _sqlite_backup(source: Path, target: Path) -> bool:
+    """Consistent copy of a live SQLite database (WAL-safe), or False.
+
+    A plain file copy can capture a torn WAL state while the application is
+    running, so the online backup API is used when the file is a real SQLite
+    database. Returns False when the file is absent.
+    """
+    if not source.is_file():
+        return False
+    import sqlite3
+
+    connection = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True, timeout=30)
+    try:
+        destination = sqlite3.connect(str(target))
+        try:
+            connection.backup(destination)
+        finally:
+            destination.close()
+    finally:
+        connection.close()
+    return True
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
 def backup_local_workspace(label: str) -> Path:
-    """Copy every JSON document into ``backups/<label>-<timestamp>``.
+    """Copy the complete local workspace into ``backups/<label>-<timestamp>``.
 
     Taken *before* anything is written in either direction, so a failed
-    migration always leaves an untouched copy of what was there. Returns the
-    backup directory.
+    migration always leaves an untouched copy of what was there. The embedded
+    SQLite database is copied with the online backup API (the JSON documents
+    alone are not the application's source of truth), and every copied file is
+    recorded with its SHA-256 in the manifest.
     """
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     root = local_data_dir()
@@ -346,6 +489,13 @@ def backup_local_workspace(label: str) -> Path:
         if source.is_file():
             shutil.copy2(source, target / name)
 
+    # Documents written by the PostgreSQL export that are not part of the
+    # "is there local data" count (pull requests are nested into reviews).
+    for name in EXTRA_BACKUP_FILES:
+        source = root / name
+        if source.is_file():
+            shutil.copy2(source, target / name)
+
     runs_dir = root / RUNS_DIR
     if runs_dir.is_dir():
         destination = target / RUNS_DIR
@@ -356,10 +506,19 @@ def backup_local_workspace(label: str) -> Path:
             except OSError:
                 continue
 
+    database_copied = _sqlite_backup(root / "revora.db", target / "revora.db")
+
+    checksums = {}
+    for path in sorted(target.rglob("*")):
+        if path.is_file() and path.name != "manifest.json":
+            checksums[path.relative_to(target).as_posix()] = _sha256(path)
+
     manifest = {
         "label": label,
         "created_at": _now(),
         "counts": local_document_counts(),
+        "database": "revora.db" if database_copied else None,
+        "checksums": checksums,
         "note": "Pre-migration snapshot. Kept after a successful migration.",
     }
     _atomic_write(target / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
@@ -443,7 +602,9 @@ def detect_mode() -> StorageMode:
             mode=MODE_POSTGRES,
             active_backend=BACKEND_POSTGRES,
             previous_backend=state.get("active_backend"),
-            needs_upgrade=has_local_data() and state.get("json_synced") != local_signature(),
+            # The embedded *database* decides this, never the JSON mirror and
+            # never the previous transition marker alone.
+            needs_upgrade=sqlite_needs_sync(),
             fingerprint=fingerprint(url),
             hint=describe_connection(url),
             local_counts=counts,

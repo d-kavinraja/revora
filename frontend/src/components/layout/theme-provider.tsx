@@ -13,7 +13,11 @@ export function ThemeProvider({
   preferencesHydrated: boolean;
 }) {
   const pathname = usePathname();
-  const isAdmin = pathname?.startsWith('/admin') ?? false;
+  // The first-run setup gate lives on the same instrument surface as the admin
+  // console (same theme key, same type scale), so it follows the admin rules.
+  const isAdmin =
+    (pathname?.startsWith('/admin') ?? false) ||
+    (pathname?.startsWith('/setup') ?? false);
   const theme = useThemeStore((s) => s.theme);
   const adminTheme = useAdminThemeStore((s) => s.theme);
 
