@@ -112,14 +112,14 @@ for rpmfile in "$DIR"/*.rpm; do
   if command -v rpm2cpio >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1; then
     DESKTOP_PATH="$(echo "$FILES" | grep -E '^/usr/share/applications/.*\.desktop$' | head -n 1)"
     TMP_DIR="$(mktemp -d)"
-    TMP_DESKTOP="$TMP_DIR/entry.desktop"
-    # rpm -qpl prints absolute paths, but cpio members are stored relative to
-    # the filesystem root ("./usr/..." or "usr/..."). Match by suffix glob so
-    # every member form is handled.
-    MEMBER_GLOB="*${DESKTOP_PATH#/}"
-    rpm2cpio "$rpmfile" | cpio -i --quiet --to-stdout "$MEMBER_GLOB" > "$TMP_DESKTOP" 2>/dev/null \
-      || { rm -rf "$TMP_DIR"; fail "RPM: could not extract $DESKTOP_PATH (member $MEMBER_GLOB)"; }
-    [ -s "$TMP_DESKTOP" ] || { rm -rf "$TMP_DIR"; fail "RPM: extracted an empty desktop entry for $DESKTOP_PATH"; }
+    # Extract the whole payload instead of selecting one member: rpm2cpio
+    # prints the archive members with a "./" prefix and cpio pattern matching
+    # of those names is version dependent, which made a single-member glob fail.
+    ( cd "$TMP_DIR" && rpm2cpio "$rpmfile" | cpio -idm --quiet ) \
+      || { rm -rf "$TMP_DIR"; fail "RPM: could not extract the cpio payload from $rpmfile"; }
+    TMP_DESKTOP="$TMP_DIR/${DESKTOP_PATH#/}"
+    [ -s "$TMP_DESKTOP" ] \
+      || { rm -rf "$TMP_DIR"; fail "RPM: extracted payload has no non-empty $DESKTOP_PATH"; }
     check_desktop_file "$TMP_DESKTOP" "RPM" "$NAME"
     rm -rf "$TMP_DIR"
   else

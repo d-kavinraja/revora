@@ -146,10 +146,12 @@ def test_deb_removal_reports_actual_dpkg_status():
     assert "if dpkg -s" not in text
 
 
-def test_linux_inspector_matches_relative_rpm_members():
+def test_linux_inspector_extracts_the_rpm_payload_without_member_globs():
+    """cpio member matching is version dependent, so read the extracted tree."""
     script = (REPO_ROOT / "desktop" / "scripts" / "inspect-linux.sh").read_text(encoding="utf-8")
-    assert 'MEMBER_GLOB="*${DESKTOP_PATH#/}"' in script
-    # Actual rpm2cpio/cpio extraction runs on the Linux runner only.
+    assert "cpio -idm --quiet" in script
+    assert 'TMP_DESKTOP="$TMP_DIR/${DESKTOP_PATH#/}"' in script
+    assert "MEMBER_GLOB" not in script
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
@@ -207,7 +209,7 @@ def test_linux_inspector_expects_the_package_name_in_the_desktop_entry():
 def test_linux_inspector_validates_a_desktop_suffixed_temp_file():
     """desktop-file-validate rejects entries without a .desktop extension."""
     script = (REPO_ROOT / "desktop" / "scripts" / "inspect-linux.sh").read_text(encoding="utf-8")
-    assert script.count('TMP_DESKTOP="$TMP_DIR/entry.desktop"') == 2
+    assert script.count('TMP_DESKTOP="$TMP_DIR/entry.desktop"') == 1
     assert "rm -rf \"$TMP_DIR\"" in script
 
 
