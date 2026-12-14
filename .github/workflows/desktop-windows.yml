@@ -1,8 +1,13 @@
 name: Desktop Windows (Revora Cloud)
 
-# Manual runs only. Builds on a native Windows runner; never publishes a
-# release and never uses signing secrets.
+# Manual dispatch, plus a temporary push trigger limited to
+# feat/revora-cloud-desktop-app (remove it after the build test). Builds on a
+# native Windows runner; never publishes a release and never uses signing
+# secrets.
 on:
+  push:
+    branches:
+      - feat/revora-cloud-desktop-app
   workflow_dispatch:
 
 permissions:

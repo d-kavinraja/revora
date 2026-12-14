@@ -1,9 +1,14 @@
 name: Desktop Linux (Revora Cloud)
 
-# Manual runs only. Builds DEB + RPM + AppImage on a native Ubuntu runner,
-# verifies each format, and installs/removes the DEB (RPM in a Fedora
-# container). Never publishes a release.
+# Manual dispatch, plus a temporary push trigger limited to
+# feat/revora-cloud-desktop-app (remove it after the build test). Builds
+# DEB + RPM + AppImage on a native Ubuntu runner, verifies each format, and
+# installs/removes the DEB (RPM in a Fedora container). Never publishes a
+# release.
 on:
+  push:
+    branches:
+      - feat/revora-cloud-desktop-app
   workflow_dispatch:
 
 permissions:

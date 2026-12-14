@@ -1,9 +1,14 @@
 name: Desktop macOS (Revora Cloud)
 
-# Manual runs only. Builds a universal DMG and a universal zipped APP on a
-# native macOS runner. Unsigned/ad-hoc unless Developer ID secrets are added
-# later; never publishes a release.
+# Manual dispatch, plus a temporary push trigger limited to
+# feat/revora-cloud-desktop-app (remove it after the build test). Builds a
+# universal DMG and a universal zipped APP on a native macOS runner.
+# Unsigned/ad-hoc unless Developer ID secrets are added later; never publishes
+# a release.
 on:
+  push:
+    branches:
+      - feat/revora-cloud-desktop-app
   workflow_dispatch:
 
 permissions:
