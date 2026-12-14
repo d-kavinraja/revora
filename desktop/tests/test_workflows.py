@@ -34,12 +34,17 @@ def triggers(document: dict) -> dict:
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
-def test_workflow_is_manual_only(filename):
-    document = load(filename)
-    assert set(triggers(document)) == {"workflow_dispatch"}
-    assert "push" not in triggers(document)
-    assert "pull_request" not in triggers(document)
-    assert "release" not in triggers(document)
+def test_workflow_is_manual_or_branch_scoped_push(filename):
+    """The temporary push trigger is allowed only on the desktop branch.
+
+    Restore the manual-only assertion together with removing that trigger.
+    """
+    trigger_map = triggers(load(filename))
+    assert "workflow_dispatch" in trigger_map
+    if "push" in trigger_map:
+        assert trigger_map["push"] == {"branches": ["feat/revora-cloud-desktop-app"]}
+    assert "pull_request" not in trigger_map
+    assert "release" not in trigger_map
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
