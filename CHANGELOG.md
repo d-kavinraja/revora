@@ -12,6 +12,11 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- Revora Cloud desktop application (`desktop/`): a Pake/Tauri native shell
+  around the deployed website for Windows, macOS and Linux, with pinned-source
+  bootstrap, per-platform build and verification scripts, manual GitHub Actions
+  workflows that build on native runners, and documentation in
+  `docs/features/desktop-app.md`. It does not package the Revora Local runtime.
 - In-app documentation registry is now generated from
   `frontend/src/content/docs/*.md` by `frontend/scripts/build-docs-content.mjs`.
   `npm run docs:build` regenerates it, `npm run docs:check` fails when it is
@@ -42,6 +47,14 @@ PR titles (Conventional Commits).
 
 ### Changed
 
+- Desktop downloads are now a single clean artifact per platform: one
+  `installers/` folder holding the canonical installers plus `SHA256SUMS.txt`.
+  Build logs, verification reports and per-file checksums stay in the workflow
+  job log instead of being uploaded separately; the macOS DMG uses a
+  Revora-branded background with Gatekeeper guidance, and Linux verification
+  now checks the installed package identity, menu entry, icons and package
+  removal. Installation instructions were expanded in
+  `docs/features/desktop-app.md` and `desktop/docs/`.
 - `README.md` quick start is now one ordered path (prerequisites, Compose or
   launcher, first-run administrator, provider key), with the duplicated installer
   section removed, the storage section retitled, and the documented frontend

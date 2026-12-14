@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { ArrowRight, Boxes, Database, FolderGit2, ShieldCheck, UserRoundPlus } from 'lucide-react';
+import { ArrowRight, Boxes, Database, FolderGit2, Monitor, ShieldCheck, UserRoundPlus } from 'lucide-react';
 import { FaGithub } from 'react-icons/fa6';
 
 import { DOC_BY_SLUG, DOC_SECTIONS } from '@/lib/docs-content';
@@ -48,6 +48,12 @@ const FEATURES = [
     body: 'Every finding is re-checked against the source, de-duplicated and ranked before it is shown.',
     href: '/docs/verification-architecture',
     icon: ShieldCheck,
+  },
+  {
+    title: 'Desktop App',
+    body: 'Revora Cloud Desktop for Windows, macOS and Linux: downloads, checksums, and per-platform installation guides.',
+    href: '/desktop',
+    icon: Monitor,
   },
 ] as const;
 

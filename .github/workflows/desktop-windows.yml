@@ -1,0 +1,118 @@
+name: Desktop Windows (Revora Cloud)
+
+# Pull requests that touch the desktop sources or this workflow, manual
+# dispatch, and reusable invocation from the future release workflow. Builds on
+# a native Windows runner; never publishes a release and never uses signing
+# secrets.
+on:
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-windows.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "24"
+  PYTHON_VERSION: "3.12"
+  RUST_TOOLCHAIN: "1.95.0"
+
+jobs:
+  build:
+    name: Build Windows x64 MSI
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install "$env:RUST_TOOLCHAIN" --profile minimal
+          rustup default "$env:RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and Pake workspace
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop/config/pake-revision.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install desktop test dependencies
+        run: python -m pip install --disable-pip-version-check jsonschema pyyaml pytest
+
+      - name: Bootstrap pinned Pake
+        shell: pwsh
+        run: ./desktop/scripts/bootstrap-pake.ps1
+
+      - name: Desktop unit tests
+        run: python -m pytest desktop/tests -q
+
+      - name: Build Windows MSI
+        shell: pwsh
+        run: ./desktop/scripts/build-windows.ps1 -Target x64
+
+      - name: Verify artifacts and metadata
+        shell: pwsh
+        run: python ./desktop/scripts/verify-build.py windows --report desktop/reports/windows-verification.json
+
+      # User-facing artifact: only the installer and its checksum manifest.
+      - name: Stage user-facing installer
+        shell: pwsh
+        run: |
+          python ./desktop/scripts/stage-artifacts.py --platform windows `
+            --stage-dir artifacts/windows `
+            --output "installers/windows/Revora Cloud.msi"
+          python ./desktop/scripts/verify-build.py windows --staged-dir artifacts/windows --skip-native
+
+      # The only published artifact for this platform. Build logs, verification
+      # reports and per-file checksums stay in the job log and workspace and are
+      # never uploaded as a separate artifact.
+      - name: Upload user-facing Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: revora-cloud-windows-x64
+          path: artifacts/windows
+          if-no-files-found: error
+
+  install-test:
+    name: Install, launch smoke and uninstall
+    runs-on: windows-latest
+    needs: build
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: revora-cloud-windows-x64
+          path: artifacts
+
+      - name: Install, smoke test and uninstall MSI
+        shell: pwsh
+        run: ./desktop/scripts/test-install-windows.ps1 -ArtifactDir ./artifacts

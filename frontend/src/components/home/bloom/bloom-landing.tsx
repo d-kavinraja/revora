@@ -12,6 +12,7 @@ import { BloomPreview } from './bloom-preview';
 import { BloomModels } from './bloom-models';
 import { BloomLoop } from './bloom-loop';
 import { BloomSetup } from './bloom-setup';
+import { BloomDesktop } from './bloom-desktop';
 import { BloomCta } from './bloom-cta';
 import { BloomFooter } from './bloom-footer';
 import { buildGlass, buildPetals, buildSqFields, startGlassFlicker } from './bloom-motion';
@@ -161,7 +162,7 @@ export function BloomLanding() {
 
       // ── Word reveals (stats / loop / cta) ────────────────────────────────
       gsap.utils.toArray<HTMLElement>(
-        '#stats .split, #preview .split, #models .split, #loop .split, #setup .split, #cta .split',
+        '#stats .split, #preview .split, #models .split, #loop .split, #setup .split, #desktop .split, #cta .split',
       ).forEach((el) => {
         gsap.from(el.querySelectorAll('.w'), {
           opacity: 0,
@@ -179,6 +180,7 @@ export function BloomLanding() {
         { selector: '#preview .reveal-card', stagger: 0.12 },
         { selector: '#models .model-card', stagger: 0.12 },
         { selector: '#setup .model-card', stagger: 0.12 },
+        { selector: '#desktop .model-card', stagger: 0.12 },
       ] as const;
       showcaseGroups.forEach(({ selector, stagger }) => {
         const cards = gsap.utils.toArray<HTMLElement>(selector);
@@ -774,6 +776,7 @@ export function BloomLanding() {
         <BloomModels />
         <BloomLoop />
         <BloomSetup />
+        <BloomDesktop />
         <BloomCta />
         <BloomFooter />
       </div>

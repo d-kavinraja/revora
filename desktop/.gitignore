@@ -1,0 +1,14 @@
+# Pake is fetched at build time by scripts/bootstrap-pake.* at the revision
+# pinned in config/pake-revision.txt. It is never committed.
+vendor/Pake/
+
+# Local build workspace and generated outputs
+.build/
+node_modules/
+logs/
+checksums/
+reports/
+*.log
+__pycache__/
+.pytest_cache/
+tests/__pycache__/
