@@ -55,11 +55,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            desktop/vendor/Pake/node_modules
-            desktop/vendor/Pake/dist
-          key: ${{ runner.os }}-pake-${{ hashFiles('desktop/config/pake-revision.txt') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop/config/pake-revision.txt') }}
           restore-keys: |
-            ${{ runner.os }}-pake-
+            ${{ runner.os }}-cargo-
 
       - name: Install Linux build dependencies
         run: |
