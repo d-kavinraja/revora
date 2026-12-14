@@ -84,7 +84,7 @@ for appimage in "$DIR"/*.AppImage; do
   EXTRACT="$(mktemp -d)"
   ( cd "$EXTRACT" && "$appimage" --appimage-extract >/dev/null 2>&1 ) || { rm -rf "$EXTRACT"; fail "AppImage extraction failed"; }
   [ -x "$EXTRACT/squashfs-root/AppRun" ] || { rm -rf "$EXTRACT"; fail "AppImage has no executable AppRun"; }
-  DESKTOP_FILE="$(find "$EXTRACT/squashfs-root" -maxdepth 1 -name '*.desktop' -type f | head -n 1)"
+  DESKTOP_FILE="$(find "$EXTRACT/squashfs-root" -name '*.desktop' -type f | head -n 1)"
   [ -n "$DESKTOP_FILE" ] || { rm -rf "$EXTRACT"; fail "AppImage has no .desktop entry"; }
   ICON_NAME="$(sed -n 's/^Icon=//p' "$DESKTOP_FILE" | head -n 1)"
   echo "  desktop=$(basename "$DESKTOP_FILE") icon=$ICON_NAME"
