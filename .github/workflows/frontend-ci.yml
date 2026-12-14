@@ -23,7 +23,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The unit tests import .ts modules directly; native type stripping needs
       # Node 22.18+. Pin the current LTS line so the runner does not drift.
