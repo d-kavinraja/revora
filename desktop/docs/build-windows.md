@@ -73,5 +73,6 @@ and uninstalls.
 
 ## CI
 
-`.github/workflows/desktop-windows.yml` on `windows-latest`. The build is
-manual-dispatch, plus a temporary push trigger on the desktop branch.
+`.github/workflows/desktop-windows.yml` on `windows-latest`. It runs on
+pull requests that touch `desktop/**` or the workflow, on manual dispatch, and
+as a reusable workflow (`workflow_call`) for the future release pipeline.

@@ -1,15 +1,17 @@
 name: Desktop macOS (Revora Cloud)
 
-# Manual dispatch, plus a temporary push trigger limited to
-# feat/revora-cloud-desktop-app (remove it after the build test). Builds a
+# Pull requests that touch the desktop sources or this workflow, manual
+# dispatch, and reusable invocation from the future release workflow. Builds a
 # branded universal DMG and a universal zipped APP on a native macOS runner.
 # Unsigned/ad-hoc unless Developer ID secrets are added later; never publishes
 # a release.
 on:
-  push:
-    branches:
-      - feat/revora-cloud-desktop-app
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-macos.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

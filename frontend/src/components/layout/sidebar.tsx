@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useRouter } from 'next/navigation';
-import { LayoutGridIcon, FolderIcon, ClipboardIcon, KeyIcon, GlobeIcon, ChartBarIcon, ActivityIcon, GitBranchIcon, LogoutIcon, MenuIcon, XIcon, TrendingUpIcon, BookOpenIcon, ZapIcon, MessageCircleIcon, ShieldCheckIcon, BoxIcon } from '@animateicons/react/lucide';
+import { LayoutGridIcon, FolderIcon, ClipboardIcon, KeyIcon, GlobeIcon, ChartBarIcon, ActivityIcon, GitBranchIcon, LogoutIcon, MenuIcon, XIcon, TrendingUpIcon, BookOpenIcon, SettingsIcon, ZapIcon, MessageCircleIcon, ShieldCheckIcon, BoxIcon } from '@animateicons/react/lucide';
 import { ArrowRight, HardDrive } from 'lucide-react';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { useEffect, useRef, useState } from 'react';
@@ -31,7 +31,7 @@ const navLinks: NavLink[] = [
   { href: '/usage', label: 'Usage', icon: ChartBarIcon, feature: 'usage' },
   { href: '/analytics', label: 'Analytics', icon: TrendingUpIcon, feature: 'analytics' },
   { href: '/chat', label: 'Chat', icon: MessageCircleIcon, feature: 'chat' },
-  { href: '/guide', label: 'Setup guide', icon: BookOpenIcon, feature: 'guide' },
+  { href: '/guide', label: 'Setup guide', icon: SettingsIcon, feature: 'guide' },
   // External documentation site: the same entry in GitHub and local modes.
   { href: DOCS_URL, label: 'Docs', icon: BookOpenIcon },
 ];

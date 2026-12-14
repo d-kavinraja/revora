@@ -141,17 +141,20 @@ The app uses the website's existing authentication, unchanged:
 ## Building and releasing
 
 The build system lives in [`desktop/`](../../desktop/README.md). Each workflow
-is manual (`workflow_dispatch`), uses `contents: read`, builds on a native
+runs on pull requests that touch `desktop/**` or the workflow file itself, on
+demand (`workflow_dispatch`), and as a reusable workflow (`workflow_call`) for
+the future release pipeline. It uses `contents: read`, builds on a native
 runner, verifies every requested format, stages the user-facing installers and
 uploads exactly one artifact per platform. Build logs, verification reports and
 per-file checksums stay in the job log.
 
-To get installers: push the branch (after approval), open Actions, choose a
-workflow, run it, and download its single artifact (`revora-cloud-windows-x64`,
-`revora-cloud-macos-universal` or `revora-cloud-linux-x64`).
+To get installers: open Actions, choose a workflow (desktop pull requests run
+them automatically), run it if needed, and download its single artifact
+(`revora-cloud-windows-x64`, `revora-cloud-macos-universal` or
+`revora-cloud-linux-x64`).
 
-No automatic release or tag-triggered publishing exists. A GitHub Release can be
-added later as a separate approved process once the artifacts are proven.
+No tag-triggered release or publishing exists yet; a GitHub Release with public
+download assets is a separate, later approved phase.
 
 ## Verification status
 
@@ -160,11 +163,11 @@ Honest status at the time of writing:
 | Claim | Status |
 |---|---|
 | Desktop configuration, scripts, workflows, docs implemented in this repository | Yes |
-| Unit tests and static validation of the current tree | Yes (76 desktop tests) |
-| Workflows executed on GitHub Actions | Last executed for `a579731`: all three succeeded. The Phase 4/4.1 artifact-staging changes have not been executed yet. |
-| Windows MSI / macOS DMG+APP / Linux DEB+RPM+AppImage produced from this repository | Yes for `a579731`; not yet for the Phase 4 staging changes |
-| Installers structurally verified | Yes for `a579731`: MSI identity/shortcuts, DMG mount/plist/lipo/codesign, DEB/RPM/AppImage payloads |
-| Application installed and launched | Windows MSI install/launch-smoke/uninstall passed; Linux DEB install/remove and RPM container install/remove passed; no macOS install test (headless runner) |
+| Unit tests and static validation of the current tree | Yes (94 desktop tests) |
+| Workflows executed on GitHub Actions | Last executed for `a8b2993`: all three succeeded (Windows, macOS, Linux). |
+| Windows MSI / macOS DMG+APP / Linux DEB+RPM+AppImage produced from this repository | Yes for `a8b2993`; the artifact ZIPs were downloaded and checked |
+| Installers structurally verified | Yes for `a8b2993`: MSI identity/shortcuts, macOS universal binary and code signature, DEB/RPM/AppImage payloads and desktop entries |
+| Application installed and launched | On `a8b2993`: Windows MSI install/launch-smoke/uninstall passed; Linux DEB install/remove and RPM container install/remove passed; no macOS install test (headless runner) |
 | Authenticated flows tested | Not in CI; the Windows reference build confirmed login persistence in the earlier project |
 | macOS signing/notarization | Not configured (unsigned by decision) |
 

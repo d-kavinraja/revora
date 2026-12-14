@@ -86,6 +86,7 @@ deleting the app and, optionally, its per-user data under
 
 ## CI
 
-`.github/workflows/desktop-macos.yml` on `macos-latest` (manual dispatch plus
-the temporary branch push trigger). Authenticated GUI flows cannot be tested
-on a headless runner and are reported as not tested.
+`.github/workflows/desktop-macos.yml` on `macos-latest` (pull requests touching
+`desktop/**` or the workflow, manual dispatch, and reusable `workflow_call` for
+the future release pipeline). Authenticated GUI flows cannot be tested on a
+headless runner and are reported as not tested.

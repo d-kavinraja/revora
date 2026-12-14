@@ -1,4 +1,4 @@
-"""Workflow configuration: manual-only, least privilege, reproducible bootstrap."""
+"""Workflow configuration: PR, manual and reusable triggers, least privilege, reproducible bootstrap."""
 from __future__ import annotations
 
 import json
@@ -34,16 +34,19 @@ def triggers(document: dict) -> dict:
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
-def test_workflow_is_manual_or_branch_scoped_push(filename):
-    """The temporary push trigger is allowed only on the desktop branch.
+def test_workflow_triggers_are_pr_dispatch_and_reusable(filename):
+    """Desktop builds run for PRs, on demand and from the release workflow.
 
-    Restore the manual-only assertion together with removing that trigger.
+    No push trigger: production builds belong to the separately approved
+    release workflow, never to an ordinary branch push.
     """
     trigger_map = triggers(load(filename))
     assert "workflow_dispatch" in trigger_map
-    if "push" in trigger_map:
-        assert trigger_map["push"] == {"branches": ["feat/revora-cloud-desktop-app"]}
-    assert "pull_request" not in trigger_map
+    assert "workflow_call" in trigger_map
+    assert trigger_map["pull_request"] == {
+        "paths": ["desktop/**", f".github/workflows/{filename}"]
+    }
+    assert "push" not in trigger_map
     assert "release" not in trigger_map
 
 

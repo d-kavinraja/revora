@@ -146,12 +146,14 @@ python -m pytest desktop/tests -q
 
 ## GitHub Actions
 
-Three independent manual workflows (`.github/workflows/desktop-*.yml`)
-build on native runners: `windows-latest`, `macos-latest`, `ubuntu-24.04`.
-They bootstrap Pake from a clean checkout, build, verify, checksum, stage the
-user-facing installers and upload exactly one artifact per platform. Build logs
-and verification reports stay in the job log. They never publish a release and
-never use signing secrets.
+Three independent workflows (`.github/workflows/desktop-*.yml`) build on
+native runners: `windows-latest`, `macos-latest`, `ubuntu-24.04`. They run on
+pull requests that touch `desktop/**` or the workflow itself, on manual
+dispatch, and as reusable workflows (`workflow_call`) for the future release
+pipeline. They bootstrap Pake from a clean checkout, build, verify, checksum,
+stage the user-facing installers and upload exactly one artifact per platform.
+Build logs and verification reports stay in the job log. They never publish a
+release and never use signing secrets.
 
 The workflows and scripts can only be fully validated when those runs are
 authorized. Until then, no installer from this directory is claimed built.

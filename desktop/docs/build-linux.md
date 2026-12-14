@@ -101,8 +101,9 @@ behind your back.
 
 ## CI
 
-`.github/workflows/desktop-linux.yml` on `ubuntu-24.04` (manual dispatch plus
-the temporary branch push trigger). It verifies all three formats, installs
+`.github/workflows/desktop-linux.yml` on `ubuntu-24.04` (pull requests touching
+`desktop/**` or the workflow, manual dispatch, and reusable `workflow_call` for
+the future release pipeline). It verifies all three formats, installs
 and removes the DEB on the runner (checking the installed binary, desktop
 entry, icon and cleanup), and installs and removes the RPM in a Fedora
 container with its scriptlets enabled (runtime WebKit dependencies are not

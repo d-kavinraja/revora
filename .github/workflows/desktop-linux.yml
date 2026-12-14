@@ -1,15 +1,17 @@
 name: Desktop Linux (Revora Cloud)
 
-# Manual dispatch, plus a temporary push trigger limited to
-# feat/revora-cloud-desktop-app (remove it after the build test). Builds
+# Pull requests that touch the desktop sources or this workflow, manual
+# dispatch, and reusable invocation from the future release workflow. Builds
 # DEB + RPM + AppImage on a native Ubuntu runner, verifies each format, and
 # installs/removes the DEB (RPM in a Fedora container). Never publishes a
 # release.
 on:
-  push:
-    branches:
-      - feat/revora-cloud-desktop-app
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-linux.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

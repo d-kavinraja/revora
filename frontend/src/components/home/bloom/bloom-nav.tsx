@@ -7,6 +7,7 @@ const DOCS_EXTERNAL = /^https?:\/\//i.test(DOCS_URL);
 
 const LINKS = [
   { label: 'Setup', href: '#setup' },
+  { label: 'Desktop', href: '/desktop' },
   { label: 'Docs', href: DOCS_URL, external: DOCS_EXTERNAL },
   { label: 'Chat', href: '/chat' },
   { label: 'Sign in', href: '/login' },

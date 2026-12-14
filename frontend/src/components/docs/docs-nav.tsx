@@ -4,24 +4,28 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  AppWindow,
   BookOpen,
   Boxes,
   ChevronRight,
   Database,
+  Download,
   FileCode2,
   FolderGit2,
   HeartPulse,
   History,
   KeyRound,
   LifeBuoy,
+  Monitor,
   Rocket,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Terminal,
   UserRoundPlus,
+  Wrench,
 } from 'lucide-react';
-import { FaGithub } from 'react-icons/fa6';
+import { FaApple, FaGithub, FaLinux, FaWindows } from 'react-icons/fa6';
 
 import { DOC_BY_SLUG, DOC_SECTIONS } from '@/lib/docs-content';
 import { ModKbd } from './mod-kbd';
@@ -41,6 +45,10 @@ const SLUG_ICONS: Record<string, typeof BookOpen> = {
   'launcher-reference': Terminal,
   'api-and-health': HeartPulse,
   troubleshooting: LifeBuoy,
+  'desktop-overview': Monitor,
+  'desktop-downloads': Download,
+  'desktop-linux': AppWindow,
+  'desktop-troubleshooting': Wrench,
 };
 
 /**
@@ -108,7 +116,16 @@ export function DocsNav({
                     const doc = DOC_BY_SLUG[slug];
                     const href = slug === 'intro' ? '/docs' : `/docs/${slug}`;
                     const active = pathname === href;
-                    const Icon = slug === 'github-app-setup' ? FaGithub : SLUG_ICONS[slug] ?? FileCode2;
+                    const Icon =
+                      slug === 'github-app-setup'
+                        ? FaGithub
+                        : slug === 'desktop-windows'
+                          ? FaWindows
+                          : slug === 'desktop-macos'
+                            ? FaApple
+                            : slug.startsWith('desktop-linux-')
+                              ? FaLinux
+                              : (SLUG_ICONS[slug] ?? FileCode2);
                     return (
                       <li key={slug}>
                         <Link
