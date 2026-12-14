@@ -12,6 +12,11 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- Revora Cloud desktop application (`desktop/`): a Pake/Tauri native shell
+  around the deployed website for Windows, macOS and Linux, with pinned-source
+  bootstrap, per-platform build and verification scripts, manual GitHub Actions
+  workflows that build on native runners, and documentation in
+  `docs/features/desktop-app.md`. It does not package the Revora Local runtime.
 - In-app documentation registry is now generated from
   `frontend/src/content/docs/*.md` by `frontend/scripts/build-docs-content.mjs`.
   `npm run docs:build` regenerates it, `npm run docs:check` fails when it is

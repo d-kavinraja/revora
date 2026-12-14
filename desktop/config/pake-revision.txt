@@ -1,0 +1,9 @@
+# Pinned Pake source for reproducible desktop builds.
+# Read by desktop/scripts/bootstrap-pake.{sh,ps1}; never hardcode these values
+# anywhere else. Update this file and re-run the bootstrap to move the pin.
+repository=https://github.com/tw93/Pake.git
+revision=c71382688cb2559e5ba66ac6bf8c5e27da3ca6f2
+pake_cli_version=3.22.0
+rust_toolchain=1.95.0
+pnpm_version=10.26.2
+node_min_version=22.12.0

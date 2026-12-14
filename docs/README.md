@@ -44,6 +44,7 @@ short redirects only; their content now lives in
 | [Review lifecycle](features/review-lifecycle.md) | One review row per PR, execution history, rerun/retry/restart/cancel, diff snapshots. |
 | [Local Review](features/local-review.md) | Reviewing uncommitted changes in a local Git checkout with the same engine. |
 | [Chat](features/chat.md) | Temporary vs persistent chat, limits, streaming, chat modes. |
+| [Desktop app](features/desktop-app.md) | Revora Cloud website wrapper for Windows/macOS/Linux: identity, install, auth limits, CI builds. |
 | [Admin platform](features/admin-platform.md) | First-run administrator, environment editor, feature flags, chat modes, maintenance, announcements, oversight, recovery. |
 
 ## Providers

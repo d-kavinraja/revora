@@ -1,0 +1,131 @@
+name: Desktop Linux (Revora Cloud)
+
+# Manual runs only. Builds DEB + RPM + AppImage on a native Ubuntu runner,
+# verifies each format, and installs/removes the DEB (RPM in a Fedora
+# container). Never publishes a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "24"
+  PYTHON_VERSION: "3.12"
+  RUST_TOOLCHAIN: "1.95.0"
+
+jobs:
+  build:
+    name: Build DEB + RPM + AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and Pake workspace
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/vendor/Pake/node_modules
+            desktop/vendor/Pake/dist
+          key: ${{ runner.os }}-pake-${{ hashFiles('desktop/config/pake-revision.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pake-
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            build-essential \
+            curl wget file \
+            libxdo-dev \
+            libssl-dev \
+            pkg-config \
+            rpm patchelf
+
+      - name: Install desktop test dependencies
+        run: python3 -m pip install --disable-pip-version-check jsonschema pyyaml pytest
+
+      - name: Bootstrap pinned Pake
+        run: bash ./desktop/scripts/bootstrap-pake.sh
+
+      - name: Desktop unit tests
+        run: python3 -m pytest desktop/tests -q
+
+      - name: Build DEB, RPM and AppImage
+        run: bash ./desktop/scripts/build-linux.sh deb,rpm,appimage
+
+      - name: Verify artifacts and metadata
+        run: python3 ./desktop/scripts/verify-build.py linux --report desktop/reports/linux-verification.json
+
+      - name: Install and remove the DEB
+        run: |
+          set -euo pipefail
+          deb="$(ls installers/linux/*.deb | head -n1)"
+          sudo apt-get install -y "./$deb"
+          pkg="$(dpkg-deb -f "$deb" Package)"
+          dpkg -L "$pkg" | tee /tmp/revora-deb-files.txt
+          grep -Eq '\.desktop$' /tmp/revora-deb-files.txt
+          grep -Eiq '\.(png|svg)$' /tmp/revora-deb-files.txt
+          sudo apt-get remove -y "$pkg"
+          if dpkg -s "$pkg" >/dev/null 2>&1; then
+            echo "DEB package still installed after removal" >&2
+            exit 1
+          fi
+
+      - name: Install and remove the RPM in a Fedora container
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/installers/linux:/artifacts:ro" fedora:41 bash -c '
+            set -euo pipefail
+            rpmfile="$(ls /artifacts/*.rpm | head -n1)"
+            name="$(rpm -qp --qf "%{NAME}" "$rpmfile")"
+            rpm -i --nodeps --noscripts "$rpmfile"
+            rpm -q "$name"
+            rpm -e --noscripts "$name"
+            if rpm -q "$name" >/dev/null 2>&1; then
+              echo "RPM still installed after removal" >&2
+              exit 1
+            fi
+          '
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: revora-cloud-linux-x64
+          path: |
+            installers/linux/*
+            desktop/logs/*
+            desktop/checksums/*
+            desktop/reports/*
+          if-no-files-found: error
