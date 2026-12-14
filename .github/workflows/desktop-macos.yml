@@ -2,7 +2,7 @@ name: Desktop macOS (Revora Cloud)
 
 # Manual dispatch, plus a temporary push trigger limited to
 # feat/revora-cloud-desktop-app (remove it after the build test). Builds a
-# universal DMG and a universal zipped APP on a native macOS runner.
+# branded universal DMG and a universal zipped APP on a native macOS runner.
 # Unsigned/ad-hoc unless Developer ID secrets are added later; never publishes
 # a release.
 on:
@@ -78,13 +78,29 @@ jobs:
       - name: Verify artifacts and metadata
         run: python3 ./desktop/scripts/verify-build.py macos --report desktop/reports/macos-verification.json
 
-      - name: Upload macOS artifacts
+      # User-facing artifact: DMG (recommended), APP zip (secondary) and sums.
+      - name: Stage user-facing installers
+        run: |
+          python3 ./desktop/scripts/stage-artifacts.py --platform macos \
+            --stage-dir artifacts/macos \
+            --output "installers/macos/Revora Cloud.dmg" \
+            --output "installers/macos/Revora Cloud.app.zip"
+          python3 ./desktop/scripts/verify-build.py macos --staged-dir artifacts/macos --skip-native
+
+      - name: Upload user-facing macOS installers
         uses: actions/upload-artifact@v4
         with:
           name: revora-cloud-macos-universal
+          path: artifacts/macos
+          if-no-files-found: error
+
+      # Developer artifact: logs, reports and individual checksums stay here.
+      - name: Upload macOS diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: revora-cloud-macos-universal-diagnostics
           path: |
-            installers/macos/*
             desktop/logs/*
-            desktop/checksums/*
             desktop/reports/*
+            desktop/checksums/*
           if-no-files-found: error

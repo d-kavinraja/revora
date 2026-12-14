@@ -68,27 +68,36 @@ GitHub Release.
 
 ## Install
 
+Installers are distributed as GitHub Actions artifacts (no GitHub Release exists yet). Each platform has a clean **user artifact** and a separate **diagnostics artifact**:
+
+| Platform | User artifact | Contents (inside `installers/`) |
+|---|---|---|
+| Windows x64 | `revora-cloud-windows-x64` | `Revora Cloud.msi`, `SHA256SUMS.txt` |
+| macOS universal | `revora-cloud-macos-universal` | `Revora Cloud.dmg`, `Revora Cloud.app.zip`, `SHA256SUMS.txt` |
+| Linux x64 | `revora-cloud-linux-x64` | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage`, `SHA256SUMS.txt` |
+
+The artifact ZIP contains exactly one top-level folder, `installers/`. Extract the ZIP and **open that folder** - the ZIP itself is not the installer. Nothing else is included (no `desktop/`, logs, reports, JSON metadata or individual `.sha256` files). Artifacts are always downloaded as ZIP files. Logs, verification reports and per-file checksums live in the matching `-diagnostics` artifact. Verify the extracted files against `SHA256SUMS.txt` before installing.
+
 ### Windows
 
-Run the MSI (per-machine, elevation required). It installs to
-`Program Files\Revora Cloud` and creates Desktop and Start Menu shortcuts plus
-an uninstall entry. Uninstall from Settings → Apps; the per-user WebView
-profile is kept.
+Extract the artifact and run `Revora Cloud.msi` (per-machine, elevation required). It installs to `Program Files\Revora Cloud` and creates Desktop and Start Menu shortcuts plus an uninstall entry. The MSI is not Authenticode-signed, so SmartScreen may show an unknown-publisher warning. Uninstall from Settings → Apps; the per-user WebView profile is kept.
 
 ### macOS
 
-Open the DMG and drag **Revora Cloud** to Applications. Builds are currently
-**ad-hoc signed and not notarized**, so Gatekeeper may require
-right-click → Open on first launch. Quit with Cmd+Q. Uninstall by deleting the
-app.
+1. Extract the artifact ZIP.
+2. Open `Revora Cloud.dmg`.
+3. Drag **Revora Cloud** into **Applications**.
+4. Eject the DMG.
+5. If macOS blocks the first launch: right-click the app → **Open**, or use **System Settings → Privacy & Security → Open Anyway**.
+
+Builds are currently **ad-hoc signed and not notarized**; the DMG background does not remove Gatekeeper warnings. `Revora Cloud.app.zip` is a secondary direct-launch option. Quit with Cmd+Q. Uninstall by deleting the app.
 
 ### Linux
 
-- DEB: `sudo apt install ./revora-cloud_*.deb`
-- RPM: `sudo dnf install ./revora-cloud-*.rpm`
-- AppImage: `chmod +x revora-cloud-*.AppImage && ./revora-cloud-*.AppImage`
+- **DEB/RPM (recommended):** open the package in the software center, or run `sudo apt install ./revora-cloud.deb` / `sudo dnf install ./revora-cloud.rpm`. The package installs the executable, the icon and a **Revora Cloud** application-menu entry; launch from the menu. Packages do not create a desktop icon. Uninstall through the package manager.
+- **AppImage:** `chmod +x revora-cloud.AppImage && ./revora-cloud.AppImage`. It creates no menu entry by itself; use Gear Lever/AppImageLauncher if you want integration. Uninstall by deleting the file.
 
-See [desktop/README.md](../../desktop/README.md) for distribution-specific notes.
+See [desktop/README.md](../../desktop/README.md) and the per-platform guides in `desktop/docs/` for details.
 
 ## Authentication and sessions
 
@@ -133,12 +142,13 @@ The app uses the website's existing authentication, unchanged:
 
 The build system lives in [`desktop/`](../../desktop/README.md). Each workflow
 is manual (`workflow_dispatch`), uses `contents: read`, builds on a native
-runner, verifies every requested format and uploads artifacts with checksums,
-logs and a verification report.
+runner, verifies every requested format, stages the user-facing downloads and
+uploads diagnostics separately with checksums, logs and a verification report.
 
 To get installers: push the branch (after approval), open Actions, choose a
 workflow, run it, and download the artifact (`revora-cloud-windows-x64`,
-`revora-cloud-macos-universal`, `revora-cloud-linux-x64`).
+`revora-cloud-macos-universal`, `revora-cloud-linux-x64`; diagnostics are in
+the `-diagnostics` artifacts).
 
 No automatic release or tag-triggered publishing exists. A GitHub Release can be
 added later as a separate approved process once the artifacts are proven.
@@ -150,12 +160,12 @@ Honest status at the time of writing:
 | Claim | Status |
 |---|---|
 | Desktop configuration, scripts, workflows, docs implemented in this repository | Yes |
-| Workflows syntactically validated and unit-tested locally | Yes |
-| Workflows executed on GitHub Actions | Not yet (requires authorization) |
-| Windows MSI / macOS DMG+APP / Linux DEB+RPM+AppImage produced from this repository | Not yet |
-| Installers structurally verified | Not yet (scripts ready; native checks run in CI) |
-| Application installed and launched from this repository's build | Not yet |
-| Authenticated flows tested | Not yet in CI; Windows reference build confirmed login persistence in the earlier project |
+| Unit tests and static validation of the current tree | Yes (76 desktop tests) |
+| Workflows executed on GitHub Actions | Last executed for `a579731`: all three succeeded. The Phase 4/4.1 artifact-staging changes have not been executed yet. |
+| Windows MSI / macOS DMG+APP / Linux DEB+RPM+AppImage produced from this repository | Yes for `a579731`; not yet for the Phase 4 staging changes |
+| Installers structurally verified | Yes for `a579731`: MSI identity/shortcuts, DMG mount/plist/lipo/codesign, DEB/RPM/AppImage payloads |
+| Application installed and launched | Windows MSI install/launch-smoke/uninstall passed; Linux DEB install/remove and RPM container install/remove passed; no macOS install test (headless runner) |
+| Authenticated flows tested | Not in CI; the Windows reference build confirmed login persistence in the earlier project |
 | macOS signing/notarization | Not configured (unsigned by decision) |
 
 The separate reference project in `Revora-Files\Revora-Cloud-Apps` produced a

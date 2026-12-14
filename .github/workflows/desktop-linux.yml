@@ -74,7 +74,7 @@ jobs:
             libxdo-dev \
             libssl-dev \
             pkg-config \
-            rpm patchelf
+            rpm patchelf cpio desktop-file-utils
 
       - name: Install desktop test dependencies
         run: python3 -m pip install --disable-pip-version-check jsonschema pyyaml pytest
@@ -91,44 +91,95 @@ jobs:
       - name: Verify artifacts and metadata
         run: python3 ./desktop/scripts/verify-build.py linux --report desktop/reports/linux-verification.json
 
-      - name: Install and remove the DEB
+      - name: Install, verify and remove the DEB
         run: |
           set -euo pipefail
           deb="$(ls installers/linux/*.deb | head -n1)"
           sudo apt-get install -y "./$deb"
           pkg="$(dpkg-deb -f "$deb" Package)"
-          dpkg -L "$pkg" | tee /tmp/revora-deb-files.txt
-          grep -Eq '\.desktop$' /tmp/revora-deb-files.txt
-          grep -Eiq '\.(png|svg)$' /tmp/revora-deb-files.txt
+          files="$(dpkg -L "$pkg")"
+          echo "$files"
+          bin="$(echo "$files" | grep -E '^/usr/bin/[^/]+$' | head -n1)"
+          test -n "$bin" && test -x "$bin"
+          desktop="$(echo "$files" | grep -E '^/usr/share/applications/.*\.desktop$' | head -n1)"
+          test -f "$desktop"
+          grep -Eq '^Name=Revora Cloud$' "$desktop"
+          grep -Eq '^Exec=' "$desktop"
+          grep -Eq '^Icon=' "$desktop"
+          grep -Eq '^Terminal=false$' "$desktop"
+          desktop-file-validate "$desktop"
+          icon="$(sed -n 's/^Icon=//p' "$desktop" | head -n1)"
+          echo "$files" | grep -Eq "/usr/share/icons/hicolor/.*/${icon}\.(png|svg|xpm)$"
           sudo apt-get remove -y "$pkg"
-          if dpkg -s "$pkg" >/dev/null 2>&1; then
-            echo "DEB package still installed after removal" >&2
+          test ! -e "$bin"
+          test ! -e "$desktop"
+          status="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)"
+          echo "post-removal dpkg status: ${status:-<not installed>}"
+          if [ "$status" = "install ok installed" ]; then
+            echo "DEB package is still installed after removal" >&2
             exit 1
           fi
+          case "$status" in
+            *config-files*) echo "note: package configuration files remain (conffile state)";;
+          esac
 
       - name: Install and remove the RPM in a Fedora container
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD/installers/linux:/artifacts:ro" fedora:41 bash -c '
             set -euo pipefail
+            dnf install -y desktop-file-utils gtk3 hicolor-icon-theme
             rpmfile="$(ls /artifacts/*.rpm | head -n1)"
             name="$(rpm -qp --qf "%{NAME}" "$rpmfile")"
-            rpm -i --nodeps --noscripts "$rpmfile"
+            # Runtime WebKitGTK dependencies are intentionally not installed in
+            # this headless container, so dependency resolution is skipped; the
+            # package scriptlets DO run (no --noscripts).
+            rpm -i --nodeps "$rpmfile"
             rpm -q "$name"
-            rpm -e --noscripts "$name"
+            files="$(rpm -ql "$name")"
+            echo "$files"
+            bin="$(echo "$files" | grep -E "^/usr/bin/[^/]+$" | head -n1)"
+            test -n "$bin" && test -x "$bin"
+            desktop="$(echo "$files" | grep -E "^/usr/share/applications/.*\.desktop$" | head -n1)"
+            test -f "$desktop"
+            grep -Eq "^Name=Revora Cloud$" "$desktop"
+            grep -Eq "^Exec=" "$desktop"
+            grep -Eq "^Icon=" "$desktop"
+            desktop-file-validate "$desktop"
+            icon="$(sed -n "s/^Icon=//p" "$desktop" | head -n1)"
+            echo "$files" | grep -Eq "/usr/share/icons/hicolor/.*/${icon}\.(png|svg|xpm)$"
+            rpm -e "$name"
+            test ! -e "$desktop"
             if rpm -q "$name" >/dev/null 2>&1; then
               echo "RPM still installed after removal" >&2
               exit 1
             fi
           '
 
-      - name: Upload Linux artifacts
+      # User-facing artifact: the three installers and their checksum manifest.
+      - name: Stage user-facing installers
+        run: |
+          python3 ./desktop/scripts/stage-artifacts.py --platform linux \
+            --stage-dir artifacts/linux \
+            --output installers/linux/revora-cloud.deb \
+            --output installers/linux/revora-cloud.rpm \
+            --output installers/linux/revora-cloud.AppImage
+          python3 ./desktop/scripts/verify-build.py linux --staged-dir artifacts/linux --skip-native
+
+      - name: Upload user-facing Linux installers
         uses: actions/upload-artifact@v4
         with:
           name: revora-cloud-linux-x64
+          path: artifacts/linux
+          if-no-files-found: error
+
+      # Developer artifact: logs, reports and individual checksums stay here.
+      - name: Upload Linux diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: revora-cloud-linux-x64-diagnostics
           path: |
-            installers/linux/*
             desktop/logs/*
-            desktop/checksums/*
             desktop/reports/*
+            desktop/checksums/*
           if-no-files-found: error

@@ -65,7 +65,7 @@ def test_shell_scripts_pass_bash_syntax_check():
     if not bash:
         pytest.skip("no usable bash on this host")
     for script in sorted(SCRIPTS_DIR.glob("*.sh")):
-        result = subprocess.run([bash, "-n", str(script)], text=True, capture_output=True)
+        result = subprocess.run([bash, "-n", str(script)], text=True, capture_output=True, check=False)
         assert result.returncode == 0, f"{script.name}: {result.stderr}"
 
 
@@ -78,7 +78,7 @@ def find_usable_bash():
         ]
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
-            probe = subprocess.run([candidate, "-c", "true"], capture_output=True)
+            probe = subprocess.run([candidate, "-c", "true"], capture_output=True, check=False)
             if probe.returncode == 0:
                 return candidate
     return None
@@ -94,5 +94,5 @@ def test_powershell_scripts_parse():
             f"[System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null, [ref]$errors) | Out-Null; "
             "if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }"
         )
-        result = subprocess.run([powershell, "-NoProfile", "-Command", command], text=True, capture_output=True)
+        result = subprocess.run([powershell, "-NoProfile", "-Command", command], text=True, capture_output=True, check=False)
         assert result.returncode == 0, f"{script.name}: {result.stderr}"

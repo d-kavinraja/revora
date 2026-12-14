@@ -12,6 +12,10 @@ Native metadata checks (when run on the matching OS, unless --skip-native):
   - macos:   inspect-macos.sh (hdiutil, plutil, lipo, codesign)
   - linux:   inspect-linux.sh (dpkg-deb, rpm, AppImage extraction)
 
+Staged layout (--staged-dir): the staging root contains exactly one
+top-level `installers/` folder holding the canonical installers for the
+platform plus SHA256SUMS.txt, with valid checksums and no diagnostics.
+
 Exit codes: 0 verified, 1 verification failure, 2 usage/config error.
 """
 from __future__ import annotations
@@ -103,7 +107,7 @@ def native_inspection(platform: str, out_dir: Path, scripts_dir: Path, problems:
         command = ["bash", str(scripts_dir / "inspect-linux.sh"), "--dir", str(out_dir)]
 
     print(f"==> native inspection: {' '.join(command)}")
-    result = subprocess.run(command, text=True, errors="replace")
+    result = subprocess.run(command, text=True, errors="replace", check=False)
     if result.returncode != 0:
         problems.append(f"native inspection failed with exit code {result.returncode}")
         return "failed"
@@ -122,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(desktop_dir / "config" / "revora-app.json"))
     parser.add_argument("--schema", default=str(desktop_dir / "config" / "pake.schema.json"))
     parser.add_argument("--skip-native", action="store_true")
+    parser.add_argument("--staged-dir", default=None, help="Verify a staging root containing installers/")
     parser.add_argument("--report", default=None, help="Write a JSON verification report here")
     args = parser.parse_args(argv)
 
@@ -187,6 +192,17 @@ def main(argv: list[str] | None = None) -> int:
         report["checks"]["native"] = "skipped"
     else:
         report["checks"]["native"] = native_inspection(platform, out_dir, here, problems)
+
+    # ---- 4. Staged user-facing layout ---------------------------------------
+    if args.staged_dir:
+        try:
+            stager = load_module(here / "stage-artifacts.py", "revora_stage_artifacts")
+            staged_problems = stager.verify_layout(Path(args.staged_dir), platform)
+        except Exception as exc:  # noqa: BLE001 - report, never crash the verifier
+            staged_problems = [f"staged layout could not be verified: {exc}"]
+        problems.extend(staged_problems)
+        report["checks"]["staged"] = "failed" if staged_problems else "passed"
+        report["stagedDir"] = str(args.staged_dir)
 
     report["problems"] = problems
     report["result"] = "failed" if problems else "passed"

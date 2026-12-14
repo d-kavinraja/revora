@@ -143,9 +143,10 @@ def behaviour_problems(config: dict) -> list[str]:
     for name, value in (("width", width), ("height", height), ("minWidth", min_width), ("minHeight", min_height)):
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             problems.append(f"behaviour: {name} must be a positive integer, got {value!r}")
-    if all(isinstance(v, int) for v in (width, height, min_width, min_height)):
-        if min_width > width or min_height > height:
-            problems.append("behaviour: minimum window size exceeds the default size")
+    if all(isinstance(v, int) for v in (width, height, min_width, min_height)) and (
+        min_width > width or min_height > height
+    ):
+        problems.append("behaviour: minimum window size exceeds the default size")
     return problems
 
 

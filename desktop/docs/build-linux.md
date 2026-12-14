@@ -11,11 +11,13 @@ sudo apt-get install -y \
   libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
   librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
   build-essential curl wget file libxdo-dev libssl-dev pkg-config \
-  rpm patchelf
+  rpm patchelf cpio desktop-file-utils
 ```
 
-`rpm` is needed for RPM output; `patchelf` for AppImage tooling. On
-Fedora/RHEL build hosts use `libappindicator-gtk3-devel` and `rpm-build`.
+`rpm` is needed for RPM output, `patchelf` for AppImage tooling,
+`desktop-file-utils` for `desktop-file-validate`, `cpio` for RPM payload
+extraction. On Fedora/RHEL build hosts use `libappindicator-gtk3-devel` and
+`rpm-build`.
 
 ## Build
 
@@ -32,15 +34,59 @@ release covers x86_64 DEB, RPM and AppImage. Pake can report overall success
 with one failed format only in `warnings`, so the script re-checks every
 requested format.
 
+## Download and artifact layout
+
+- **`revora-cloud-linux-x64`** (user-facing) contains exactly:
+
+  ```text
+  installers/
+  ├── revora-cloud.deb
+  ├── revora-cloud.rpm
+  ├── revora-cloud.AppImage
+  └── SHA256SUMS.txt
+  ```
+
+  Extract the ZIP and open the `installers/` folder - the ZIP itself is not
+  the installer.
+- `revora-cloud-linux-x64-diagnostics`: build logs, verification report and
+  per-file checksums.
+
 ## Install
 
-- **DEB**: `sudo apt install ./revora-cloud_*.deb`
-- **RPM**: `sudo dnf install ./revora-cloud-*.rpm`
-- **AppImage**: `chmod +x revora-cloud-*.AppImage && ./revora-cloud-*.AppImage`
+### DEB / RPM (recommended)
 
-The DEB/RPM install the icon and a "Revora Cloud" launcher entry. Uninstall
-with the distribution's package manager; AppImage uninstall is deleting the
-file. Per-user WebView data persists until removed manually.
+Open the package with your distribution's software center (or
+`sudo apt install ./revora-cloud.deb` / `sudo dnf install ./revora-cloud.rpm`)
+and authorize the install. The package automatically installs:
+
+- the Revora Cloud executable under `/usr/bin`,
+- the icon under `/usr/share/icons/hicolor`,
+- a **Revora Cloud** entry in the application menu.
+
+Launch it from the application menu (and pin it there if desired). Packages do
+not create a desktop icon; that is standard Linux behaviour, and some desktops
+(GNOME) do not show desktop icons at all. Uninstall through the software center
+or your package manager.
+
+RPM packages are unsigned, so `dnf` may need `--nogpgcheck` for a local file.
+
+### AppImage
+
+The AppImage is a single portable file:
+
+1. Download `revora-cloud.AppImage`.
+2. Make it executable - browsers do not preserve the executable bit:
+   `chmod +x revora-cloud.AppImage`.
+3. Run it: `./revora-cloud.AppImage`.
+
+It does **not** create an application-menu entry by itself. For menu
+integration use an AppImage integration tool such as **Gear Lever** or
+**AppImageLauncher**, or move the file to a stable location first (integration
+entries point at the file's path). Remove the AppImage by deleting it (and any
+integration entry the tool created).
+
+The app never writes integration files into `~/.local/share/applications`
+behind your back.
 
 ## Troubleshooting
 
@@ -50,9 +96,13 @@ file. Per-user WebView data persists until removed manually.
   the DEB/RPM on affected compositors.
 - Blank window: usually a missing WebKitGTK runtime on the target machine;
   the DEB declares its dependencies.
+- Flatpak and Snap are intentionally not supported in this phase.
 
 ## CI
 
-`.github/workflows/desktop-linux.yml` on `ubuntu-24.04`, manual dispatch
-only. It verifies all three formats, installs/removes the DEB on the runner
-and the RPM in a Fedora container, and uploads `revora-cloud-linux-x64`.
+`.github/workflows/desktop-linux.yml` on `ubuntu-24.04` (manual dispatch plus
+the temporary branch push trigger). It verifies all three formats, installs
+and removes the DEB on the runner (checking the installed binary, desktop
+entry, icon and cleanup), and installs and removes the RPM in a Fedora
+container with its scriptlets enabled (runtime WebKit dependencies are not
+installed in that headless container).

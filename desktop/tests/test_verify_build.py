@@ -91,3 +91,60 @@ def test_report_records_the_result(verify_build, generate_checksums, tmp_path):
     assert payload["platform"] == "windows"
     assert payload["result"] == "failed"
     assert payload["problems"]
+
+
+def test_staged_dir_tree_is_verified(verify_build, stage_artifacts, generate_checksums, tmp_path):
+    source_dir = tmp_path / "sources" / "windows"
+    source_dir.mkdir(parents=True)
+    msi = source_dir / "Revora Cloud.msi"
+    msi.write_bytes(b"msi-bytes")
+    installers = tmp_path / "installers" / "windows"
+    installers.mkdir(parents=True)
+    (installers / msi.name).write_bytes(msi.read_bytes())
+    checksum_dir = tmp_path / "checksums"
+    assert generate_checksums.main(
+        ["--dir", str(installers), "--output", str(checksum_dir / "SHA256SUMS-windows-x64.txt")]
+    ) == 0
+    stage_root = tmp_path / "artifacts" / "windows"
+    assert stage_artifacts.main(
+        ["--platform", "windows", "--stage-dir", str(stage_root), "--output", str(msi)]
+    ) == 0
+
+    assert verify_build.main(
+        [
+            "windows",
+            "--installers-root", str(tmp_path / "installers"),
+            "--checksums-dir", str(checksum_dir),
+            "--staged-dir", str(stage_root),
+            "--skip-native",
+        ]
+    ) == 0
+
+
+def test_staged_dir_extra_entry_fails(verify_build, stage_artifacts, generate_checksums, tmp_path):
+    source_dir = tmp_path / "sources" / "windows"
+    source_dir.mkdir(parents=True)
+    msi = source_dir / "Revora Cloud.msi"
+    msi.write_bytes(b"msi-bytes")
+    installers = tmp_path / "installers" / "windows"
+    installers.mkdir(parents=True)
+    (installers / msi.name).write_bytes(msi.read_bytes())
+    checksum_dir = tmp_path / "checksums"
+    assert generate_checksums.main(
+        ["--dir", str(installers), "--output", str(checksum_dir / "SHA256SUMS-windows-x64.txt")]
+    ) == 0
+    stage_root = tmp_path / "artifacts" / "windows"
+    assert stage_artifacts.main(
+        ["--platform", "windows", "--stage-dir", str(stage_root), "--output", str(msi)]
+    ) == 0
+    (stage_root / "desktop").mkdir()
+
+    assert verify_build.main(
+        [
+            "windows",
+            "--installers-root", str(tmp_path / "installers"),
+            "--checksums-dir", str(checksum_dir),
+            "--staged-dir", str(stage_root),
+            "--skip-native",
+        ]
+    ) == 1

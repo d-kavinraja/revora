@@ -38,3 +38,8 @@ def generate_checksums():
 @pytest.fixture(scope="session")
 def verify_build():
     return load_script("verify-build.py")
+
+
+@pytest.fixture(scope="session")
+def stage_artifacts():
+    return load_script("stage-artifacts.py")

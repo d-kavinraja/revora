@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             sizes=[(16, 16), (32, 32), (128, 128), (256, 256), (512, 512), (1024, 1024)],
         )
         print(f"wrote {icns_path}")
-    except Exception as exc:  # Pillow builds differ; macOS CI can regenerate with iconutil
+    except Exception as exc:  # noqa: BLE001 - Pillow's ICNS writer raises format-specific errors
         print(
             f"WARNING: ICNS generation failed ({exc}); macOS workflow must regenerate it.",
             file=sys.stderr,

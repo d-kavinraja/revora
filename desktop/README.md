@@ -26,21 +26,59 @@ User-facing documentation lives at
 | External links | Default browser |
 | Internal navigation | `revora-pr.vercel.app` (`safeDomain`) |
 
+## Downloads (GitHub Actions artifacts)
+
+Each workflow uploads two separate ZIP artifacts per platform:
+
+| Artifact | Contents | Audience |
+|---|---|---|
+| `revora-cloud-<os>-<arch>` | only the installers and `SHA256SUMS.txt` | users |
+| `revora-cloud-<os>-<arch>-diagnostics` | build logs, verification reports, per-file checksums | developers |
+
+Exactly what the user artifact contains (after extracting the ZIP, open the `installers/` folder - the ZIP itself is not the installer):
+
+```text
+revora-cloud-windows-x64/          revora-cloud-macos-universal/       revora-cloud-linux-x64/
+└── installers/                    └── installers/                    └── installers/
+    ├── Revora Cloud.msi               ├── Revora Cloud.dmg               ├── revora-cloud.deb
+    └── SHA256SUMS.txt                 ├── Revora Cloud.app.zip           ├── revora-cloud.rpm
+                                       └── SHA256SUMS.txt                 ├── revora-cloud.AppImage
+                                                                          └── SHA256SUMS.txt
+```
+
+Nothing else is in the user artifact - no `desktop/`, logs, reports, JSON metadata or
+individual `.sha256` files.
+
+GitHub always delivers Actions artifacts as **ZIP** files named after the
+artifact; the file set and relative layout inside are what the workflows
+control. After extracting, verify with:
+
+```bash
+sha256sum -c SHA256SUMS.txt        # macOS/Linux
+```
+```powershell
+Get-Content SHA256SUMS.txt | ForEach-Object { $h, $f = $_ -split '\s+', 2; if ((Get-FileHash -Algorithm SHA256 $f).Hash -ne $h.ToUpper()) { throw "checksum mismatch: $f" } }
+```
+
+Installation guides: [Windows](docs/build-windows.md),
+[macOS](docs/build-macos.md), [Linux](docs/build-linux.md).
+
 ## Layout
 
 ```text
 desktop/
   config/    revora-app.json, pake.schema.json, pake-revision.txt (the pin)
-  icons/     source logo + generated .ico/.icns/.png
-  scripts/   bootstrap, build, inspect, verify, checksum, icon generation
+  icons/     source logo, generated .ico/.icns/.png, dmg-background.png
+  scripts/   bootstrap, build, inspect, verify, stage, checksum, icon generation
   tests/     pytest suite for config, bootstrap, checksums, verification, workflows
   docs/      per-OS build/install guides and Pake license texts
   vendor/    Pake checkout at build time (gitignored, never committed)
 ```
 
 Installers are written to `../installers/<platform>/`, logs to
-`desktop/logs/`, checksums to `desktop/checksums/` and verification reports
-to `desktop/reports/`. All generated output is gitignored.
+`desktop/logs/`, checksums to `desktop/checksums/`, verification reports to
+`desktop/reports/`, and staged user downloads to `artifacts/<platform>/`.
+All generated output is gitignored.
 
 ## The Pake pin
 
@@ -60,9 +98,8 @@ pinned revision, verifies HEAD, `package.json` and the built CLI version, and
 builds the CLI with the pinned pnpm through corepack. It refuses to move a
 dirty checkout (`--force` only moves a clean one).
 
-To update the pin: edit `pake-revision.txt`, delete or move
-`vendor/Pake`, and re-run the bootstrap. Update the tests/docs if the
-expected version changes.
+To update the pin: edit `pake-revision.txt`, delete or move `vendor/Pake`,
+and re-run the bootstrap. Update tests/docs if the expected version changes.
 
 ## Local commands
 
@@ -107,9 +144,9 @@ python -m pytest desktop/tests -q
 
 Three independent manual workflows (`.github/workflows/desktop-*.yml`)
 build on native runners: `windows-latest`, `macos-latest`, `ubuntu-24.04`.
-They bootstrap Pake from a clean checkout, build, verify, checksum and
-upload artifacts. They never publish a release, never use signing secrets,
-and must be dispatched manually (`workflow_dispatch`).
+They bootstrap Pake from a clean checkout, build, verify, checksum, stage the
+user-facing downloads and upload diagnostics separately. They never publish
+a release and never use signing secrets.
 
 The workflows and scripts can only be fully validated when those runs are
 authorized. Until then, no installer from this directory is claimed built.

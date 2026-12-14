@@ -34,12 +34,33 @@ Tauri's bundler downloads WiX 3.14 itself. When that download times out, the
 script seeds `%LOCALAPPDATA%\tauri\WixTools-3.14.1` with a hash-verified zip.
 No action is needed unless the script's logic is replaced.
 
+## Download and artifact layout
+
+The workflow uploads two ZIP artifacts:
+
+- **`revora-cloud-windows-x64`** (user-facing) contains exactly:
+
+  ```text
+  installers/
+  ├── Revora Cloud.msi
+  └── SHA256SUMS.txt
+  ```
+
+- `revora-cloud-windows-x64-diagnostics` contains the build log, the Pake
+  stderr log, the Pake result JSON, the verification report and the
+  individual `.sha256` files.
+
+GitHub delivers both as ZIP files. Extract the user artifact, **open the
+`installers/` folder**, and run the MSI - the ZIP is not the installer.
+
 ## Install
 
-Run the MSI (per-machine, elevation required). It installs to
+Run `Revora Cloud.msi` (per-machine, elevation required). It installs to
 `Program Files\Revora Cloud` and creates a Desktop shortcut, a Start Menu
 entry and an uninstall entry.
 
+The MSI is not Authenticode-signed, so Windows SmartScreen may warn about an
+unknown publisher; choose "More info → Run anyway" if you trust the source.
 Uninstall through Settings → Apps. The per-user WebView profile
 (`%APPDATA%\com.revora.cloud`, `%LOCALAPPDATA%\com.revora.cloud`,
 `%APPDATA%\Revora Cloud\EBWebView`) is left behind by design; delete it for a
@@ -55,5 +76,5 @@ and uninstalls.
 
 ## CI
 
-`.github/workflows/desktop-windows.yml` on `windows-latest`, manual
-dispatch only. Download the `revora-cloud-windows-x64` artifact from the run.
+`.github/workflows/desktop-windows.yml` on `windows-latest`. The build is
+manual-dispatch, plus a temporary push trigger on the desktop branch.

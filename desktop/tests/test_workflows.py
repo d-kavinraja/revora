@@ -103,3 +103,82 @@ def test_workflow_uploads_artifacts_and_never_releases_or_uses_secrets(filename)
 
 def test_all_three_workflows_exist_independently():
     assert {path.name for path in WORKFLOWS_DIR.glob("desktop-*.yml")} == set(WORKFLOWS)
+
+
+# ---- User-facing vs diagnostics artifacts --------------------------------
+
+
+def all_steps(document: dict) -> list[dict]:
+    return [step for job in document["jobs"].values() for step in job.get("steps", [])]
+
+
+def upload_steps(document: dict) -> dict[str, dict]:
+    return {
+        step["with"]["name"]: step
+        for step in all_steps(document)
+        if step.get("uses") == "actions/upload-artifact@v4"
+    }
+
+
+@pytest.mark.parametrize("filename", sorted(WORKFLOWS))
+def test_user_artifact_uploads_the_staging_root(filename):
+    _, _, artifact_name, platform = WORKFLOWS[filename]
+    uploads = upload_steps(load(filename))
+    assert artifact_name in uploads
+    path = uploads[artifact_name]["with"]["path"]
+    assert path.strip().splitlines() == [f"artifacts/{platform}"]
+
+
+@pytest.mark.parametrize("filename", sorted(WORKFLOWS))
+def test_user_artifact_preserves_the_installers_folder(filename):
+    _, _, artifact_name, platform = WORKFLOWS[filename]
+    path = upload_steps(load(filename))[artifact_name]["with"]["path"].strip()
+    assert path == f"artifacts/{platform}"
+    assert not path.endswith("/*")
+    assert "installers" not in path
+
+
+def test_deb_removal_reports_actual_dpkg_status():
+    text = json.dumps(load("desktop-linux.yml"))
+    assert "dpkg-query -W" in text
+    assert "install ok installed" in text
+    assert "config-files" in text
+    assert "if dpkg -s" not in text
+
+
+def test_linux_inspector_matches_relative_rpm_members():
+    script = (REPO_ROOT / "desktop" / "scripts" / "inspect-linux.sh").read_text(encoding="utf-8")
+    assert 'MEMBER_GLOB="*${DESKTOP_PATH#/}"' in script
+    # Actual rpm2cpio/cpio extraction runs on the Linux runner only.
+
+
+@pytest.mark.parametrize("filename", sorted(WORKFLOWS))
+def test_diagnostics_artifact_keeps_logs_reports_and_checksums(filename):
+    _, _, artifact_name, _ = WORKFLOWS[filename]
+    uploads = upload_steps(load(filename))
+    diagnostics_name = f"{artifact_name}-diagnostics"
+    assert diagnostics_name in uploads
+    path = uploads[diagnostics_name]["with"]["path"]
+    for expected in ("desktop/logs/*", "desktop/reports/*", "desktop/checksums/*"):
+        assert expected in path
+    assert "installers/" not in path
+    assert "artifacts/" not in path
+
+
+@pytest.mark.parametrize("filename", sorted(WORKFLOWS))
+def test_staging_runs_before_the_user_upload_and_is_verified(filename):
+    _, _, artifact_name, _ = WORKFLOWS[filename]
+    steps = all_steps(load(filename))
+    stage_index = next(
+        index for index, step in enumerate(steps) if "stage-artifacts.py" in json.dumps(step)
+    )
+    upload_index = next(
+        index
+        for index, step in enumerate(steps)
+        if step.get("uses") == "actions/upload-artifact@v4"
+        and step["with"]["name"] == artifact_name
+    )
+    assert stage_index < upload_index
+    staged_step = json.dumps(steps[stage_index])
+    assert "--staged-dir" in staged_step
+    assert "verify-build.py" in staged_step

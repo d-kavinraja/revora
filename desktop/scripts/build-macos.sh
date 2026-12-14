@@ -78,6 +78,70 @@ VENDOR_BEFORE="$(git -C "$VENDOR" status --porcelain)"
 log "Pake revision: $HEAD_SHA"
 log "pake-cli (vendored) $(node "$CLI_JS" --version)"
 
+# ---------- DMG background injection (restored on every exit path) ----------
+# Tauri resolves bundle.macOS.dmg.background with env::current_dir().join(path)
+# (tauri-bundler dmg/mod.rs), while Pake runs `tauri build` with the Pake
+# repository root as its working directory (bin/utils/shell.ts). The template
+# value is relative ("assets/macos/dmg/background.png"), so the image must
+# exist at BOTH plausible roots: <Pake>/assets/... (cwd-joined) and
+# <Pake>/src-tauri/assets/... (config-relative). Inject into both, back up what
+# exists, and restore byte-for-byte on success, failure or supported signals.
+DMG_BACKGROUND="$DESKTOP_DIR/icons/dmg-background.png"
+VENDOR_BG_SRC="$VENDOR/src-tauri/assets/macos/dmg/background.png"
+VENDOR_BG_ROOT="$VENDOR/assets/macos/dmg/background.png"
+BG_SRC_BACKUP=""
+BG_ROOT_BACKUP=""
+BG_SRC_INJECTED=0
+BG_ROOT_INJECTED=0
+BG_ROOT_EXISTED=0
+RESTORE_DONE=0
+restore_vendor() {
+  [ "$RESTORE_DONE" -eq 0 ] || return 0
+  RESTORE_DONE=1
+  if [ "$BG_SRC_INJECTED" -eq 1 ] && [ -n "$BG_SRC_BACKUP" ] && [ -f "$BG_SRC_BACKUP" ]; then
+    cp "$BG_SRC_BACKUP" "$VENDOR_BG_SRC"
+    rm -f "$BG_SRC_BACKUP"
+    log "Restored vendor/Pake src-tauri DMG background."
+  fi
+  if [ "$BG_ROOT_INJECTED" -eq 1 ]; then
+    if [ "$BG_ROOT_EXISTED" -eq 1 ] && [ -n "$BG_ROOT_BACKUP" ] && [ -f "$BG_ROOT_BACKUP" ]; then
+      cp "$BG_ROOT_BACKUP" "$VENDOR_BG_ROOT"
+    else
+      rm -f "$VENDOR_BG_ROOT"
+    fi
+    [ -n "$BG_ROOT_BACKUP" ] && rm -f "$BG_ROOT_BACKUP"
+    log "Restored vendor/Pake root DMG background."
+  fi
+  if [ -z "$VENDOR_BEFORE" ]; then
+    git -C "$VENDOR" checkout -- src-tauri/tauri.conf.json src-tauri/pake.json \
+      src-tauri/tauri.macos.conf.json src-tauri/tauri.windows.conf.json \
+      src-tauri/tauri.linux.conf.json src-tauri/icons src-tauri/png 2>/dev/null || true
+    log "Restored build-generated files in vendor/Pake (was clean before build)."
+  else
+    log "WARNING: vendor/Pake had local changes before the build; generated files left untouched."
+  fi
+}
+trap 'restore_vendor' EXIT
+trap 'restore_vendor; exit 130' INT TERM
+
+if [ "$TARGETS" != "app" ]; then
+  [ -f "$DMG_BACKGROUND" ] || fail "DMG background not found: $DMG_BACKGROUND" 2
+  [ -f "$VENDOR_BG_SRC" ] || fail "Pinned Pake has no DMG background at $VENDOR_BG_SRC; refusing to guess a path." 2
+  BG_SRC_BACKUP="$(mktemp)"
+  cp "$VENDOR_BG_SRC" "$BG_SRC_BACKUP"
+  cp "$DMG_BACKGROUND" "$VENDOR_BG_SRC"
+  BG_SRC_INJECTED=1
+  if [ -f "$VENDOR_BG_ROOT" ]; then
+    BG_ROOT_BACKUP="$(mktemp)"
+    cp "$VENDOR_BG_ROOT" "$BG_ROOT_BACKUP"
+    BG_ROOT_EXISTED=1
+  fi
+  mkdir -p "$(dirname "$VENDOR_BG_ROOT")"
+  cp "$DMG_BACKGROUND" "$VENDOR_BG_ROOT"
+  BG_ROOT_INJECTED=1
+  log "Injected Revora DMG background at both Tauri resolution roots (restored on exit)."
+fi
+
 log "Building Revora Cloud Desktop for macOS (targets=$TARGETS)"
 # `app` alone would produce a host-architecture bundle; the first release
 # requires a universal APP just like the universal DMG. A plain string (not an
@@ -146,14 +210,8 @@ python3 "$CHECKSUM_SCRIPT" --dir "$OUT_DIR" \
   --output "$CHECKSUM_DIR/SHA256SUMS-macos.txt" --per-file-dir "$CHECKSUM_DIR" >> "$LOG_FILE" 2>&1 \
   || fail "Checksum generation failed (see $LOG_FILE)." 1
 
-if [ -z "$VENDOR_BEFORE" ]; then
-  git -C "$VENDOR" checkout -- src-tauri/tauri.conf.json src-tauri/pake.json \
-    src-tauri/tauri.macos.conf.json src-tauri/tauri.windows.conf.json \
-    src-tauri/tauri.linux.conf.json src-tauri/icons src-tauri/png 2>/dev/null || true
-  log "Restored build-generated files in vendor/Pake (was clean before build)."
-else
-  log "WARNING: vendor/Pake had local changes before the build; generated files left untouched."
-fi
+# Vendor restoration happens in the EXIT trap (restore_vendor), so it also
+# runs when the build fails or is interrupted.
 
 echo ""
 echo "BUILD SUCCEEDED (macOS targets=$TARGETS)"
