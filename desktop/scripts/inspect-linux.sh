@@ -79,12 +79,13 @@ for deb in "$DIR"/*.deb; do
     || fail "DEB usr/bin payload is not executable: $BIN_PATH"
   DESKTOP_PATH="$(echo "$PATHS" | grep -E '^usr/share/applications/.*\.desktop$' | head -n 1 || true)"
   [ -n "$DESKTOP_PATH" ] || fail "DEB payload has no /usr/share/applications .desktop entry"
-  TMP_DESKTOP="$(mktemp)"
+  TMP_DIR="$(mktemp -d)"
+  TMP_DESKTOP="$TMP_DIR/entry.desktop"
   dpkg-deb --fsys-tarfile "$deb" | tar -xO "$DESKTOP_PATH" > "$TMP_DESKTOP" 2>/dev/null \
-    || { rm -f "$TMP_DESKTOP"; fail "DEB: could not extract $DESKTOP_PATH"; }
+    || { rm -rf "$TMP_DIR"; fail "DEB: could not extract $DESKTOP_PATH"; }
   check_desktop_file "$TMP_DESKTOP" "DEB" "$PKG"
   ICON_NAME="$(sed -n 's/^Icon=//p' "$TMP_DESKTOP" | head -n 1)"
-  rm -f "$TMP_DESKTOP"
+  rm -rf "$TMP_DIR"
   echo "$PATHS" | grep -Eq "usr/share/icons/hicolor/.*/${ICON_NAME}\.(png|svg|xpm)$" \
     || fail "DEB: Icon=$ICON_NAME has no matching hicolor asset in the payload"
 done
@@ -110,16 +111,17 @@ for rpmfile in "$DIR"/*.rpm; do
   fi
   if command -v rpm2cpio >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1; then
     DESKTOP_PATH="$(echo "$FILES" | grep -E '^/usr/share/applications/.*\.desktop$' | head -n 1)"
-    TMP_DESKTOP="$(mktemp)"
+    TMP_DIR="$(mktemp -d)"
+    TMP_DESKTOP="$TMP_DIR/entry.desktop"
     # rpm -qpl prints absolute paths, but cpio members are stored relative to
     # the filesystem root ("./usr/..." or "usr/..."). Match by suffix glob so
     # every member form is handled.
     MEMBER_GLOB="*${DESKTOP_PATH#/}"
     rpm2cpio "$rpmfile" | cpio -i --quiet --to-stdout "$MEMBER_GLOB" > "$TMP_DESKTOP" 2>/dev/null \
-      || { rm -f "$TMP_DESKTOP"; fail "RPM: could not extract $DESKTOP_PATH (member $MEMBER_GLOB)"; }
-    [ -s "$TMP_DESKTOP" ] || { rm -f "$TMP_DESKTOP"; fail "RPM: extracted an empty desktop entry for $DESKTOP_PATH"; }
+      || { rm -rf "$TMP_DIR"; fail "RPM: could not extract $DESKTOP_PATH (member $MEMBER_GLOB)"; }
+    [ -s "$TMP_DESKTOP" ] || { rm -rf "$TMP_DIR"; fail "RPM: extracted an empty desktop entry for $DESKTOP_PATH"; }
     check_desktop_file "$TMP_DESKTOP" "RPM" "$NAME"
-    rm -f "$TMP_DESKTOP"
+    rm -rf "$TMP_DIR"
   else
     echo "  RPM desktop content: SKIPPED (rpm2cpio/cpio not installed)"
   fi

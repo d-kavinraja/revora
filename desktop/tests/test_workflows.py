@@ -204,6 +204,13 @@ def test_linux_inspector_expects_the_package_name_in_the_desktop_entry():
     assert 'check_desktop_file "$DESKTOP_FILE" "AppImage" "$APPIMAGE_NAME"' in script
 
 
+def test_linux_inspector_validates_a_desktop_suffixed_temp_file():
+    """desktop-file-validate rejects entries without a .desktop extension."""
+    script = (REPO_ROOT / "desktop" / "scripts" / "inspect-linux.sh").read_text(encoding="utf-8")
+    assert script.count('TMP_DESKTOP="$TMP_DIR/entry.desktop"') == 2
+    assert "rm -rf \"$TMP_DIR\"" in script
+
+
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
 def test_staging_runs_before_the_user_upload_and_is_verified(filename):
     _, _, artifact_name, _ = WORKFLOWS[filename]
