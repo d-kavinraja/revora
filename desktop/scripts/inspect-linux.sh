@@ -46,7 +46,7 @@ for deb in "$DIR"/*.deb; do
   CONTENTS="$(dpkg-deb -c "$deb")"
   echo "$CONTENTS" | grep -Eq '\.desktop$' || fail "DEB payload has no .desktop entry"
   echo "$CONTENTS" | grep -Eiq '(\.png|\.svg)$' || fail "DEB payload has no icon"
-  echo "$CONTENTS" | grep -Eq '(/usr/bin/|/usr/lib/)' || fail "DEB payload has no executable/library"
+  echo "$CONTENTS" | grep -Eq 'usr/(bin|lib)/' || fail "DEB payload has no executable/library"
 done
 
 for rpmfile in "$DIR"/*.rpm; do
