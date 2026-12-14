@@ -147,9 +147,13 @@ def test_deb_removal_reports_actual_dpkg_status():
 
 
 def test_linux_inspector_extracts_the_rpm_payload_without_member_globs():
-    """cpio member matching is version dependent, so read the extracted tree."""
+    """cpio member matching is version dependent, so read the extracted tree.
+
+    GNU cpio also exits 1 on these RPM payloads even when every member is
+    written, so the extraction status must not decide the check.
+    """
     script = (REPO_ROOT / "desktop" / "scripts" / "inspect-linux.sh").read_text(encoding="utf-8")
-    assert "cpio -idm --quiet" in script
+    assert "cpio -idm --quiet ) || true" in script
     assert 'TMP_DESKTOP="$TMP_DIR/${DESKTOP_PATH#/}"' in script
     assert "MEMBER_GLOB" not in script
 

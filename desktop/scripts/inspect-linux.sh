@@ -112,14 +112,15 @@ for rpmfile in "$DIR"/*.rpm; do
   if command -v rpm2cpio >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1; then
     DESKTOP_PATH="$(echo "$FILES" | grep -E '^/usr/share/applications/.*\.desktop$' | head -n 1)"
     TMP_DIR="$(mktemp -d)"
-    # Extract the whole payload instead of selecting one member: rpm2cpio
-    # prints the archive members with a "./" prefix and cpio pattern matching
-    # of those names is version dependent, which made a single-member glob fail.
-    ( cd "$TMP_DIR" && rpm2cpio "$rpmfile" | cpio -idm --quiet ) \
-      || { rm -rf "$TMP_DIR"; fail "RPM: could not extract the cpio payload from $rpmfile"; }
+    # Extract the whole payload: rpm2cpio emits members with a "./" prefix, so
+    # single-member pattern matching is version dependent. GNU cpio exits 1 on
+    # these RPM payloads even when every member is written (the cpio stream ends
+    # without the usual trailer padding), so judge the result by the extracted
+    # entry itself rather than by the pipeline status.
+    ( cd "$TMP_DIR" && rpm2cpio "$rpmfile" | cpio -idm --quiet ) || true
     TMP_DESKTOP="$TMP_DIR/${DESKTOP_PATH#/}"
     [ -s "$TMP_DESKTOP" ] \
-      || { rm -rf "$TMP_DIR"; fail "RPM: extracted payload has no non-empty $DESKTOP_PATH"; }
+      || { rm -rf "$TMP_DIR"; fail "RPM: could not extract $DESKTOP_PATH from the payload"; }
     check_desktop_file "$TMP_DESKTOP" "RPM" "$NAME"
     rm -rf "$TMP_DIR"
   else
