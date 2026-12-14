@@ -28,12 +28,16 @@ User-facing documentation lives at
 
 ## Downloads (GitHub Actions artifacts)
 
-Each workflow uploads two separate ZIP artifacts per platform:
+Each workflow uploads exactly one ZIP artifact per platform - three in total:
 
-| Artifact | Contents | Audience |
-|---|---|---|
-| `revora-cloud-<os>-<arch>` | only the installers and `SHA256SUMS.txt` | users |
-| `revora-cloud-<os>-<arch>-diagnostics` | build logs, verification reports, per-file checksums | developers |
+| Artifact | Contents |
+|---|---|
+| `revora-cloud-windows-x64` | `Revora Cloud.msi` and `SHA256SUMS.txt` |
+| `revora-cloud-macos-universal` | `Revora Cloud.dmg`, `Revora Cloud.app.zip` and `SHA256SUMS.txt` |
+| `revora-cloud-linux-x64` | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage` and `SHA256SUMS.txt` |
+
+Build logs, verification reports and per-file checksums stay on the runner and
+in the workflow job log; they are never uploaded as separate artifacts.
 
 Exactly what the user artifact contains (after extracting the ZIP, open the `installers/` folder - the ZIP itself is not the installer):
 
@@ -145,8 +149,9 @@ python -m pytest desktop/tests -q
 Three independent manual workflows (`.github/workflows/desktop-*.yml`)
 build on native runners: `windows-latest`, `macos-latest`, `ubuntu-24.04`.
 They bootstrap Pake from a clean checkout, build, verify, checksum, stage the
-user-facing downloads and upload diagnostics separately. They never publish
-a release and never use signing secrets.
+user-facing installers and upload exactly one artifact per platform. Build logs
+and verification reports stay in the job log. They never publish a release and
+never use signing secrets.
 
 The workflows and scripts can only be fully validated when those runs are
 authorized. Until then, no installer from this directory is claimed built.

@@ -76,8 +76,8 @@ def test_workflow_builds_on_the_required_runner(filename, expected):
     assert "verify-build.py" in text
     assert artifact_name in text
     assert f"installers/{platform}" in text
-    assert "checksums" in text
-    assert "logs" in text
+    assert "stage-artifacts.py" in text
+    assert "actions/upload-artifact@v4" in text
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
@@ -105,7 +105,7 @@ def test_all_three_workflows_exist_independently():
     assert {path.name for path in WORKFLOWS_DIR.glob("desktop-*.yml")} == set(WORKFLOWS)
 
 
-# ---- User-facing vs diagnostics artifacts --------------------------------
+# ---- Exactly one published artifact per platform --------------------------
 
 
 def all_steps(document: dict) -> list[dict]:
@@ -153,16 +153,55 @@ def test_linux_inspector_matches_relative_rpm_members():
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
-def test_diagnostics_artifact_keeps_logs_reports_and_checksums(filename):
-    _, _, artifact_name, _ = WORKFLOWS[filename]
-    uploads = upload_steps(load(filename))
-    diagnostics_name = f"{artifact_name}-diagnostics"
-    assert diagnostics_name in uploads
-    path = uploads[diagnostics_name]["with"]["path"]
-    for expected in ("desktop/logs/*", "desktop/reports/*", "desktop/checksums/*"):
-        assert expected in path
-    assert "installers/" not in path
-    assert "artifacts/" not in path
+def test_diagnostics_upload_steps_are_removed(filename):
+    """Only the installer artifact may be published; nothing else is uploaded.
+
+    Logs, reports and per-file checksums still exist on the runner and in the
+    job log, but they must never become a downloadable artifact.
+    """
+    document = load(filename)
+    assert "diagnostics" not in json.dumps(document).lower()
+    for step in all_steps(document):
+        if step.get("uses") != "actions/upload-artifact@v4":
+            continue
+        text = json.dumps(step)
+        for forbidden in ("desktop/logs", "desktop/reports", "desktop/checksums", ".sha256"):
+            assert forbidden not in text
+
+
+def test_each_workflow_uploads_exactly_one_artifact():
+    expected = {
+        "desktop-windows.yml": ["revora-cloud-windows-x64"],
+        "desktop-macos.yml": ["revora-cloud-macos-universal"],
+        "desktop-linux.yml": ["revora-cloud-linux-x64"],
+    }
+    assert {filename: list(upload_steps(load(filename))) for filename in WORKFLOWS} == expected
+
+
+def test_artifact_names_are_canonical_and_unique():
+    names = [WORKFLOWS[filename][2] for filename in WORKFLOWS]
+    assert sorted(names) == [
+        "revora-cloud-linux-x64",
+        "revora-cloud-macos-universal",
+        "revora-cloud-windows-x64",
+    ]
+    assert len(set(names)) == 3
+
+
+def test_linux_workflow_menu_checks_use_the_package_identity():
+    """Pake/Tauri writes the kebab package name, not the display label."""
+    text = (WORKFLOWS_DIR / "desktop-linux.yml").read_text(encoding="utf-8")
+    assert 'grep -Fxq "Name=$pkg" "$desktop"' in text
+    assert 'grep -Fxq "Name=$name" "$desktop"' in text
+    assert "Name=Revora Cloud" not in text
+
+
+def test_linux_inspector_expects_the_package_name_in_the_desktop_entry():
+    script = (REPO_ROOT / "desktop" / "scripts" / "inspect-linux.sh").read_text(encoding="utf-8")
+    assert '[ "$name" = "$expected" ]' in script
+    assert 'check_desktop_file "$TMP_DESKTOP" "DEB" "$PKG"' in script
+    assert 'check_desktop_file "$TMP_DESKTOP" "RPM" "$NAME"' in script
+    assert 'check_desktop_file "$DESKTOP_FILE" "AppImage" "$APPIMAGE_NAME"' in script
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))

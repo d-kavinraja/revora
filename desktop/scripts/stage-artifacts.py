@@ -15,8 +15,9 @@ Canonical installers:
   linux    revora-cloud.deb, revora-cloud.rpm, revora-cloud.AppImage
 
 Logs, reports, JSON metadata and per-file .sha256 files never enter this tree
-(they go to the separate diagnostics artifact). Source installers and anything
-outside the staging root are never deleted.
+and are never uploaded: the installers and their manifest are the only
+published files. Source installers and anything outside the staging root are
+never deleted.
 
 Usage:
   stage-artifacts.py --platform linux --stage-dir artifacts/linux \

@@ -36,20 +36,20 @@ requested format.
 
 ## Download and artifact layout
 
-- **`revora-cloud-linux-x64`** (user-facing) contains exactly:
+The workflow uploads exactly one ZIP artifact, **`revora-cloud-linux-x64`**,
+which contains exactly:
 
-  ```text
-  installers/
-  ├── revora-cloud.deb
-  ├── revora-cloud.rpm
-  ├── revora-cloud.AppImage
-  └── SHA256SUMS.txt
-  ```
+```text
+installers/
+├── revora-cloud.deb
+├── revora-cloud.rpm
+├── revora-cloud.AppImage
+└── SHA256SUMS.txt
+```
 
-  Extract the ZIP and open the `installers/` folder - the ZIP itself is not
-  the installer.
-- `revora-cloud-linux-x64-diagnostics`: build logs, verification report and
-  per-file checksums.
+Extract the ZIP and open the `installers/` folder - the ZIP itself is not the
+installer. Build logs, verification report and per-file checksums stay on the
+runner and in the workflow job log; they are not part of the download.
 
 ## Install
 
@@ -61,7 +61,8 @@ and authorize the install. The package automatically installs:
 
 - the Revora Cloud executable under `/usr/bin`,
 - the icon under `/usr/share/icons/hicolor`,
-- a **Revora Cloud** entry in the application menu.
+- an application-menu entry for Revora Cloud (the entry's `Name` is the package
+  name, `revora-cloud`).
 
 Launch it from the application menu (and pin it there if desired). Packages do
 not create a desktop icon; that is standard Linux behaviour, and some desktops

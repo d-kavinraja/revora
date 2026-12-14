@@ -62,19 +62,20 @@ when signing credentials exist.
 
 ## Download and artifact layout
 
-- **`revora-cloud-macos-universal`** (user-facing) contains exactly:
+The workflow uploads exactly one ZIP artifact,
+**`revora-cloud-macos-universal`**, which contains exactly:
 
-  ```text
-  installers/
-  ├── Revora Cloud.dmg
-  ├── Revora Cloud.app.zip
-  └── SHA256SUMS.txt
-  ```
+```text
+installers/
+├── Revora Cloud.dmg
+├── Revora Cloud.app.zip
+└── SHA256SUMS.txt
+```
 
-  Extract the ZIP, open the `installers/` folder and use the DMG (recommended)
-  or the APP zip (secondary). The ZIP itself is not the installer.
-- `revora-cloud-macos-universal-diagnostics`: build logs, verification
-  report and per-file checksums.
+Extract the ZIP, open the `installers/` folder and use the DMG (recommended) or
+the APP zip (secondary). The ZIP itself is not the installer. Build logs,
+verification report and per-file checksums stay on the runner and in the
+workflow job log; they are not part of the download.
 
 ## Install and uninstall
 

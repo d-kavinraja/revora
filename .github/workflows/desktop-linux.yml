@@ -103,7 +103,7 @@ jobs:
           test -n "$bin" && test -x "$bin"
           desktop="$(echo "$files" | grep -E '^/usr/share/applications/.*\.desktop$' | head -n1)"
           test -f "$desktop"
-          grep -Eq '^Name=Revora Cloud$' "$desktop"
+          grep -Fxq "Name=$pkg" "$desktop"
           grep -Eq '^Exec=' "$desktop"
           grep -Eq '^Icon=' "$desktop"
           grep -Eq '^Terminal=false$' "$desktop"
@@ -142,7 +142,7 @@ jobs:
             test -n "$bin" && test -x "$bin"
             desktop="$(echo "$files" | grep -E "^/usr/share/applications/.*\.desktop$" | head -n1)"
             test -f "$desktop"
-            grep -Eq "^Name=Revora Cloud$" "$desktop"
+            grep -Fxq "Name=$name" "$desktop"
             grep -Eq "^Exec=" "$desktop"
             grep -Eq "^Icon=" "$desktop"
             desktop-file-validate "$desktop"
@@ -166,20 +166,12 @@ jobs:
             --output installers/linux/revora-cloud.AppImage
           python3 ./desktop/scripts/verify-build.py linux --staged-dir artifacts/linux --skip-native
 
+      # The only published artifact for this platform. Build logs, verification
+      # reports and per-file checksums stay in the job log and workspace and are
+      # never uploaded as a separate artifact.
       - name: Upload user-facing Linux installers
         uses: actions/upload-artifact@v4
         with:
           name: revora-cloud-linux-x64
           path: artifacts/linux
-          if-no-files-found: error
-
-      # Developer artifact: logs, reports and individual checksums stay here.
-      - name: Upload Linux diagnostics
-        uses: actions/upload-artifact@v4
-        with:
-          name: revora-cloud-linux-x64-diagnostics
-          path: |
-            desktop/logs/*
-            desktop/reports/*
-            desktop/checksums/*
           if-no-files-found: error

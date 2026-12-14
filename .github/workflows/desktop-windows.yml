@@ -86,22 +86,14 @@ jobs:
             --output "installers/windows/Revora Cloud.msi"
           python ./desktop/scripts/verify-build.py windows --staged-dir artifacts/windows --skip-native
 
+      # The only published artifact for this platform. Build logs, verification
+      # reports and per-file checksums stay in the job log and workspace and are
+      # never uploaded as a separate artifact.
       - name: Upload user-facing Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: revora-cloud-windows-x64
           path: artifacts/windows
-          if-no-files-found: error
-
-      # Developer artifact: logs, reports and individual checksums stay here.
-      - name: Upload Windows diagnostics
-        uses: actions/upload-artifact@v4
-        with:
-          name: revora-cloud-windows-x64-diagnostics
-          path: |
-            desktop/logs/*
-            desktop/reports/*
-            desktop/checksums/*
           if-no-files-found: error
 
   install-test:

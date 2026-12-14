@@ -68,7 +68,7 @@ GitHub Release.
 
 ## Install
 
-Installers are distributed as GitHub Actions artifacts (no GitHub Release exists yet). Each platform has a clean **user artifact** and a separate **diagnostics artifact**:
+Installers are distributed as GitHub Actions artifacts (no GitHub Release exists yet). Each platform publishes exactly one artifact:
 
 | Platform | User artifact | Contents (inside `installers/`) |
 |---|---|---|
@@ -76,7 +76,7 @@ Installers are distributed as GitHub Actions artifacts (no GitHub Release exists
 | macOS universal | `revora-cloud-macos-universal` | `Revora Cloud.dmg`, `Revora Cloud.app.zip`, `SHA256SUMS.txt` |
 | Linux x64 | `revora-cloud-linux-x64` | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage`, `SHA256SUMS.txt` |
 
-The artifact ZIP contains exactly one top-level folder, `installers/`. Extract the ZIP and **open that folder** - the ZIP itself is not the installer. Nothing else is included (no `desktop/`, logs, reports, JSON metadata or individual `.sha256` files). Artifacts are always downloaded as ZIP files. Logs, verification reports and per-file checksums live in the matching `-diagnostics` artifact. Verify the extracted files against `SHA256SUMS.txt` before installing.
+The artifact ZIP contains exactly one top-level folder, `installers/`. Extract the ZIP and **open that folder** - the ZIP itself is not the installer. Nothing else is included (no `desktop/`, logs, reports, JSON metadata or individual `.sha256` files). Artifacts are always downloaded as ZIP files. Logs, verification reports and per-file checksums stay in the workflow job log and are never uploaded as separate artifacts. Verify the extracted files against `SHA256SUMS.txt` before installing.
 
 ### Windows
 
@@ -94,7 +94,7 @@ Builds are currently **ad-hoc signed and not notarized**; the DMG background doe
 
 ### Linux
 
-- **DEB/RPM (recommended):** open the package in the software center, or run `sudo apt install ./revora-cloud.deb` / `sudo dnf install ./revora-cloud.rpm`. The package installs the executable, the icon and a **Revora Cloud** application-menu entry; launch from the menu. Packages do not create a desktop icon. Uninstall through the package manager.
+- **DEB/RPM (recommended):** open the package in the software center, or run `sudo apt install ./revora-cloud.deb` / `sudo dnf install ./revora-cloud.rpm`. The package installs the executable, the icon and an application-menu entry for Revora Cloud (the entry's `Name` is the package name, `revora-cloud`); launch from the menu. Packages do not create a desktop icon. Uninstall through the package manager.
 - **AppImage:** `chmod +x revora-cloud.AppImage && ./revora-cloud.AppImage`. It creates no menu entry by itself; use Gear Lever/AppImageLauncher if you want integration. Uninstall by deleting the file.
 
 See [desktop/README.md](../../desktop/README.md) and the per-platform guides in `desktop/docs/` for details.
@@ -142,13 +142,13 @@ The app uses the website's existing authentication, unchanged:
 
 The build system lives in [`desktop/`](../../desktop/README.md). Each workflow
 is manual (`workflow_dispatch`), uses `contents: read`, builds on a native
-runner, verifies every requested format, stages the user-facing downloads and
-uploads diagnostics separately with checksums, logs and a verification report.
+runner, verifies every requested format, stages the user-facing installers and
+uploads exactly one artifact per platform. Build logs, verification reports and
+per-file checksums stay in the job log.
 
 To get installers: push the branch (after approval), open Actions, choose a
-workflow, run it, and download the artifact (`revora-cloud-windows-x64`,
-`revora-cloud-macos-universal`, `revora-cloud-linux-x64`; diagnostics are in
-the `-diagnostics` artifacts).
+workflow, run it, and download its single artifact (`revora-cloud-windows-x64`,
+`revora-cloud-macos-universal` or `revora-cloud-linux-x64`).
 
 No automatic release or tag-triggered publishing exists. A GitHub Release can be
 added later as a separate approved process once the artifacts are proven.

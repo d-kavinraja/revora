@@ -47,12 +47,14 @@ PR titles (Conventional Commits).
 
 ### Changed
 
-- Desktop downloads are now split into clean user-facing artifacts (installers
-  plus `SHA256SUMS.txt`) and separate diagnostics artifacts; the macOS DMG uses
-  a Revora-branded background with Gatekeeper guidance, and Linux verification
-  now checks installed menu entries, icons and package removal. Installation
-  instructions were expanded in `docs/features/desktop-app.md` and
-  `desktop/docs/`.
+- Desktop downloads are now a single clean artifact per platform: one
+  `installers/` folder holding the canonical installers plus `SHA256SUMS.txt`.
+  Build logs, verification reports and per-file checksums stay in the workflow
+  job log instead of being uploaded separately; the macOS DMG uses a
+  Revora-branded background with Gatekeeper guidance, and Linux verification
+  now checks the installed package identity, menu entry, icons and package
+  removal. Installation instructions were expanded in
+  `docs/features/desktop-app.md` and `desktop/docs/`.
 - `README.md` quick start is now one ordered path (prerequisites, Compose or
   launcher, first-run administrator, provider key), with the duplicated installer
   section removed, the storage section retitled, and the documented frontend

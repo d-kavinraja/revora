@@ -87,20 +87,12 @@ jobs:
             --output "installers/macos/Revora Cloud.app.zip"
           python3 ./desktop/scripts/verify-build.py macos --staged-dir artifacts/macos --skip-native
 
+      # The only published artifact for this platform. Build logs, verification
+      # reports and per-file checksums stay in the job log and workspace and are
+      # never uploaded as a separate artifact.
       - name: Upload user-facing macOS installers
         uses: actions/upload-artifact@v4
         with:
           name: revora-cloud-macos-universal
           path: artifacts/macos
-          if-no-files-found: error
-
-      # Developer artifact: logs, reports and individual checksums stay here.
-      - name: Upload macOS diagnostics
-        uses: actions/upload-artifact@v4
-        with:
-          name: revora-cloud-macos-universal-diagnostics
-          path: |
-            desktop/logs/*
-            desktop/reports/*
-            desktop/checksums/*
           if-no-files-found: error

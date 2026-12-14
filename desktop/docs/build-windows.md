@@ -36,22 +36,19 @@ No action is needed unless the script's logic is replaced.
 
 ## Download and artifact layout
 
-The workflow uploads two ZIP artifacts:
+The workflow uploads exactly one ZIP artifact, **`revora-cloud-windows-x64`**,
+which contains exactly:
 
-- **`revora-cloud-windows-x64`** (user-facing) contains exactly:
+```text
+installers/
+├── Revora Cloud.msi
+└── SHA256SUMS.txt
+```
 
-  ```text
-  installers/
-  ├── Revora Cloud.msi
-  └── SHA256SUMS.txt
-  ```
-
-- `revora-cloud-windows-x64-diagnostics` contains the build log, the Pake
-  stderr log, the Pake result JSON, the verification report and the
-  individual `.sha256` files.
-
-GitHub delivers both as ZIP files. Extract the user artifact, **open the
-`installers/` folder**, and run the MSI - the ZIP is not the installer.
+GitHub delivers it as a ZIP. Extract it, **open the `installers/` folder**, and
+run the MSI - the ZIP is not the installer. The build log, Pake result JSON,
+verification report and per-file `.sha256` files stay on the runner and in the
+workflow job log; they are not part of the download.
 
 ## Install
 
