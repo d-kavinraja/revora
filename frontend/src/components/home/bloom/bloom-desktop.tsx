@@ -21,7 +21,7 @@ const PLATFORM_CARDS = [
     title: 'MSI installer.',
     body: (
       <>
-        A 64-bit MSI (<code>Revora Cloud.msi</code>) with Start Menu and Desktop
+        A 64-bit MSI (<code>Revora.Cloud.msi</code>) with Start Menu and Desktop
         shortcuts, installed and removed from Windows Settings like any other app.
       </>
     ),
@@ -34,8 +34,8 @@ const PLATFORM_CARDS = [
     title: 'DMG or app ZIP.',
     body: (
       <>
-        A universal app (<code>Revora Cloud.dmg</code> /{' '}
-        <code>Revora Cloud.app.zip</code>) for Apple silicon and Intel, with the
+        A universal app (<code>Revora.Cloud.dmg</code> /{' '}
+        <code>Revora.Cloud.app.zip</code>) for Apple silicon and Intel, with the
         Gatekeeper first-launch steps for this unsigned build.
       </>
     ),
@@ -108,6 +108,11 @@ export function BloomDesktop() {
           {published ? `Download ${DESKTOP_RELEASE.tag} →` : 'Desktop downloads →'}
         </Link>
         <Link href="/docs/desktop-downloads">Verify checksums →</Link>
+        {published ? (
+          <a href={DESKTOP_RELEASE.pageUrl} target="_blank" rel="noopener noreferrer">
+            Release notes →
+          </a>
+        ) : null}
         <Link href="/docs/desktop-troubleshooting">Troubleshooting →</Link>
       </div>
 

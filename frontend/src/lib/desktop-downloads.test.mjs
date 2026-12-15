@@ -15,10 +15,11 @@ const PREFIX = `${REPO}/releases/latest/download/`;
 const source = readFileSync(new URL('./desktop-downloads.ts', import.meta.url), 'utf8');
 const docsDir = new URL('../content/docs/', import.meta.url);
 
+// GitHub stores release asset names with unsafe characters replaced by dots.
 const installerFiles = [
-  'Revora Cloud.msi',
-  'Revora Cloud.dmg',
-  'Revora Cloud.app.zip',
+  'Revora.Cloud.msi',
+  'Revora.Cloud.dmg',
+  'Revora.Cloud.app.zip',
   'revora-cloud.deb',
   'revora-cloud.rpm',
   'revora-cloud.AppImage',
@@ -47,7 +48,8 @@ test('every asset uses the stable latest-release URL with an encoded filename', 
       `${asset.id}: must point at the Revora release assets`,
     );
   }
-  assert.ok(DESKTOP_ASSETS.some((asset) => asset.url.includes('%20')));
+  // The stored names contain only URL-safe characters, so nothing is encoded.
+  assert.ok(DESKTOP_ASSETS.every((asset) => !asset.url.includes('%')));
 });
 
 test('the checksum manifest is linked separately and is not an installer', () => {
@@ -67,6 +69,13 @@ test('platform groups expose every package with the primary first', () => {
   }
 });
 
+test('the v1.4.0 release is published and offers every asset', () => {
+  assert.equal(DESKTOP_RELEASE.tag, 'v1.4.0');
+  assert.equal(DESKTOP_RELEASE.version, '1.4.0');
+  assert.equal(DESKTOP_RELEASE.published, true);
+  assert.deepEqual(availableDesktopAssets(), [...DESKTOP_ASSETS]);
+});
+
 test('availability is gated by the release flag and never mutates the catalog', () => {
   const before = [...DESKTOP_ASSETS];
   if (DESKTOP_RELEASE.published) {
@@ -79,9 +88,19 @@ test('availability is gated by the release flag and never mutates the catalog', 
 
 test('release metadata is internally consistent', () => {
   assert.match(DESKTOP_RELEASE.tag, /^v\d+\.\d+\.\d+$/);
+  assert.equal(`v${DESKTOP_RELEASE.version}`, DESKTOP_RELEASE.tag);
   assert.equal(DESKTOP_RELEASE.pageUrl, `${REPO}/releases/tag/${DESKTOP_RELEASE.tag}`);
   assert.equal(DESKTOP_RELEASE.latestPageUrl, `${REPO}/releases/latest`);
   assert.equal(DESKTOP_RELEASE.checksumFile, 'SHA256SUMS.txt');
+});
+
+test('download URLs stay version-independent for future releases', () => {
+  // Only the displayed tag/version changes between releases; the asset URLs
+  // must keep using the stable latest-release prefix.
+  for (const asset of [...DESKTOP_ASSETS, { url: DESKTOP_CHECKSUM_URL }]) {
+    assert.ok(asset.url.startsWith(PREFIX), asset.url);
+    assert.ok(!asset.url.includes(DESKTOP_RELEASE.tag), 'asset URLs must not pin a tag');
+  }
 });
 
 test('no runtime GitHub API call is made to resolve downloads', () => {
@@ -112,8 +131,8 @@ test('documentation release links use only canonical asset filenames', () => {
 
 test('each platform guide links its own release assets', () => {
   const guides = {
-    'desktop-windows.md': ['Revora Cloud.msi'],
-    'desktop-macos.md': ['Revora Cloud.dmg', 'Revora Cloud.app.zip'],
+    'desktop-windows.md': ['Revora.Cloud.msi'],
+    'desktop-macos.md': ['Revora.Cloud.dmg', 'Revora.Cloud.app.zip'],
     'desktop-linux.md': ['revora-cloud.deb', 'revora-cloud.rpm', 'revora-cloud.AppImage'],
     'desktop-linux-debian.md': ['revora-cloud.deb'],
     'desktop-linux-rpm.md': ['revora-cloud.rpm'],

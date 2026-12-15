@@ -11,13 +11,13 @@ description: Download, verify, install, launch, sign in to, and uninstall Revora
 # Install on Windows
 
 Revora Cloud Desktop for Windows ships as a 64-bit MSI installer,
-`Revora Cloud.msi` (version 1.0.0), requiring a 64-bit Windows installation
+`Revora.Cloud.msi` (version 1.0.0), requiring a 64-bit Windows installation
 and administrator approval (UAC) to install.
 
 ## 1. Download and verify
 
 1. Download
-   [Revora Cloud.msi](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.msi)
+   [Revora.Cloud.msi](https://github.com/d-kavinraja/revora/releases/latest/download/Revora.Cloud.msi)
    and
    [SHA256SUMS.txt](https://github.com/d-kavinraja/revora/releases/latest/download/SHA256SUMS.txt)
    from the latest [GitHub Release](https://github.com/d-kavinraja/revora/releases/latest).
@@ -27,7 +27,7 @@ and administrator approval (UAC) to install.
 
 ## 2. Run the installer
 
-Double-click `Revora Cloud.msi` and accept the Windows UAC prompt
+Double-click `Revora.Cloud.msi` and accept the Windows UAC prompt
 (**Yes**) — the installer installs machine-wide under Program Files and
 creates:
 

@@ -9,20 +9,25 @@ import { REVORA } from './site.ts';
  * URL, so no GitHub API call is made at runtime: the links are plain constants
  * that work without JavaScript and without an API rate limit.
  *
- * Asset filenames must match the release assets exactly (including spaces -
- * the URL segment is percent-encoded). The release workflow attaches them from
- * `desktop/scripts/prepare-release.py`.
+ * Asset filenames must match the release assets exactly. GitHub stores them
+ * with unsafe characters replaced by dots (`Revora.Cloud.msi`, not
+ * `Revora Cloud.msi`), so always use the stored names. The release workflow
+ * attaches them from `desktop/scripts/prepare-release.py`.
+ *
+ * For a new release only this file changes: the displayed `tag`/`version` and
+ * `pageUrl` here, while every download URL stays on the stable
+ * `releases/latest/download/` prefix.
  */
 
 /** Repository release that ships the desktop installers. */
 export const DESKTOP_RELEASE = {
   tag: 'v1.4.0',
+  version: '1.4.0',
   /**
-   * True only once the release assets are published and verified. Until then
-   * the UI keeps offering the expiring Actions artifacts instead of dead
-   * release links.
+   * True now that the v1.4.0 assets are published and verified. When false the
+   * UI offers the expiring Actions artifacts instead of dead release links.
    */
-  published: false,
+  published: true,
   /** Newest release page, whatever its tag. */
   latestPageUrl: `${REVORA.github.repo}/releases/latest`,
   /** This release's notes page. */
@@ -51,30 +56,30 @@ const assetUrl = (file: string): string =>
 export const DESKTOP_ASSETS: readonly DesktopAsset[] = [
   {
     id: 'windows-msi',
-    file: 'Revora Cloud.msi',
+    file: 'Revora.Cloud.msi',
     label: 'Windows installer (MSI)',
     platform: 'Windows',
     format: 'MSI',
     primary: true,
-    url: assetUrl('Revora Cloud.msi'),
+    url: assetUrl('Revora.Cloud.msi'),
   },
   {
     id: 'macos-dmg',
-    file: 'Revora Cloud.dmg',
+    file: 'Revora.Cloud.dmg',
     label: 'macOS disk image (DMG)',
     platform: 'macOS',
     format: 'DMG',
     primary: true,
-    url: assetUrl('Revora Cloud.dmg'),
+    url: assetUrl('Revora.Cloud.dmg'),
   },
   {
     id: 'macos-app-zip',
-    file: 'Revora Cloud.app.zip',
+    file: 'Revora.Cloud.app.zip',
     label: 'macOS application (ZIP)',
     platform: 'macOS',
     format: 'ZIP',
     primary: false,
-    url: assetUrl('Revora Cloud.app.zip'),
+    url: assetUrl('Revora.Cloud.app.zip'),
   },
   {
     id: 'linux-deb',
@@ -116,8 +121,8 @@ export function desktopAssets(platform: DesktopPlatform): readonly DesktopAsset[
 }
 
 /**
- * Assets the UI may offer right now. Empty until the release is published so
- * no button points at an asset that does not exist yet.
+ * Assets the UI may offer right now. Empty while the release is unpublished, so
+ * no button ever points at an asset that does not exist yet.
  */
 export function availableDesktopAssets(): readonly DesktopAsset[] {
   return DESKTOP_RELEASE.published ? DESKTOP_ASSETS : [];
