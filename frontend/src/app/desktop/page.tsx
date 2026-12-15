@@ -50,17 +50,14 @@ export const metadata: Metadata = {
  * Public presentation page for the Revora Cloud Desktop installers.
  *
  * Download buttons come from `@/lib/desktop-downloads`: stable GitHub Release
- * asset URLs once the release is published, and the expiring Actions build
- * artifacts (clearly labelled) until then. Never hardcode a download URL here.
+ * asset URLs, rendered only while the release is published. Never hardcode a
+ * download URL or an installer filename here.
  */
 const PLATFORMS: ReadonlyArray<{
   name: string;
   platform: DesktopPlatform;
   icon: typeof FaWindows;
-  packages: readonly string[];
   facts: readonly string[];
-  buildHref: string;
-  artifact: string;
   guideHref: string;
   guideLabel: string;
 }> = [
@@ -68,10 +65,7 @@ const PLATFORMS: ReadonlyArray<{
     name: 'Windows',
     platform: 'Windows',
     icon: FaWindows,
-    packages: ['Revora Cloud.msi'],
     facts: ['64-bit (x64) MSI installer', 'Start Menu and Desktop shortcuts', 'Uninstall from Windows Settings'],
-    buildHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-windows.yml',
-    artifact: 'revora-cloud-windows-x64',
     guideHref: '/docs/desktop-windows',
     guideLabel: 'Windows installation guide',
   },
@@ -79,10 +73,7 @@ const PLATFORMS: ReadonlyArray<{
     name: 'macOS',
     platform: 'macOS',
     icon: FaApple,
-    packages: ['Revora Cloud.dmg', 'Revora Cloud.app.zip'],
     facts: ['Universal: Apple silicon + Intel', 'DMG or app ZIP install', 'Unsigned build — Gatekeeper steps included'],
-    buildHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-macos.yml',
-    artifact: 'revora-cloud-macos-universal',
     guideHref: '/docs/desktop-macos',
     guideLabel: 'macOS installation guide',
   },
@@ -90,10 +81,7 @@ const PLATFORMS: ReadonlyArray<{
     name: 'Linux',
     platform: 'Linux',
     icon: FaLinux,
-    packages: ['revora-cloud.deb', 'revora-cloud.rpm', 'revora-cloud.AppImage'],
     facts: ['DEB for Debian, Ubuntu, Mint, Pop!_OS', 'RPM for Fedora and RPM-based systems', 'AppImage portable option'],
-    buildHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-linux.yml',
-    artifact: 'revora-cloud-linux-x64',
     guideHref: '/docs/desktop-linux',
     guideLabel: 'Linux installation guides',
   },
@@ -132,7 +120,7 @@ export default function DesktopPage() {
             <Image src="/revora-logo.png" alt="Revora logo" width={52} height={52} />
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300">
               <Cloud size={13} aria-hidden="true" />
-              Available · v1.0.0
+              Available · {DESKTOP_RELEASE.tag}
             </span>
             {published ? (
               <a
@@ -168,9 +156,9 @@ export default function DesktopPage() {
                   <platform.icon size={30} aria-hidden="true" className="text-brand dark:text-[#90caf9]" />
                   <h3 className="mt-4 font-heading text-lg font-semibold tracking-tight">{platform.name}</h3>
                   <ul className="mt-3 space-y-1.5 text-sm leading-relaxed text-muted-foreground">
-                    {platform.packages.map((pkg) => (
-                      <li key={pkg}>
-                        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[13px] text-foreground">{pkg}</code>
+                    {desktopAssets(platform.platform).map((asset) => (
+                      <li key={asset.id}>
+                        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[13px] text-foreground">{asset.file}</code>
                       </li>
                     ))}
                   </ul>
@@ -201,22 +189,10 @@ export default function DesktopPage() {
                         </p>
                       </>
                     ) : (
-                      <>
-                        <a
-                          href={platform.buildHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={PRIMARY_LINK}
-                        >
-                          <Download size={15} aria-hidden="true" />
-                          Download via GitHub Actions
-                        </a>
-                        <p className="text-xs leading-relaxed text-muted-foreground">
-                          Latest successful build · artifact{' '}
-                          <code className="font-mono">{platform.artifact}</code>. Build artifacts
-                          expire; the GitHub Release download is being prepared.
-                        </p>
-                      </>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        The installer release is not published yet. The installation guide
+                        describes the packages that will be published.
+                      </p>
                     )}
                     <Link
                       href={platform.guideHref}

@@ -72,8 +72,8 @@ Installers are published as GitHub Release assets (the stable `releases/latest/d
 
 | Platform | Release assets |
 |---|---|
-| Windows x64 | `Revora Cloud.msi` |
-| macOS universal | `Revora Cloud.dmg`, `Revora Cloud.app.zip` |
+| Windows x64 | `Revora.Cloud.msi` |
+| macOS universal | `Revora.Cloud.dmg`, `Revora.Cloud.app.zip` |
 | Linux x64 | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage` |
 | All platforms | `SHA256SUMS.txt` (combined manifest) |
 
@@ -81,17 +81,17 @@ The release workflow attaches them from the platform artifacts; each artifact ZI
 
 ### Windows
 
-Extract the artifact and run `Revora Cloud.msi` (per-machine, elevation required). It installs to `Program Files\Revora Cloud` and creates Desktop and Start Menu shortcuts plus an uninstall entry. The MSI is not Authenticode-signed, so SmartScreen may show an unknown-publisher warning. Uninstall from Settings → Apps; the per-user WebView profile is kept.
+Extract the artifact and run `Revora.Cloud.msi` (per-machine, elevation required). It installs to `Program Files\Revora Cloud` and creates Desktop and Start Menu shortcuts plus an uninstall entry. The MSI is not Authenticode-signed, so SmartScreen may show an unknown-publisher warning. Uninstall from Settings → Apps; the per-user WebView profile is kept.
 
 ### macOS
 
 1. Extract the artifact ZIP.
-2. Open `Revora Cloud.dmg`.
+2. Open `Revora.Cloud.dmg`.
 3. Drag **Revora Cloud** into **Applications**.
 4. Eject the DMG.
 5. If macOS blocks the first launch: right-click the app → **Open**, or use **System Settings → Privacy & Security → Open Anyway**.
 
-Builds are currently **ad-hoc signed and not notarized**; the DMG background does not remove Gatekeeper warnings. `Revora Cloud.app.zip` is a secondary direct-launch option. Quit with Cmd+Q. Uninstall by deleting the app.
+Builds are currently **ad-hoc signed and not notarized**; the DMG background does not remove Gatekeeper warnings. `Revora.Cloud.app.zip` is a secondary direct-launch option. Quit with Cmd+Q. Uninstall by deleting the app.
 
 ### Linux
 
@@ -154,8 +154,11 @@ them automatically), run it if needed, and download its single artifact
 (`revora-cloud-windows-x64`, `revora-cloud-macos-universal` or
 `revora-cloud-linux-x64`).
 
-No tag-triggered release or publishing exists yet; a GitHub Release with public
-download assets is a separate, later approved phase.
+Version tags run `desktop-release.yml`: it validates the tag, reuses these
+workflows through `workflow_call`, assembles and verifies the installers, and
+publishes a GitHub Release after a second checksum verification (the `publish`
+job waits for the `desktop-release` environment approval when reviewers are
+configured). The v1.4.0 release is the first one published this way.
 
 ## Verification status
 

@@ -24,13 +24,15 @@ with a dock/taskbar presence, a desktop shortcut, and no browser tabs to manage.
 
 ## Availability
 
-**Status: Available** (version 1.0.0 builds, published as GitHub Release assets
-and described in [Downloads & checksums](/docs/desktop-downloads)).
+**Status: Available** - GitHub Release **v1.4.0** ships the desktop app (app
+version 1.0.0) as described in
+[Downloads & checksums](/docs/desktop-downloads) and
+[release notes](https://github.com/d-kavinraja/revora/releases/tag/v1.4.0).
 
 | Platform | Packages | Architecture | Install guide |
 |---|---|---|---|
-| Windows | `Revora Cloud.msi` | 64-bit (x64) | [Install on Windows](/docs/desktop-windows) |
-| macOS | `Revora Cloud.dmg`, `Revora Cloud.app.zip` | Universal (Apple silicon + Intel) | [Install on macOS](/docs/desktop-macos) |
+| Windows | `Revora.Cloud.msi` | 64-bit (x64) | [Install on Windows](/docs/desktop-windows) |
+| macOS | `Revora.Cloud.dmg`, `Revora.Cloud.app.zip` | Universal (Apple silicon + Intel) | [Install on macOS](/docs/desktop-macos) |
 | Linux (Debian-based) | `revora-cloud.deb` | 64-bit (x86_64) | [Debian, Ubuntu, Mint & Pop!_OS](/docs/desktop-linux-debian) |
 | Linux (RPM-based) | `revora-cloud.rpm` | 64-bit (x86_64) | [Fedora & RPM distributions](/docs/desktop-linux-rpm) |
 | Linux (portable) | `revora-cloud.AppImage` | 64-bit (x86_64) | [AppImage](/docs/desktop-linux-appimage) |

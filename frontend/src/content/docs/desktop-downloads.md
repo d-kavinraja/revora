@@ -16,20 +16,15 @@ so they keep working after a new version is published:
 
 | Platform | Download | Alternative |
 |---|---|---|
-| Windows (64-bit) | [Revora Cloud.msi](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.msi) | — |
-| macOS (universal) | [Revora Cloud.dmg](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.dmg) | [Revora Cloud.app.zip](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.app.zip) |
+| Windows (64-bit) | [Revora.Cloud.msi](https://github.com/d-kavinraja/revora/releases/latest/download/Revora.Cloud.msi) | — |
+| macOS (universal) | [Revora.Cloud.dmg](https://github.com/d-kavinraja/revora/releases/latest/download/Revora.Cloud.dmg) | [Revora.Cloud.app.zip](https://github.com/d-kavinraja/revora/releases/latest/download/Revora.Cloud.app.zip) |
 | Linux (64-bit) | [revora-cloud.deb](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.deb) | [revora-cloud.rpm](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.rpm), [revora-cloud.AppImage](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.AppImage) |
 | Checksums | [SHA256SUMS.txt](https://github.com/d-kavinraja/revora/releases/latest/download/SHA256SUMS.txt) | — |
 
 The release page also carries the release notes and installation links:
 [github.com/d-kavinraja/revora/releases/latest](https://github.com/d-kavinraja/revora/releases/latest).
-
-> [!NOTE]
-> If a download link answers `404`, the release with the installers is not
-> published yet. Until it is, the same installers are available as GitHub
-> Actions build artifacts of the latest successful desktop runs
-> (`revora-cloud-windows-x64`, `revora-cloud-macos-universal`,
-> `revora-cloud-linux-x64`). Those artifacts expire; release assets do not.
+The current release is **v1.4.0**:
+[release notes](https://github.com/d-kavinraja/revora/releases/tag/v1.4.0).
 
 ## Verify the download
 
@@ -42,10 +37,10 @@ download it again.
 In PowerShell, in the folder that contains the MSI and the manifest:
 
 ```powershell
-Get-FileHash ".\Revora Cloud.msi" -Algorithm SHA256
+Get-FileHash ".\Revora.Cloud.msi" -Algorithm SHA256
 ```
 
-Compare the `Hash` value with the `Revora Cloud.msi` line in
+Compare the `Hash` value with the `Revora.Cloud.msi` line in
 `SHA256SUMS.txt`.
 
 ### macOS
@@ -53,7 +48,7 @@ Compare the `Hash` value with the `Revora Cloud.msi` line in
 In Terminal, in the download folder:
 
 ```bash
-shasum -a 256 "Revora Cloud.dmg" "Revora Cloud.app.zip"
+shasum -a 256 "Revora.Cloud.dmg" "Revora.Cloud.app.zip"
 ```
 
 Compare each hash with the matching line in `SHA256SUMS.txt`.
@@ -85,9 +80,9 @@ SmartScreen or Gatekeeper globally to install Revora Cloud Desktop.
 
 ## Choosing the right package
 
-- **Windows:** `Revora Cloud.msi` (64-bit).
-- **macOS:** `Revora Cloud.dmg` for the standard install, or
-  `Revora Cloud.app.zip` if you prefer the application archive. Both contain
+- **Windows:** `Revora.Cloud.msi` (64-bit).
+- **macOS:** `Revora.Cloud.dmg` for the standard install, or
+  `Revora.Cloud.app.zip` if you prefer the application archive. Both contain
   the same universal app (Apple silicon and Intel).
 - **Linux:** `.deb` for Debian-based distributions, `.rpm` for Fedora and
   other RPM-based distributions, `.AppImage` for a portable single file. See

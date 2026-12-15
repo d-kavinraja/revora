@@ -16,15 +16,15 @@ app is version 1.0.0, bundle identifier `com.revora.cloud`, and its bundle
 declares a minimum system version of macOS 10.13. Two packages contain the
 same app — choose either:
 
-- `Revora Cloud.dmg` — standard disk-image installer.
-- `Revora Cloud.app.zip` — the application itself, archived.
+- `Revora.Cloud.dmg` — standard disk-image installer.
+- `Revora.Cloud.app.zip` — the application itself, archived.
 
 ## 1. Download and verify
 
 1. Download
-   [Revora Cloud.dmg](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.dmg)
+   [Revora.Cloud.dmg](https://github.com/d-kavinraja/revora/releases/latest/download/Revora.Cloud.dmg)
    (or
-   [Revora Cloud.app.zip](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.app.zip))
+   [Revora.Cloud.app.zip](https://github.com/d-kavinraja/revora/releases/latest/download/Revora.Cloud.app.zip))
    and
    [SHA256SUMS.txt](https://github.com/d-kavinraja/revora/releases/latest/download/SHA256SUMS.txt)
    from the latest [GitHub Release](https://github.com/d-kavinraja/revora/releases/latest).
@@ -34,19 +34,19 @@ same app — choose either:
 
 ## 2a. Install from the DMG
 
-1. Double-click `Revora Cloud.dmg` to open it.
+1. Double-click `Revora.Cloud.dmg` to open it.
 2. Drag **Revora Cloud.app** into the **Applications** folder.
 3. Eject the disk image.
 
 ## 2b. Install from the app ZIP
 
-1. Double-click `Revora Cloud.app.zip`. Finder extracts
+1. Double-click `Revora.Cloud.app.zip`. Finder extracts
    `Revora Cloud.app`.
 2. Drag **Revora Cloud.app** into **Applications**.
 
 > [!NOTE]
 > **No permission-changing command is needed for the ZIP.** The shipped
-> `Revora Cloud.app.zip` already stores the application executable
+> `Revora.Cloud.app.zip` already stores the application executable
 > (`Contents/MacOS/pake-revoracloud`) with executable permission (`0755`),
 > and Finder extraction preserves it. Do not run `chmod` on the app — there
 > is nothing to fix. If you extract with a third-party tool, make sure it
