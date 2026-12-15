@@ -37,7 +37,15 @@ test('every asset uses the stable latest-release URL with an encoded filename', 
   for (const asset of DESKTOP_ASSETS) {
     assert.equal(asset.url, PREFIX + encodeURIComponent(asset.file));
     assert.ok(!asset.url.includes(' '), `${asset.id}: URL must be encoded`);
-    assert.ok(!asset.url.includes('api.github.com'), `${asset.id}: no API URL`);
+    // Compare the parsed origin and path, not a substring of the URL: a
+    // substring check cannot prove which host a URL really points at.
+    const parsed = new URL(asset.url);
+    const repoUrl = new URL(REPO);
+    assert.equal(parsed.origin, repoUrl.origin, `${asset.id}: must be on GitHub`);
+    assert.ok(
+      parsed.pathname.startsWith(`${repoUrl.pathname}/releases/latest/download/`),
+      `${asset.id}: must point at the Revora release assets`,
+    );
   }
   assert.ok(DESKTOP_ASSETS.some((asset) => asset.url.includes('%20')));
 });
