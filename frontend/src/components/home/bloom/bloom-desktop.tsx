@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 
+import { DESKTOP_RELEASE, availableDesktopAssets } from '@/lib/desktop-downloads';
+
 import { ASSETS } from './assets';
 import { Split } from './bloom-split';
 
@@ -58,6 +60,8 @@ const PLATFORM_CARDS = [
 ] as const;
 
 export function BloomDesktop() {
+  const published = availableDesktopAssets().length > 0;
+  const downloadHref = published ? DESKTOP_RELEASE.latestPageUrl : '/desktop';
   return (
     <section className="setup" id="desktop">
       <div className="sq-field" data-count="12" aria-hidden="true" />
@@ -100,7 +104,9 @@ export function BloomDesktop() {
       </div>
 
       <div className="models-actions reveal">
-        <Link href="/desktop">Desktop downloads →</Link>
+        <Link href={downloadHref}>
+          {published ? `Download ${DESKTOP_RELEASE.tag} →` : 'Desktop downloads →'}
+        </Link>
         <Link href="/docs/desktop-downloads">Verify checksums →</Link>
         <Link href="/docs/desktop-troubleshooting">Troubleshooting →</Link>
       </div>

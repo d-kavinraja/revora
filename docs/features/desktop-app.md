@@ -68,15 +68,16 @@ GitHub Release.
 
 ## Install
 
-Installers are distributed as GitHub Actions artifacts (no GitHub Release exists yet). Each platform publishes exactly one artifact:
+Installers are published as GitHub Release assets (the stable `releases/latest/download/<filename>` links used by the website) and are also available as CI artifacts. Release assets:
 
-| Platform | User artifact | Contents (inside `installers/`) |
-|---|---|---|
-| Windows x64 | `revora-cloud-windows-x64` | `Revora Cloud.msi`, `SHA256SUMS.txt` |
-| macOS universal | `revora-cloud-macos-universal` | `Revora Cloud.dmg`, `Revora Cloud.app.zip`, `SHA256SUMS.txt` |
-| Linux x64 | `revora-cloud-linux-x64` | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage`, `SHA256SUMS.txt` |
+| Platform | Release assets |
+|---|---|
+| Windows x64 | `Revora Cloud.msi` |
+| macOS universal | `Revora Cloud.dmg`, `Revora Cloud.app.zip` |
+| Linux x64 | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage` |
+| All platforms | `SHA256SUMS.txt` (combined manifest) |
 
-The artifact ZIP contains exactly one top-level folder, `installers/`. Extract the ZIP and **open that folder** - the ZIP itself is not the installer. Nothing else is included (no `desktop/`, logs, reports, JSON metadata or individual `.sha256` files). Artifacts are always downloaded as ZIP files. Logs, verification reports and per-file checksums stay in the workflow job log and are never uploaded as separate artifacts. Verify the extracted files against `SHA256SUMS.txt` before installing.
+The release workflow attaches them from the platform artifacts; each artifact ZIP contains exactly one top-level folder, `installers/`, with the platform installers and that platform's `SHA256SUMS.txt` (same artifact names as before: `revora-cloud-windows-x64`, `revora-cloud-macos-universal`, `revora-cloud-linux-x64`). The ZIP itself is not the installer. Logs, verification reports and per-file checksums stay in the workflow job log and are never uploaded as separate artifacts. Verify every file against `SHA256SUMS.txt` before installing.
 
 ### Windows
 

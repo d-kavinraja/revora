@@ -1,0 +1,187 @@
+name: Desktop Release (Revora Cloud)
+
+# Builds the Windows, macOS and Linux desktop installers for a version tag and
+# publishes them as one GitHub Release.
+#
+# - Only vX.Y.Z tags are accepted, and the tag must point at a commit on main
+#   with a matching CHANGELOG section.
+# - The three platform builds are the existing desktop workflows, reused via
+#   workflow_call; the whole run fails if any platform fails.
+# - Publication is gated: the release starts as a draft, every uploaded asset
+#   is downloaded again and checked against SHA256SUMS.txt, and only then is
+#   the draft published. A published release is never overwritten; a leftover
+#   draft from a failed run is deleted and rebuilt.
+# - Manual re-runs: dispatch this workflow from the tag ref (Run workflow ->
+#   "Use workflow from": the tag). Dispatching from a branch is rejected.
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate tag and version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Validate the tag ref and its format
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::error::Run this workflow from the vX.Y.Z tag ref, not '$GITHUB_REF_NAME'"
+            exit 1
+          fi
+          TAG="$GITHUB_REF_NAME"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' is not vX.Y.Z"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Validate main ancestry and the changelog section
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${TAG}^{commit}" FETCH_HEAD; then
+            echo "::error::$TAG does not point at a commit on main"
+            exit 1
+          fi
+          if ! grep -Eq "^## \[$VERSION\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate the desktop configuration
+        run: |
+          python -m pip install --disable-pip-version-check jsonschema
+          python desktop/scripts/validate-config.py
+
+  build-windows:
+    name: Windows installers
+    needs: validate
+    uses: ./.github/workflows/desktop-windows.yml
+
+  build-macos:
+    name: macOS installers
+    needs: validate
+    uses: ./.github/workflows/desktop-macos.yml
+
+  build-linux:
+    name: Linux installers
+    needs: validate
+    uses: ./.github/workflows/desktop-linux.yml
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A protected environment (required reviewers) can gate publication from
+    # the repository settings; the draft release is the second gate.
+    environment: desktop-release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download the three platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: revora-cloud-*
+          path: release
+
+      - name: Assemble assets, verify checksums and build release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python desktop/scripts/prepare-release.py \
+            --input-dir release \
+            --output-dir release-assets \
+            --changelog CHANGELOG.md \
+            --tag "$TAG" \
+            --notes-output release-notes.md
+
+      - name: Reject a published release and clear a stale draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false; then
+            echo "::error::Release $TAG is already published; it is never overwritten"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Deleting the previous draft release for $TAG"
+            gh release delete "$TAG" --yes
+          fi
+
+      - name: Create the draft release and upload the assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --draft \
+            --title "Revora Cloud Desktop $TAG" --notes-file release-notes.md
+          cd release-assets
+          while IFS= read -r -d '' file; do
+            gh release upload "$TAG" "$file" --clobber
+          done < <(find . -maxdepth 1 -type f -print0)
+
+      - name: Re-download the uploaded assets and verify them
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(printf '%s\n' \
+            'Revora Cloud.app.zip' 'Revora Cloud.dmg' 'Revora Cloud.msi' \
+            'SHA256SUMS.txt' 'revora-cloud.AppImage' 'revora-cloud.deb' \
+            'revora-cloud.rpm' | sort)"
+          actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Unexpected release assets"
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+          mkdir verify
+          cd verify
+          gh release download "$TAG" --pattern '*'
+          if [ "$(find . -maxdepth 1 -type f | wc -l)" -ne 7 ]; then
+            echo "::error::Expected 7 downloaded assets"
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Publish the verified release
+        run: gh release edit "$TAG" --draft=false
