@@ -43,3 +43,8 @@ def verify_build():
 @pytest.fixture(scope="session")
 def stage_artifacts():
     return load_script("stage-artifacts.py")
+
+
+@pytest.fixture(scope="session")
+def prepare_release():
+    return load_script("prepare-release.py")

@@ -5,6 +5,13 @@ import { ArrowRight, Cloud, Download, HardDrive, ShieldCheck } from 'lucide-reac
 import { FaApple, FaLinux, FaWindows } from 'react-icons/fa6';
 
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import {
+  DESKTOP_CHECKSUM_URL,
+  DESKTOP_RELEASE,
+  availableDesktopAssets,
+  desktopAssets,
+  type DesktopPlatform,
+} from '@/lib/desktop-downloads';
 import { REVORA } from '@/lib/site';
 
 const description =
@@ -42,45 +49,63 @@ export const metadata: Metadata = {
 /**
  * Public presentation page for the Revora Cloud Desktop installers.
  *
- * Download buttons intentionally point at the GitHub Actions workflow pages:
- * the desktop builds are published as expiring Actions artifacts and there is
- * no permanent GitHub Release asset yet. Do not replace these with invented
- * release URLs. See /docs/desktop-downloads for the full explanation.
+ * Download buttons come from `@/lib/desktop-downloads`: stable GitHub Release
+ * asset URLs once the release is published, and the expiring Actions build
+ * artifacts (clearly labelled) until then. Never hardcode a download URL here.
  */
-const PLATFORMS = [
+const PLATFORMS: ReadonlyArray<{
+  name: string;
+  platform: DesktopPlatform;
+  icon: typeof FaWindows;
+  packages: readonly string[];
+  facts: readonly string[];
+  buildHref: string;
+  artifact: string;
+  guideHref: string;
+  guideLabel: string;
+}> = [
   {
     name: 'Windows',
+    platform: 'Windows',
     icon: FaWindows,
     packages: ['Revora Cloud.msi'],
     facts: ['64-bit (x64) MSI installer', 'Start Menu and Desktop shortcuts', 'Uninstall from Windows Settings'],
-    downloadHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-windows.yml',
+    buildHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-windows.yml',
     artifact: 'revora-cloud-windows-x64',
     guideHref: '/docs/desktop-windows',
     guideLabel: 'Windows installation guide',
   },
   {
     name: 'macOS',
+    platform: 'macOS',
     icon: FaApple,
     packages: ['Revora Cloud.dmg', 'Revora Cloud.app.zip'],
     facts: ['Universal: Apple silicon + Intel', 'DMG or app ZIP install', 'Unsigned build — Gatekeeper steps included'],
-    downloadHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-macos.yml',
+    buildHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-macos.yml',
     artifact: 'revora-cloud-macos-universal',
     guideHref: '/docs/desktop-macos',
     guideLabel: 'macOS installation guide',
   },
   {
     name: 'Linux',
+    platform: 'Linux',
     icon: FaLinux,
     packages: ['revora-cloud.deb', 'revora-cloud.rpm', 'revora-cloud.AppImage'],
     facts: ['DEB for Debian, Ubuntu, Mint, Pop!_OS', 'RPM for Fedora and RPM-based systems', 'AppImage portable option'],
-    downloadHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-linux.yml',
+    buildHref: 'https://github.com/d-kavinraja/revora/actions/workflows/desktop-linux.yml',
     artifact: 'revora-cloud-linux-x64',
     guideHref: '/docs/desktop-linux',
     guideLabel: 'Linux installation guides',
   },
-] as const;
+];
+
+const PRIMARY_LINK =
+  'inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-brand-solid px-5 text-sm font-semibold text-brand-foreground shadow-sm transition-all hover:bg-brand-solid-hover hover:shadow-md active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background';
+const SECONDARY_LINK =
+  'inline-flex min-h-9 w-full items-center justify-center gap-2 rounded-full border border-border bg-card px-4 text-[13px] font-semibold text-foreground transition-colors hover:border-brand/40 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:border-[#90caf9]/35 dark:bg-white/[0.06]';
 
 export default function DesktopPage() {
+  const published = availableDesktopAssets().length > 0;
   return (
     <div className="min-h-dvh bg-background text-foreground">
       <header className="border-b border-border">
@@ -109,6 +134,16 @@ export default function DesktopPage() {
               <Cloud size={13} aria-hidden="true" />
               Available · v1.0.0
             </span>
+            {published ? (
+              <a
+                href={DESKTOP_RELEASE.pageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-semibold text-brand-solid underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:text-[#90caf9]"
+              >
+                Release notes ({DESKTOP_RELEASE.tag})
+              </a>
+            ) : null}
           </div>
           <h1 id="desktop-title" className="mt-6 max-w-3xl font-heading text-4xl font-semibold leading-tight tracking-tight text-[#0d47a1] sm:text-5xl dark:text-[#e3f2fd]">
             Revora Cloud Desktop
@@ -148,20 +183,41 @@ export default function DesktopPage() {
                     ))}
                   </ul>
                   <div className="mt-6 space-y-3">
-                    <a
-                      href={platform.downloadHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-brand-solid px-5 text-sm font-semibold text-brand-foreground shadow-sm transition-all hover:bg-brand-solid-hover hover:shadow-md active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                    >
-                      <Download size={15} aria-hidden="true" />
-                      Download via GitHub Actions
-                    </a>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      Latest successful build · artifact{' '}
-                      <code className="font-mono">{platform.artifact}</code>. Build artifacts
-                      expire — a permanent Release download is planned.
-                    </p>
+                    {published ? (
+                      <>
+                        {desktopAssets(platform.platform).map((asset, index) => (
+                          <a
+                            key={asset.id}
+                            href={asset.url}
+                            className={index === 0 ? PRIMARY_LINK : SECONDARY_LINK}
+                          >
+                            <Download size={15} aria-hidden="true" />
+                            {index === 0 ? `Download for ${platform.name}` : asset.label}
+                          </a>
+                        ))}
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          GitHub Release {DESKTOP_RELEASE.tag} · verify against{' '}
+                          <code className="font-mono">SHA256SUMS.txt</code>.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <a
+                          href={platform.buildHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={PRIMARY_LINK}
+                        >
+                          <Download size={15} aria-hidden="true" />
+                          Download via GitHub Actions
+                        </a>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          Latest successful build · artifact{' '}
+                          <code className="font-mono">{platform.artifact}</code>. Build artifacts
+                          expire; the GitHub Release download is being prepared.
+                        </p>
+                      </>
+                    )}
                     <Link
                       href={platform.guideHref}
                       className="group inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-brand-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:text-[#90caf9]"
@@ -191,13 +247,23 @@ export default function DesktopPage() {
             and macOS Gatekeeper warnings are expected; each guide covers the safe
             per-app approval steps without disabling those protections globally.
           </p>
-          <Link
-            href="/docs/desktop-downloads"
-            className="group mt-4 inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-brand-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:text-[#90caf9]"
-          >
-            Downloads &amp; checksum verification
-            <ArrowRight size={15} aria-hidden="true" className="transition-transform group-hover:translate-x-0.5" />
-          </Link>
+          <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <Link
+              href="/docs/desktop-downloads"
+              className="group inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-brand-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:text-[#90caf9]"
+            >
+              Downloads &amp; checksum verification
+              <ArrowRight size={15} aria-hidden="true" className="transition-transform group-hover:translate-x-0.5" />
+            </Link>
+            {published ? (
+              <a
+                href={DESKTOP_CHECKSUM_URL}
+                className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-brand-solid underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:text-[#90caf9]"
+              >
+                SHA256SUMS.txt
+              </a>
+            ) : null}
+          </div>
         </section>
 
         <section aria-labelledby="revora-local" className="mt-10 rounded-2xl border border-amber-500/40 bg-amber-500/[0.06] p-6 sm:p-8">

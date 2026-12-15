@@ -43,11 +43,14 @@ than one format:
 
 ## Before you install
 
-1. Download the `revora-cloud-linux-x64` artifact from the latest successful
-   run of the [Desktop Linux workflow](https://github.com/d-kavinraja/revora/actions/workflows/desktop-linux.yml)
-   (see the [expiry note](/docs/desktop-downloads)).
-2. Extract the ZIP and verify the package with `sha256sum -c SHA256SUMS.txt`
-   in the extracted `installers` folder, as shown in
+1. Download the package for your family from the latest
+   [GitHub Release](https://github.com/d-kavinraja/revora/releases/latest):
+   [revora-cloud.deb](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.deb),
+   [revora-cloud.rpm](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.rpm) or
+   [revora-cloud.AppImage](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.AppImage),
+   plus `SHA256SUMS.txt`.
+2. Verify the package with `sha256sum -c SHA256SUMS.txt` next to the
+   downloaded manifest, as shown in
    [Downloads & checksums](/docs/desktop-downloads).
 3. Follow exactly one guide below.
 

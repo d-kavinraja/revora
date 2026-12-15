@@ -24,8 +24,8 @@ with a dock/taskbar presence, a desktop shortcut, and no browser tabs to manage.
 
 ## Availability
 
-**Status: Available** (version 1.0.0 builds, produced by the desktop GitHub
-Actions workflows described in [Downloads & checksums](/docs/desktop-downloads)).
+**Status: Available** (version 1.0.0 builds, published as GitHub Release assets
+and described in [Downloads & checksums](/docs/desktop-downloads)).
 
 | Platform | Packages | Architecture | Install guide |
 |---|---|---|---|

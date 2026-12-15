@@ -21,12 +21,14 @@ same app — choose either:
 
 ## 1. Download and verify
 
-1. Open the [Desktop macOS workflow](https://github.com/d-kavinraja/revora/actions/workflows/desktop-macos.yml)
-   and download the `revora-cloud-macos-universal` artifact from the latest
-   successful run.
-2. Extract the ZIP. You will find `installers/Revora Cloud.dmg`,
-   `installers/Revora Cloud.app.zip`, and `installers/SHA256SUMS.txt`.
-3. (Recommended) Verify the checksums as shown in
+1. Download
+   [Revora Cloud.dmg](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.dmg)
+   (or
+   [Revora Cloud.app.zip](https://github.com/d-kavinraja/revora/releases/latest/download/Revora%20Cloud.app.zip))
+   and
+   [SHA256SUMS.txt](https://github.com/d-kavinraja/revora/releases/latest/download/SHA256SUMS.txt)
+   from the latest [GitHub Release](https://github.com/d-kavinraja/revora/releases/latest).
+2. (Recommended) Verify the checksums as shown in
    [Downloads & checksums](/docs/desktop-downloads). If a hash does not
    match `SHA256SUMS.txt`, re-download instead of installing.
 
