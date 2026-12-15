@@ -13,7 +13,8 @@ This script is the release gate before a GitHub Release is created:
   installers plus its platform manifest (nothing else, no subdirectories);
 - every platform manifest must list exactly that platform's installers, must
   not list itself, and every recorded SHA-256 must match the file;
-- the canonical installers are copied to one output directory and a combined
+- the canonical installers are copied to one output directory under the names
+  GitHub stores for release assets (spaces become dots) and a combined
   ``SHA256SUMS.txt`` is written with exactly one entry per installer (never an
   entry for the manifest itself) and verified immediately;
 - with ``--changelog``/``--tag``/``--notes-output`` the release notes are
@@ -44,6 +45,22 @@ INSTALLERS_DIR = "installers"
 CHECKSUM_NAME = "SHA256SUMS.txt"
 MANIFEST_LINE = re.compile(r"^([0-9a-f]{64}) [ *](.+)$")
 TAG_FORMAT = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+UNSAFE_ASSET_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def release_asset_name(source_name: str) -> str:
+    """The name GitHub stores for an uploaded release asset.
+
+    GitHub sanitizes asset names: every run of characters outside
+    ``[A-Za-z0-9._-]`` becomes one dot. The v1.4.0 release proved it -
+    ``Revora Cloud.msi`` was published as ``Revora.Cloud.msi`` - and the
+    release workflow compares against the stored names, so the manifest must
+    be written with them too.
+    """
+    normalized = UNSAFE_ASSET_CHARS.sub(".", source_name).strip(".")
+    if not normalized:
+        raise ValueError(f"asset name {source_name!r} normalizes to nothing")
+    return normalized
 
 NOTES_FOOTER = """
 ---
@@ -58,17 +75,17 @@ line before installing:
 # Linux
 sha256sum -c SHA256SUMS.txt
 # macOS
-shasum -a 256 "Revora Cloud.dmg"
+shasum -a 256 "Revora.Cloud.dmg"
 # Windows (PowerShell)
-Get-FileHash ".\\Revora Cloud.msi" -Algorithm SHA256
+Get-FileHash ".\\Revora.Cloud.msi" -Algorithm SHA256
 ```
 
 ## Supported platforms
 
 | Platform | Assets |
 |---|---|
-| Windows (64-bit) | `Revora Cloud.msi` |
-| macOS (universal: Apple silicon and Intel) | `Revora Cloud.dmg`, `Revora Cloud.app.zip` |
+| Windows (64-bit) | `Revora.Cloud.msi` |
+| macOS (universal: Apple silicon and Intel) | `Revora.Cloud.dmg`, `Revora.Cloud.app.zip` |
 | Linux (64-bit) | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage` |
 
 Installation and uninstallation guides: <https://github.com/d-kavinraja/revora/blob/main/frontend/src/content/docs/desktop-overview.md>
@@ -187,12 +204,21 @@ def main(argv: list[str] | None = None) -> int:
     if bool(args.changelog) != bool(args.notes_output) or (args.notes_output and not args.tag):
         fail("--changelog, --tag and --notes-output must be used together")
 
-    sources: dict[str, Path] = {}
+    build_files: dict[str, Path] = {}
     for artifact, expected in ARTIFACTS.items():
         for name in expected:
-            if name in sources:
+            if name in build_files:
                 fail(f"{name} appears in more than one artifact")
-            sources[name] = verify_platform(args.input_dir, artifact, expected) / name
+            build_files[name] = verify_platform(args.input_dir, artifact, expected) / name
+
+    # The release stores the sanitized names (spaces become dots), so the
+    # copied assets and the combined manifest use exactly those names.
+    sources: dict[str, Path] = {}
+    for name, path in build_files.items():
+        release_name = release_asset_name(name)
+        if release_name in sources:
+            fail(f"{name} and another asset both normalize to {release_name}")
+        sources[release_name] = path
 
     output = args.output_dir
     if output.exists():
@@ -208,7 +234,9 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest_lines = [f"{sha256(output / name)}  {name}" for name in sorted(sources)]
     manifest = output / CHECKSUM_NAME
-    manifest.write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    # LF only: sha256sum -c treats a trailing carriage return as part of the
+    # file name, so a Windows-generated manifest would fail on every line.
+    manifest.write_text("\n".join(manifest_lines) + "\n", encoding="utf-8", newline="\n")
 
     recorded = parse_manifest(manifest)
     if set(recorded) != set(sources):
@@ -219,7 +247,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.notes_output:
         notes = changelog_section(args.changelog, args.tag)
-        args.notes_output.write_text(f"# Revora Cloud Desktop {args.tag}\n\n{notes}\n{NOTES_FOOTER}", encoding="utf-8")
+        args.notes_output.write_text(
+            f"# Revora Cloud Desktop {args.tag}\n\n{notes}\n{NOTES_FOOTER}",
+            encoding="utf-8",
+            newline="\n",
+        )
 
     print(f"Release assets ready in {output}: {len(sources)} installers + {CHECKSUM_NAME}")
     for line in manifest_lines:

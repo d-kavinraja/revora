@@ -337,8 +337,11 @@ def test_release_assets_are_the_six_installers_and_one_manifest():
         "revora-cloud.rpm",
     ]
     text = release_text()
-    for name in names + ["SHA256SUMS.txt"]:
-        assert name in text
+    # GitHub stores asset names with unsafe characters (spaces) as dots.
+    normalized = [re.sub(r"[^A-Za-z0-9._-]+", ".", name).strip(".") for name in names]
+    for name in normalized + ["SHA256SUMS.txt"]:
+        assert name in text, name
+    assert "Revora Cloud.msi" not in text
     script = (REPO_ROOT / "desktop" / "scripts" / "prepare-release.py").read_text(encoding="utf-8")
     assert 'CHECKSUM_NAME = "SHA256SUMS.txt"' in script
     # The combined manifest is built from the installer names only, so it can
