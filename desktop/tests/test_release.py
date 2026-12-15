@@ -67,25 +67,67 @@ def test_valid_artifacts_produce_the_release_manifest(prepare_release, tmp_path)
         == 0
     )
 
-    expected = set(payloads) | {"SHA256SUMS.txt"}
+    # GitHub stores sanitized asset names, so the release copies use them.
+    released = {name.replace(" ", "."): data for name, data in payloads.items()}
+    expected = set(released) | {"SHA256SUMS.txt"}
     assert {p.name for p in output.iterdir()} == expected
-    for name, data in payloads.items():
+    for name, data in released.items():
         assert (output / name).read_bytes() == data
 
-    lines = (output / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
+    raw_manifest = (output / "SHA256SUMS.txt").read_bytes()
+    assert b"\r" not in raw_manifest, "sha256sum -c rejects CRLF manifests"
+    lines = raw_manifest.decode("utf-8").splitlines()
     assert len(lines) == 6
     recorded = dict(reversed(line.split("  ", 1)) for line in lines)
-    assert set(recorded) == set(payloads)
+    assert set(recorded) == set(released)
     assert "SHA256SUMS.txt" not in recorded
     for name, value in recorded.items():
-        assert value == digest(payloads[name])
+        assert value == digest(released[name])
 
     text = notes.read_text(encoding="utf-8")
     assert "Revora Cloud Desktop v1.4.0" in text
     assert "Revora Cloud Desktop installers." in text
+    assert "Revora.Cloud.msi" in text
     assert "Known limitations" in text
     assert "unsigned" in text and "not notarized" in text
     assert "Revora Local" in text
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ("Revora Cloud.msi", "Revora.Cloud.msi"),
+        ("Revora Cloud.dmg", "Revora.Cloud.dmg"),
+        ("Revora Cloud.app.zip", "Revora.Cloud.app.zip"),
+        ("revora-cloud.deb", "revora-cloud.deb"),
+        ("revora-cloud.rpm", "revora-cloud.rpm"),
+        ("revora-cloud.AppImage", "revora-cloud.AppImage"),
+        ("SHA256SUMS.txt", "SHA256SUMS.txt"),
+    ],
+)
+def test_release_asset_names_match_github_normalization(prepare_release, source, expected):
+    """GitHub replaces unsafe characters (spaces) with dots on upload."""
+    assert prepare_release.release_asset_name(source) == expected
+
+
+def test_colliding_normalized_asset_names_fail(prepare_release, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        prepare_release,
+        "ARTIFACTS",
+        {"revora-cloud-windows-x64": ("Revora Cloud.msi", "Revora.Cloud.msi")},
+    )
+    installers = tmp_path / "release" / "revora-cloud-windows-x64" / "installers"
+    installers.mkdir(parents=True)
+    lines = []
+    for name in ("Revora Cloud.msi", "Revora.Cloud.msi"):
+        data = name.encode()
+        (installers / name).write_bytes(data)
+        lines.append(f"{digest(data)}  {name}")
+    (installers / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as excinfo:
+        prepare_release.main(["--input-dir", str(tmp_path / "release"), "--output-dir", str(tmp_path / "assets")])
+    assert excinfo.value.code == 1
 
 
 def test_rerun_cleans_the_output_directory(prepare_release, tmp_path):

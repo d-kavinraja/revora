@@ -164,8 +164,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # GitHub stores asset names with the non-safe characters replaced by
+          # dots (spaces included), so compare against the stored names.
           expected="$(printf '%s\n' \
-            'Revora Cloud.app.zip' 'Revora Cloud.dmg' 'Revora Cloud.msi' \
+            'Revora.Cloud.app.zip' 'Revora.Cloud.dmg' 'Revora.Cloud.msi' \
             'SHA256SUMS.txt' 'revora-cloud.AppImage' 'revora-cloud.deb' \
             'revora-cloud.rpm' | sort)"
           actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
