@@ -346,9 +346,12 @@ export function Sidebar() {
             // upgrade path to GitHub stays one click away.
             <div data-local-workspace-badge className="mb-2 rounded-lg border border-border bg-surface-2/60 px-2.5 py-2">
               <div className={`flex items-center gap-2 ${collapsed ? 'justify-center' : ''}`}>
+                {/* A 28px tile inset inside a 12px-radius badge reads as a pill
+                    unless its own radius is the nested value:
+                    12px outer - 7.6px inset ~= 4.4px. */}
                 <span
                   aria-hidden="true"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4.4px] bg-brand/10 text-brand"
                 >
                   <HardDrive size={14} />
                 </span>

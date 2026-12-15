@@ -5,6 +5,7 @@ import { ArrowRight, Cloud, Download, HardDrive, ShieldCheck } from 'lucide-reac
 import { FaApple, FaLinux, FaWindows } from 'react-icons/fa6';
 
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { DotBackground } from '@/components/layout/dot-background';
 import {
   DESKTOP_CHECKSUM_URL,
   DESKTOP_RELEASE,
@@ -95,11 +96,16 @@ const SECONDARY_LINK =
 export default function DesktopPage() {
   const published = availableDesktopAssets().length > 0;
   return (
-    <div className="min-h-dvh bg-background text-foreground">
-      <header className="border-b border-border">
+    <div className="relative min-h-dvh bg-background text-foreground">
+      {/* Same dotted survey canvas as the signed-in app, so the public
+          desktop page reads as part of Revora rather than a detached sheet. */}
+      <DotBackground />
+      <header className="relative z-10 border-b border-border">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
           <Link href="/" className="inline-flex items-center gap-2.5 font-heading text-base font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60">
-            <Image src="/revora-logo.png" alt="" width={28} height={28} />
+            {/* The logo PNG carries transparent padding: nudge the box so the
+                visible mark, not the file edge, lines up with #desktop-title. */}
+            <Image src="/revora-logo.png" alt="" width={28} height={28} className="ml-[-4.8px]" />
             Revora
           </Link>
           <nav aria-label="Desktop page" className="flex items-center gap-4 text-sm font-medium">
@@ -114,7 +120,7 @@ export default function DesktopPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-5 pb-20 sm:px-8">
+      <main className="relative z-10 mx-auto max-w-6xl px-5 pb-20 sm:px-8">
         <section aria-labelledby="desktop-title" className="pt-12 sm:pt-16">
           <div className="flex flex-wrap items-center gap-3">
             <Image src="/revora-logo.png" alt="Revora logo" width={52} height={52} />
@@ -213,7 +219,7 @@ export default function DesktopPage() {
             <ShieldCheck size={20} aria-hidden="true" className="text-brand dark:text-[#90caf9]" />
             Verify before you install
           </h2>
-          <p className="mt-3 max-w-[72ch] text-sm leading-relaxed text-muted-foreground">
+          <p className="mt-3 max-w-[56ch] text-sm leading-relaxed text-muted-foreground">
             Every artifact ZIP contains its installers in an{' '}
             <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[13px] text-foreground">installers/</code>{' '}
             folder with a <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[13px] text-foreground">SHA256SUMS.txt</code>{' '}
@@ -248,11 +254,11 @@ export default function DesktopPage() {
             <h2 id="revora-local" className="font-heading text-lg font-semibold tracking-tight">
               Revora Local
             </h2>
-            <span className="rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-700 ring-1 ring-amber-500/35 dark:text-amber-200">
+            <span className="rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-500/35 dark:text-amber-200">
               Planning and development
             </span>
           </div>
-          <p className="mt-3 max-w-[72ch] text-sm leading-relaxed text-muted-foreground">
+          <p className="mt-3 max-w-[56ch] text-sm leading-relaxed text-muted-foreground">
             Revora Local is a separate, future local-first application experience
             for local execution and local repository workflows. It is under
             planning and development: there is <strong className="text-foreground">no Revora Local download</strong>{' '}

@@ -216,13 +216,21 @@ test('model icons never ship a Hugging Face family mark', () => {
 });
 
 // Hydration safety: the only pre-hydration DOM write is the theme boot script,
-// which applies the persisted theme class before first paint (no flash). The
-// layout never consults the system color scheme before hydration.
-test('the root layout only applies the stored theme before hydration', () => {
+// which applies the resolved theme class before first paint (no flash, no
+// theme-color mismatch). Resolution order: stored value, else the OS
+// preference via matchMedia, else dark. ThemeProvider re-syncs the store after
+// hydration so React state and the selector agree.
+test('the root layout resolves the stored theme or OS preference before hydration', () => {
   assert.match(rootLayout, /<html lang="en" suppressHydrationWarning>/);
   assert.match(rootLayout, /THEME_BOOT_SCRIPT/);
   assert.match(rootLayout, /localStorage\.getItem\(isAdmin \? "revora-admin-theme" : "revora-theme"\)/);
-  assert.doesNotMatch(rootLayout, /window\.matchMedia/);
+  assert.match(rootLayout, /prefers-color-scheme: light/);
+  assert.match(rootLayout, /theme-color/);
+  assert.match(rootLayout, /#f4f6fb/);
+  assert.match(rootLayout, /#0a1020/);
+  // The store's initial theme must stay render-stable (dark) so SSR and the
+  // first client render agree; the OS preference is applied post-hydration.
+  assert.match(themeStore, /theme: 'dark'/);
   // Keep the boot script inside the hydration root. In <head> React can recreate
   // it client-side, which logs "Encountered a script tag while rendering React".
   assert.doesNotMatch(rootLayout, /<head[\s>]/);
