@@ -55,7 +55,7 @@
     "eslint-config-next": "16.5.1",
     "playwright": "^1.65.1",
     "tailwindcss": "^4",
-    "typescript": "^7"
+    "typescript": "^6"
   },
   "overrides": {
     "dompurify": "^3.4.17",
