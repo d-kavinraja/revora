@@ -157,8 +157,18 @@ class TokenManager:
         model: str | None = None,
         api_key_id: str | None = None,
         repo_id: str | None = None,
+        *,
+        include_usage_counts: bool = False,
     ) -> dict:
-        query = select(LlmTokenUsage).where(LlmTokenUsage.user_id == user_id)
+        dimensions = (LlmTokenUsage.provider, LlmTokenUsage.model, LlmTokenUsage.feature)
+        query = select(
+            *dimensions,
+            func.sum(LlmTokenUsage.total_cost_usd).label("total_cost_usd"),
+            func.sum(LlmTokenUsage.total_tokens).label("total_tokens"),
+            func.sum(LlmTokenUsage.input_tokens).label("input_tokens"),
+            func.sum(LlmTokenUsage.output_tokens).label("output_tokens"),
+            func.count().label("request_count"),
+        ).where(LlmTokenUsage.user_id == user_id)
         if start:
             query = query.where(LlmTokenUsage.created_at >= start)
         if end:
@@ -166,30 +176,40 @@ class TokenManager:
 
         query = self._apply_filters(query, provider, model, api_key_id, repo_id)
 
-        result = await db.execute(query)
-        records = list(result.scalars().all())
+        result = await db.execute(query.group_by(*dimensions))
 
         by_provider = {}
         by_model = {}
         by_feature = {}
         total_cost = 0.0
         total_tokens = 0
+        input_tokens = output_tokens = request_count = 0
 
-        for r in records:
+        for r in result:
             total_cost += r.total_cost_usd
             total_tokens += r.total_tokens
+            input_tokens += r.input_tokens
+            output_tokens += r.output_tokens
+            request_count += r.request_count
 
             by_provider[r.provider] = by_provider.get(r.provider, 0) + r.total_cost_usd
             by_model[r.model] = by_model.get(r.model, 0) + r.total_cost_usd
             by_feature[r.feature] = by_feature.get(r.feature, 0) + r.total_cost_usd
 
-        return {
+        breakdown = {
             "total_cost_usd": round(total_cost, 6),
             "total_tokens": total_tokens,
             "by_provider": by_provider,
             "by_model": by_model,
             "by_feature": by_feature,
         }
+        if include_usage_counts:
+            breakdown.update(
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                request_count=request_count,
+            )
+        return breakdown
 
     async def get_total_cost(
         self,
