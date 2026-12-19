@@ -76,7 +76,7 @@ def test_workflow_builds_on_the_required_runner(filename, expected):
     job = find_job(document, build_script)
     assert job["runs-on"] == runner
     text = json.dumps(job)
-    assert "actions/checkout@v4" in text
+    assert "actions/checkout@v7" in text
     assert "bootstrap-pake" in text
     assert build_script in text
     assert "verify-build.py" in text
