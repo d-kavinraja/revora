@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -57,9 +58,9 @@ def _parse_period(
 async def get_usage_summary(
     period: str = Query("month", pattern="^(today|week|month|custom)$"),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -99,9 +100,9 @@ async def get_usage_summary(
 async def get_usage_trend(
     days: int = Query(30, ge=1, le=365),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -151,9 +152,9 @@ async def get_usage_trend(
 async def get_usage_breakdown(
     period: str = Query("month", pattern="^(today|week|month|custom)$"),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -171,9 +172,9 @@ async def get_usage_records(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
