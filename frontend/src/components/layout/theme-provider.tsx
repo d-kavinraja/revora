@@ -89,6 +89,11 @@ export function ThemeProvider({
   useEffect(() => {
     if (!preferencesHydrated || isAdmin) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    // First visit (nothing stored): follow the OS preference. The boot script
+    // already painted this choice; this aligns the store and the selector.
+    if (!localStorage.getItem('revora-theme')) {
+      useThemeStore.getState().setTheme(mq.matches ? 'dark' : 'light');
+    }
     const handler = (e: MediaQueryListEvent) => {
       const stored = localStorage.getItem('revora-theme');
       if (!stored) {

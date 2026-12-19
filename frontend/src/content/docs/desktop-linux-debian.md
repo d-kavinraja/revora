@@ -22,9 +22,10 @@ were not individually tested. For other families, see
 
 - A 64-bit Debian-based system with `apt` and an internet connection (for
   dependencies).
-- The `revora-cloud-linux-x64` artifact downloaded and extracted — see
+- [revora-cloud.deb](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.deb)
+  downloaded from the latest GitHub Release, with its `SHA256SUMS.txt` — see
   [Downloads & checksums](/docs/desktop-downloads). The commands below run
-  in the extracted `installers` folder containing `revora-cloud.deb`.
+  in the folder containing the downloaded `revora-cloud.deb`.
 
 The package declares these dependencies, which `apt` resolves automatically
 when you install the local `.deb` file: `curl`, `wget`,

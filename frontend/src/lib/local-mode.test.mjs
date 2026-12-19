@@ -273,10 +273,16 @@ test('docs accessibility, search and TOC findings stay fixed', () => {
   // Esc at the dialog level, not only on the input.
   assert.match(search, /onKeyDown=\{\(event: KeyboardEvent\)/);
   // Keyboard-scrollable overflow containers.
-  assert.match(article, /role="region"\s+aria-label="Data table"|aria-label="Data table"/);
+  // Table regions are named from their header cells ("Table: A, B"), with a
+  // numeric suffix when a page repeats the same header signature.
+  assert.match(article, /role="region"\s+aria-label=\{label\}/);
+  assert.match(article, /Table: \$\{base\}\$\{suffix\}/);
   assert.match(article, /tabIndex=\{0\}/);
   assert.match(code, /role="region"/);
-  assert.match(code, /aria-label="Code snippet"/);
+  // Code regions get a per-block accessible name (language + content hash,
+  // plus "copy N" for repeated identical blocks) so axe landmark-unique passes.
+  assert.match(code, /aria-label=\{regionLabel\}/);
+  assert.match(code, /code snippet/);
   // OS-aware badge and search highlighting.
   assert.match(layout, /ModKbd/);
   assert.match(search, /function Highlight/);
@@ -284,27 +290,35 @@ test('docs accessibility, search and TOC findings stay fixed', () => {
   // h4 headings participate in the same line-based id map as the TOC.
   assert.match(toc, /\^\(#\{2,4\}\)/);
   assert.match(toc, /level: 2 \| 3 \| 4/);
+  // A guide body repeats its title as `# Title`; the article header is the
+  // page's only <h1>, so that duplicate is skipped (later h1s are demoted).
+  assert.match(article, /h1: TitleHeading/);
+  assert.match(article, /titleHeadingLine\(doc\.content\)/);
+  assert.match(article, /const TitleHeading = \(\{ children, node, \.\.\.props \}: HeadingProps\)/);
 });
 
 test('docs code, tables and callouts use the polished treatments', () => {
   const article = read('../components/docs/docs-article.tsx');
   const code = read('../components/docs/docs-code.tsx');
   const home = read('../app/docs/page.tsx');
-  // Tokenised code: comments, commands, strings, paths and flags differ.
-  assert.match(code, /italic text-\[#1565c0\]/);
-  assert.match(code, /text-emerald-700/);
+  // Tokenised code: comments, commands, strings, paths and flags map to the
+  // semantic --docs-tok-* tokens (light + dark values live in globals.css),
+  // never to literal hex values.
+  assert.match(code, /italic text-\[var\(--docs-tok-comment\)\]/);
+  assert.match(code, /text-\[var\(--docs-tok-string\)\]/);
   assert.match(code, /Copied!/);
+  assert.doesNotMatch(code, /#[0-9a-fA-F]{3,8}\b/);
   // The language pill and copy affordance sit in the block header.
-  assert.match(code, /bg-\[#0d47a1\]\/10/);
+  assert.match(code, /bg-\[var\(--docs-accent-soft\)\]/);
   // Tables: one not-prose shell, explicit header fill, body dividers + hover.
   assert.match(article, /not-prose my-6 w-full overflow-x-auto rounded-xl/);
-  assert.match(article, /bg-\[#bbdefb\] text-xs font-semibold uppercase/);
-  assert.match(article, /\[&>tr:hover\]:bg-\[var\(--brand\)\]\/\[0\.06\]/);
-  assert.match(article, /\[&>tr\]\:border-border\/70/);
+  assert.match(article, /bg-\[var\(--docs-surface-2\)\]/);
+  assert.match(article, /\[&>tr:hover\]:bg-\[var\(--docs-hover\)\]/);
+  assert.match(article, /\[&>tr\]\:border-border/);
   // Callouts carry their kind label instead of a bare quote.
   assert.match(article, /NOTE\|TIP\|WARNING\|IMPORTANT\|INFO/);
-  // Inline code is a brand-tinted chip, not the prose default.
-  assert.match(code, /border-\[#90caf9\] bg-\[#e3f2fd\]/);
+  // Inline code is a surface-tinted chip, not the prose default.
+  assert.match(code, /border-border bg-\[var\(--docs-surface-2\)\]/);
   // Heading ids come from a pure source-line lookup (never a counter that a
   // re-render could advance), and no decorative radial glow sits behind titles.
   assert.match(article, /idByLine\.get\(line\)/);

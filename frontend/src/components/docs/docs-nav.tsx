@@ -52,16 +52,21 @@ const SLUG_ICONS: Record<string, typeof BookOpen> = {
 };
 
 /**
- * Documentation sidebar navigation, styled after the reference:
- * plain section heads with a chevron, quiet items, and a filled pill for
- * the active page. The search field opens the global palette.
+ * Documentation sidebar navigation: quiet section heads with a chevron,
+ * muted items, and a filled indigo-tinted row plus a 3px accent bar for the
+ * active page (see `.docs-link` in globals.css).
+ *
+ * The search field renders only where `showSearch` is set (the mobile
+ * drawer); on desktop the header's 252px search pill is the single trigger.
  */
 export function DocsNav({
   onNavigate,
   onSearchOpen,
+  showSearch = false,
 }: {
   onNavigate?: () => void;
   onSearchOpen?: () => void;
+  showSearch?: boolean;
 }) {
   const pathname = usePathname();
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -82,15 +87,17 @@ export function DocsNav({
 
   return (
     <div>
-      <button
-        type="button"
-        onClick={onSearchOpen}
-        className="mb-5 flex h-11 w-full items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 text-sm text-muted-foreground transition-colors duration-150 hover:border-brand/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 lg:h-9"
-        aria-haspopup="dialog"
-      >
-        <span className="flex-1 text-left">Search</span>
-        <ModKbd className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground" />
-      </button>
+      {showSearch ? (
+        <button
+          type="button"
+          onClick={onSearchOpen}
+          className="docs-focus mb-5 flex h-11 w-full items-center gap-2 rounded-lg border border-[var(--docs-border-strong)] bg-card px-3 text-sm text-muted-foreground transition-colors duration-150 hover:border-brand hover:text-foreground active:bg-[var(--docs-accent-soft)]"
+          aria-haspopup="dialog"
+        >
+          <span className="flex-1 text-left">Search</span>
+          <ModKbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground" />
+        </button>
+      ) : null}
 
       <nav aria-label="Documentation">
         {DOC_SECTIONS.map((section) => {
@@ -101,7 +108,7 @@ export function DocsNav({
                 type="button"
                 onClick={() => toggle(section.title)}
                 aria-expanded={isOpen}
-                className="flex min-h-11 w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[13px] font-semibold text-foreground transition-colors duration-150 hover:bg-[#0f172a]/[0.045] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 lg:min-h-0 dark:hover:bg-white/[0.06]"
+                className="docs-focus flex min-h-11 w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[13px] font-semibold text-foreground transition-colors duration-150 hover:bg-[var(--docs-hover)] active:bg-[var(--docs-accent-soft)] lg:min-h-0"
               >
                 {section.title}
                 <ChevronRight
@@ -111,7 +118,7 @@ export function DocsNav({
                 />
               </button>
               {isOpen ? (
-                <ul className="mt-1 space-y-0.5">
+                <ul className="mt-1 space-y-0.5 pl-2">
                   {section.slugs.map((slug) => {
                     const doc = DOC_BY_SLUG[slug];
                     const href = slug === 'intro' ? '/docs' : `/docs/${slug}`;
@@ -132,11 +139,7 @@ export function DocsNav({
                           href={href}
                           onClick={onNavigate}
                           aria-current={active ? 'page' : undefined}
-                          className={`flex min-h-11 items-start gap-2 rounded-lg px-2.5 py-2 text-[13px] leading-snug transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 lg:min-h-0 ${
-                            active
-                              ? 'bg-brand/10 font-medium text-brand-solid'
-                              : 'text-muted-foreground hover:bg-[#0f172a]/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]'
-                          }`}
+                          className="docs-focus docs-link flex min-h-11 items-start gap-2 px-2.5 py-2 text-[13px] leading-snug lg:min-h-0"
                         >
                           <Icon size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
                           <span className="min-w-0 break-words">{doc.title}</span>

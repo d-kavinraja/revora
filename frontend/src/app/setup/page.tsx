@@ -29,6 +29,7 @@ import {
 } from '@/lib/setup';
 import { LoaderIcon } from '@/components/ui/loader-icon';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { DotBackground } from '@/components/layout/dot-background';
 import { ADMIN_INPUT_CLASS } from '@/components/admin/controls';
 import { useAdminThemeStore } from '@/store/useAdminThemeStore';
 import { isDefinitiveSessionRejection } from '@/lib/auth-session';
@@ -208,7 +209,8 @@ export default function SetupPage() {
   };
 
   return (
-    <div className="admin-grid relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-background px-4 py-10">
+    <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-background px-4 py-10">
+      <DotBackground />
       <div className="absolute right-4 top-4 z-10">
         <ThemeToggle
           theme={adminTheme}
@@ -221,7 +223,7 @@ export default function SetupPage() {
         initial={reducedMotion ? false : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: reducedMotion ? 0 : 0.4, ease: 'easeOut' }}
-        className="admin-tick admin-frame-elevated w-full max-w-md p-6 sm:p-8"
+        className="admin-tick admin-frame-elevated relative z-10 w-full max-w-md p-6 sm:p-8"
       >
         <div className="mb-7 flex flex-col items-center text-center">
           <Image
@@ -347,7 +349,7 @@ export default function SetupPage() {
             <button
               type="submit"
               disabled={busy}
-              className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface-1 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-brand-solid text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-solid-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface-1 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busy ? (
                 <>
@@ -416,7 +418,7 @@ export default function SetupPage() {
             <button
               type="button"
               onClick={handleContinue}
-              className="h-11 w-full cursor-pointer rounded-lg bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="h-11 w-full cursor-pointer rounded-lg bg-brand-solid text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-solid-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               Go to sign in
             </button>
@@ -440,7 +442,7 @@ function CompleteState({ detail }: { detail: string | null }) {
       </p>
       <Link
         href="/admin/login"
-        className="flex h-11 w-full items-center justify-center rounded-lg bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+        className="flex h-11 w-full items-center justify-center rounded-lg bg-brand-solid text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-solid-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
       >
         Sign in to the admin console
       </Link>

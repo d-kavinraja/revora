@@ -23,9 +23,10 @@ the [DEB guide](/docs/desktop-linux-debian); for a portable file, see the
 
 - A 64-bit RPM-based system with `dnf` and an internet connection (for
   dependencies).
-- The `revora-cloud-linux-x64` artifact downloaded and extracted — see
+- [revora-cloud.rpm](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.rpm)
+  downloaded from the latest GitHub Release, with its `SHA256SUMS.txt` — see
   [Downloads & checksums](/docs/desktop-downloads). The commands below run
-  in the extracted `installers` folder containing `revora-cloud.rpm`.
+  in the folder containing the downloaded `revora-cloud.rpm`.
 
 ## Install
 

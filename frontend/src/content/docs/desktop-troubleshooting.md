@@ -24,13 +24,14 @@ globally. If you are unsure the file is genuine, verify its checksum first
 
 If `sha256sum -c`, `shasum -a 256`, or `Get-FileHash` output does not match
 the corresponding line in `SHA256SUMS.txt`, the download is incomplete or
-altered. Delete the file and re-download the artifact from the latest
-successful workflow run (see [Downloads & checksums](/docs/desktop-downloads)
-for the artifact expiry note). Do not install a file whose checksum differs.
+altered. Delete the file and re-download it from the
+[latest release](https://github.com/d-kavinraja/revora/releases/latest) (see
+[Downloads & checksums](/docs/desktop-downloads)). Do not install a file whose
+checksum differs.
 
 ## Windows: installer won't run / "protected your PC"
 
-Confirm you ran the extracted `Revora Cloud.msi` (not the ZIP), accepted the
+Confirm you ran the extracted `Revora.Cloud.msi` (not the ZIP), accepted the
 UAC prompt, and — for the SmartScreen warning — chose **More info → Run
 anyway** after verifying the checksum. If the wizard reports an error,
 re-download and verify the checksum, then retry.
