@@ -1,8 +1,9 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.models.token_usage import CostBudget
 
@@ -38,6 +39,42 @@ def _cloud_rates() -> dict[str, float]:
     }
 
 
+def _utc_period_starts() -> tuple[datetime, datetime]:
+    today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return today, today.replace(day=1)
+
+
+async def _roll_budget_period(
+    db: AsyncSession, budget: CostBudget, today_start: datetime, month_start: datetime
+) -> None:
+    if budget.budget_type not in ("daily", "monthly"):
+        return
+    start = (
+        month_start if budget.budget_type == "monthly" else today_start
+    ).isoformat()
+    if budget.reset_at is not None and budget.reset_at >= start:
+        return
+
+    # A concurrent spend may already have advanced the period. Check the stored
+    # marker before clearing spend, and keep the balance of unmarked budgets.
+    expired = CostBudget.reset_at < start
+    await db.execute(
+        update(CostBudget)
+        .where(
+            CostBudget.id == budget.id,
+            CostBudget.user_id == budget.user_id,
+            CostBudget.reset_at.is_(None) | expired,
+        )
+        .values(
+            reset_at=start,
+            spent_usd=case((expired, 0.0), else_=CostBudget.spent_usd),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    await db.refresh(budget)
+
+
 class CostEstimator:
     def get_rates(self, provider: str, model: str | None = None) -> dict[str, float]:
         normalized = provider.lower().strip()
@@ -68,9 +105,7 @@ class CostEstimator:
         feature: str | None = None,
     ) -> bool:
         """Atomic check-and-reserve: returns False if budget would be exceeded."""
-        now = datetime.now(UTC)
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        month_start = today_start.replace(day=1)
+        today_start, month_start = _utc_period_starts()
 
         result = await db.execute(
             select(CostBudget).where(
@@ -86,29 +121,7 @@ class CostEstimator:
             if budget.feature and budget.feature != feature:
                 continue
 
-            # Reset if period expired
-            needs_reset = False
-            if (
-                budget.budget_type == "daily"
-                and budget.reset_at
-                and budget.reset_at < today_start.isoformat()
-            ):
-                budget.spent_usd = 0.0
-                budget.reset_at = today_start.isoformat()
-                needs_reset = True
-            elif (
-                budget.budget_type == "monthly"
-                and budget.reset_at
-                and budget.reset_at < month_start.isoformat()
-            ):
-                budget.spent_usd = 0.0
-                budget.reset_at = month_start.isoformat()
-                needs_reset = True
-
-            if needs_reset:
-                db.add(budget)
-                await db.commit()
-                await db.refresh(budget)
+            await _roll_budget_period(db, budget, today_start, month_start)
 
             # Check if this spend would exceed the budget
             if budget.spent_usd + cost_usd > budget.limit_usd:
@@ -124,9 +137,7 @@ class CostEstimator:
         feature: str | None = None,
     ) -> bool:
         """Check if user has any budget remaining."""
-        now = datetime.now(UTC)
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        month_start = today_start.replace(day=1)
+        today_start, month_start = _utc_period_starts()
 
         result = await db.execute(
             select(CostBudget).where(
@@ -142,23 +153,11 @@ class CostEstimator:
             if budget.feature and budget.feature != feature:
                 continue
 
-            if budget.budget_type == "daily":
-                if budget.reset_at and budget.reset_at < today_start.isoformat():
-                    budget.spent_usd = 0.0
-                    budget.reset_at = today_start.isoformat()
-                    db.add(budget)
-                    await db.commit()
-                elif budget.spent_usd >= budget.limit_usd:
-                    return False
-
-            elif budget.budget_type == "monthly":
-                if budget.reset_at and budget.reset_at < month_start.isoformat():
-                    budget.spent_usd = 0.0
-                    budget.reset_at = month_start.isoformat()
-                    db.add(budget)
-                    await db.commit()
-                elif budget.spent_usd >= budget.limit_usd:
-                    return False
+            if budget.budget_type not in ("daily", "monthly"):
+                continue
+            await _roll_budget_period(db, budget, today_start, month_start)
+            if budget.spent_usd >= budget.limit_usd:
+                return False
 
         return True
 
@@ -170,7 +169,14 @@ class CostEstimator:
         provider: str | None = None,
         feature: str | None = None,
     ) -> None:
-        """Atomic spend recording - uses SQL-level increment."""
+        """Roll over and record spend in one update, even if the check ran yesterday."""
+        today_start, month_start = _utc_period_starts()
+        start = case(
+            (CostBudget.budget_type == "daily", today_start.isoformat()),
+            (CostBudget.budget_type == "monthly", month_start.isoformat()),
+        )
+        # A NULL marker on a legacy budget keeps the existing increment behavior.
+        expired = CostBudget.reset_at < start
         await db.execute(
             update(CostBudget)
             .where(
@@ -179,7 +185,15 @@ class CostEstimator:
                 (CostBudget.provider == None) | (CostBudget.provider == provider),
                 (CostBudget.feature == None) | (CostBudget.feature == feature),
             )
-            .values(spent_usd=CostBudget.spent_usd + cost_usd)
+            .values(
+                spent_usd=case(
+                    (expired, cost_usd), else_=CostBudget.spent_usd + cost_usd
+                ),
+                reset_at=case((expired, start), else_=CostBudget.reset_at),
+            )
+            # Refresh just the changed fields on budgets already in the session.
+            .returning(CostBudget)
+            .options(load_only(CostBudget.spent_usd, CostBudget.reset_at))
         )
         await db.commit()
 
@@ -195,6 +209,9 @@ class CostEstimator:
         self, db: AsyncSession, user_id: uuid.UUID, data: dict
     ) -> CostBudget:
         budget = CostBudget(user_id=user_id, **data)
+        today_start, month_start = _utc_period_starts()
+        start = month_start if budget.budget_type == "monthly" else today_start
+        budget.reset_at = start.isoformat()
         db.add(budget)
         await db.commit()
         await db.refresh(budget)

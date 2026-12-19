@@ -105,6 +105,12 @@ touch:
   (`execution_id` unique).
 - Owner-scoped rows must be queried through the owner predicates; never trust an
   ID alone.
+- `CostEstimator.create_budget` sets `CostBudget.reset_at` to the start of the
+  current UTC day or month. Budget checks and `record_spend` use this marker
+  to detect a new period. If a period changes between checking and recording,
+  the new period starts with the amount just recorded. On the first check of
+  an older budget with no marker, both checks retain its accumulated spend
+  and set the marker to the current period start.
 - Schema changes require an Alembic revision under
   `backend/alembic/versions/`.
 
