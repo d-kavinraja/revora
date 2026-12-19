@@ -257,6 +257,20 @@ def _extract_group_helpers() -> str:
     return script[start:end]
 
 
+def _function_block(script: str, signature: str) -> str:
+    """Return one top-level shell function: signature to its closing brace.
+
+    Slicing up to the *next* function name would sweep in unrelated top-level
+    code defined in between (the managed-restart block now sits between
+    ``confirm_shutdown`` and ``watch_services``), which the harness would then
+    execute under ``set -u`` and abort on a variable the function never needs.
+    Stop at the function's own closing brace in column 0 instead.
+    """
+    start = script.index(signature)
+    end = script.index("\n}\n", start) + 3
+    return script[start:end]
+
+
 @posix_only
 def test_signal_group_kills_the_whole_subtree(tmp_path):
     if shutil.which("ps") is None:
@@ -317,9 +331,7 @@ echo "after=$after"
 def test_confirm_shutdown_reads_the_answer(tmp_path):
     """Y stops, N/anything else resumes, EOF (no terminal) stops cleanly."""
     script = RUN_SH.read_text(encoding="utf-8")
-    start = script.index("confirm_shutdown() {")
-    end = script.index("watch_services() {")
-    block = script[start:end]
+    block = _function_block(script, "confirm_shutdown() {")
 
     harness = tmp_path / "harness.sh"
     harness.write_text(

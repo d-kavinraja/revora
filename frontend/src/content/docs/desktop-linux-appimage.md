@@ -18,9 +18,10 @@ requires a working desktop session on your distribution.
 
 ## Prerequisites
 
-- The `revora-cloud-linux-x64` artifact downloaded and extracted — see
+- [revora-cloud.AppImage](https://github.com/d-kavinraja/revora/releases/latest/download/revora-cloud.AppImage)
+  downloaded from the latest GitHub Release, with its `SHA256SUMS.txt` — see
   [Downloads & checksums](/docs/desktop-downloads). The commands below run
-  in the extracted `installers` folder containing `revora-cloud.AppImage`.
+  in the folder containing the downloaded `revora-cloud.AppImage`.
 - A desktop session (the app opens a window). Some distributions also need
   FUSE to run AppImages at all — see
   [troubleshooting](/docs/desktop-troubleshooting) if the file refuses to

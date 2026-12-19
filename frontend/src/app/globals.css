@@ -359,6 +359,8 @@
    (light --warning/--success, dark --muted-foreground). */
 .admin-light {
   color-scheme: light;
+  --app-dot-base: rgba(15, 23, 42, 0.06);
+  --app-dot-active: rgba(99, 102, 241, 0.45);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --surface-1: oklch(0.98 0 0);
@@ -418,6 +420,8 @@
   --surface-1: oklch(0.13 0.005 270);
   --surface-2: oklch(0.16 0.008 270);
   --surface-3: oklch(0.19 0.008 270);
+  --app-dot-base: rgba(148, 163, 184, 0.16);
+  --app-dot-active: rgba(139, 92, 246, 0.75);
   --card: oklch(0.13 0.005 270);
   --card-foreground: oklch(0.95 0 0);
   --popover: oklch(0.16 0.008 270);
@@ -463,6 +467,234 @@
   --sidebar-accent-foreground: oklch(0.95 0 0);
   --sidebar-border: oklch(1 0 0 / 6%);
   --sidebar-ring: oklch(0.62 0.2 265);
+}
+
+/* ---------------------------------------------------------------------------
+ * Docs token layer.
+ *
+ * The documentation shell owns its own restrained ink/cobalt palette instead
+ * of borrowing the app's indigo/slate tokens. Values are hex so the theme boot
+ * script, the <meta name="theme-color"> pair and the CSS always agree.
+ * Every pair below is verified by src/lib/docs-tokens.test.mjs:
+ *   text >= 4.5:1, UI boundaries / focus rings >= 3:1.
+ * ------------------------------------------------------------------------- */
+:root {
+  --docs-bg: #f4f6fb;
+  --docs-surface: #ffffff;
+  --docs-surface-2: #eef2f9;
+  --docs-fg: #101828;
+  --docs-muted: #566173;
+  --docs-border: #cfd7e3; /* decorative hairline */
+  --docs-border-strong: #76829b; /* interactive boundaries: >= 3:1 */
+  --docs-accent: #1d4ed8; /* links, active text */
+  --docs-accent-solid: #1e40af; /* filled buttons */
+  --docs-accent-solid-hover: #1d4ed8;
+  --docs-accent-fg: #ffffff;
+  --docs-accent-soft: #e3e9f8;
+  --docs-hover: #e9ecf2;
+  --docs-ring: #1d4ed8;
+  --docs-code-bg: #ffffff;
+  --docs-code-header: #eef2f9;
+  --docs-code-fg: #101828;
+  --docs-tok-comment: #5f6b84;
+  --docs-tok-command: #1e40af;
+  --docs-tok-string: #0f766e;
+  --docs-tok-path: #b45309;
+  --docs-tok-flag: #1d4ed8;
+  --docs-tok-number: #7c3aed;
+  --docs-callout-info-bg: #eef4ff;
+  --docs-callout-info-border: #1d4ed8;
+  --docs-callout-info-title: #1e3a8a;
+  --docs-callout-info-text: #1e3a8a;
+  --docs-callout-tip-bg: #ecfdf5;
+  --docs-callout-tip-border: #0f766e;
+  --docs-callout-tip-title: #065f46;
+  --docs-callout-tip-text: #115e59;
+  --docs-callout-warn-bg: #fffbeb;
+  --docs-callout-warn-border: #b45309;
+  --docs-callout-warn-title: #78350f;
+  --docs-callout-warn-text: #92400e;
+  --docs-callout-important-bg: #eef4ff;
+  --docs-callout-important-border: #1d4ed8;
+  --docs-callout-important-title: #1e3a8a;
+  --docs-callout-important-text: #1e3a8a;
+}
+
+:root.dark {
+  --docs-bg: #0a1020;
+  --docs-surface: #111a2e;
+  --docs-surface-2: #17223a;
+  --docs-fg: #e6ecf7;
+  --docs-muted: #97a6c0;
+  --docs-border: #27344f;
+  --docs-border-strong: #5a7096;
+  --docs-accent: #6aa8ff;
+  --docs-accent-solid: #6aa8ff;
+  --docs-accent-solid-hover: #8fc0ff;
+  --docs-accent-fg: #081226;
+  --docs-accent-soft: #16223b;
+  --docs-hover: #1b2337;
+  --docs-ring: #8fc0ff;
+  --docs-code-bg: #0e1729;
+  --docs-code-header: #141f36;
+  --docs-code-fg: #e6ecf7;
+  --docs-tok-comment: #8fa3c4;
+  --docs-tok-command: #b8d4ff;
+  --docs-tok-string: #6ee7b7;
+  --docs-tok-path: #fbbf24;
+  --docs-tok-flag: #93c5fd;
+  --docs-tok-number: #c4b5fd;
+  --docs-callout-info-bg: #12233d;
+  --docs-callout-info-border: #6aa8ff;
+  --docs-callout-info-title: #cfe0ff;
+  --docs-callout-info-text: #bcd4ff;
+  --docs-callout-tip-bg: #0e2a24;
+  --docs-callout-tip-border: #34d399;
+  --docs-callout-tip-title: #a7f3d0;
+  --docs-callout-tip-text: #6ee7b7;
+  --docs-callout-warn-bg: #2a2110;
+  --docs-callout-warn-border: #fbbf24;
+  --docs-callout-warn-title: #fde68a;
+  --docs-callout-warn-text: #fcd34d;
+  --docs-callout-important-bg: #12233d;
+  --docs-callout-important-border: #6aa8ff;
+  --docs-callout-important-title: #cfe0ff;
+  --docs-callout-important-text: #cfe0ff;
+}
+
+/* Docs shell: every token Tailwind utilities read is scoped here, so docs
+   components never carry raw hex or dark: colour overrides. */
+.docs-shell {
+  --background: var(--docs-bg);
+  --foreground: var(--docs-fg);
+  --card: var(--docs-surface);
+  --card-foreground: var(--docs-fg);
+  --muted: var(--docs-surface-2);
+  --muted-foreground: var(--docs-muted);
+  --border: var(--docs-border);
+  --input: var(--docs-border-strong);
+  --ring: var(--docs-ring);
+  --brand: var(--docs-accent);
+  --brand-solid: var(--docs-accent-solid);
+  --brand-solid-hover: var(--docs-accent-solid-hover);
+  --brand-foreground: var(--docs-accent-fg);
+  color-scheme: light;
+}
+
+:root.dark .docs-shell {
+  color-scheme: dark;
+}
+
+/* Typography plugin variables, driven by the docs tokens so tables, lists,
+   blockquotes and body copy all follow the same light/dark pair. */
+.docs-shell .prose {
+  --tw-prose-body: var(--docs-fg);
+  --tw-prose-headings: var(--docs-fg);
+  --tw-prose-lead: var(--docs-muted);
+  --tw-prose-links: var(--docs-accent);
+  --tw-prose-bold: var(--docs-fg);
+  --tw-prose-counters: var(--docs-muted);
+  --tw-prose-bullets: var(--docs-muted);
+  --tw-prose-hr: var(--docs-border);
+  --tw-prose-quotes: var(--docs-fg);
+  --tw-prose-quote-borders: var(--docs-border-strong);
+  --tw-prose-captions: var(--docs-muted);
+  --tw-prose-kbd: var(--docs-fg);
+  --tw-prose-code: var(--docs-code-fg);
+  --tw-prose-pre-code: var(--docs-code-fg);
+  --tw-prose-pre-bg: var(--docs-code-bg);
+  --tw-prose-th-borders: var(--docs-border);
+  --tw-prose-td-borders: var(--docs-border);
+}
+
+/* Shared docs interaction primitives ----------------------------------- */
+.docs-link {
+  border-radius: 0.5rem;
+  color: var(--docs-muted);
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+.docs-link:hover {
+  background-color: var(--docs-hover);
+  color: var(--docs-fg);
+}
+.docs-link:active {
+  background-color: var(--docs-accent-soft);
+  color: var(--docs-fg);
+}
+.docs-link[aria-current="page"] {
+  position: relative;
+  background-color: var(--docs-accent-soft);
+  color: var(--docs-accent);
+  font-weight: 600;
+}
+/* Active page is not colour-only: a 3px accent bar + inverted icon tile. */
+.docs-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -0.5rem;
+  top: 0.25rem;
+  bottom: 0.25rem;
+  width: 3px;
+  border-radius: 9999px;
+  background: var(--docs-accent);
+}
+.docs-link[aria-current="page"] svg {
+  color: var(--docs-accent);
+}
+
+.docs-focus:focus-visible {
+  outline: 2px solid var(--docs-ring);
+  outline-offset: 2px;
+}
+
+.docs-rule {
+  border-color: var(--docs-border);
+}
+
+.docs-tab {
+  position: relative;
+  white-space: nowrap;
+  padding: 0.75rem 0.625rem;
+  font-size: 0.875rem;
+  color: var(--docs-muted);
+  transition: color 150ms ease;
+}
+.docs-tab:hover {
+  color: var(--docs-fg);
+}
+.docs-tab:active {
+  color: var(--docs-fg);
+}
+.docs-tab[aria-current="page"] {
+  color: var(--docs-fg);
+  font-weight: 600;
+}
+.docs-tab[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0.5rem;
+  bottom: 0;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--docs-accent);
+}
+
+/* Scrollbar for the docs sidebar / drawer (thin, theme-aware). */
+.docs-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--docs-border-strong) transparent;
+}
+.docs-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.docs-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.docs-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--docs-border-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
 }
 
 @layer base {

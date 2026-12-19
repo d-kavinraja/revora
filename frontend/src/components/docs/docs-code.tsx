@@ -6,22 +6,23 @@ import { Check, Copy } from 'lucide-react';
 /**
  * Lightweight syntax colouring for documentation code blocks.
  *
- * A tiny line tokenizer (no editor dependency): comments in muted teal
- * italic, the leading command (or config key) in teal, flags/variables in
- * sky, quoted strings in emerald, paths/URLs in amber, numbers in violet.
- * Both themes are covered with explicit light/dark colour pairs.
+ * A tiny line tokenizer (no editor dependency): comments muted italic, the
+ * leading command (or config key) in the strongest ink, flags in accent blue,
+ * quoted strings in teal, paths/URLs in amber, numbers in violet. Every kind
+ * maps to a `--docs-tok-*` token (light + dark values in globals.css) so the
+ * block never carries a literal colour.
  */
 type TokenKind = 'base' | 'comment' | 'command' | 'string' | 'path' | 'flag' | 'number' | 'key';
 
 const KIND_CLASS: Record<TokenKind, string> = {
   base: '',
-  comment: 'italic text-[#1565c0] dark:text-[#a5d8ff]',
-  command: 'font-semibold text-[#0d47a1] dark:text-[#e3f2fd]',
-  string: 'text-emerald-700 dark:text-emerald-300',
-  path: 'text-amber-700 dark:text-amber-300',
-  flag: 'text-[#1976d2] dark:text-[#90caf9]',
-  number: 'text-amber-700 dark:text-amber-300',
-  key: 'text-[#0d47a1] dark:text-[#e3f2fd]',
+  comment: 'italic text-[var(--docs-tok-comment)]',
+  command: 'font-semibold text-[var(--docs-tok-command)]',
+  string: 'text-[var(--docs-tok-string)]',
+  path: 'text-[var(--docs-tok-path)]',
+  flag: 'text-[var(--docs-tok-flag)]',
+  number: 'text-[var(--docs-tok-number)]',
+  key: 'font-semibold text-[var(--docs-tok-command)]',
 };
 
 interface Segment {
@@ -124,7 +125,10 @@ function textOf(node: ReactNode): string {
 }
 
 /** Fenced code block: language pill, copy button, tokenised source. */
-export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
+export function CodeBlock({
+  children,
+  variant,
+}: ComponentPropsWithoutRef<'pre'> & { variant?: number }) {
   const [copied, setCopied] = useState(false);
   const codeElement =
     typeof children === 'object' && children !== null && 'props' in (children as ReactElement)
@@ -134,6 +138,14 @@ export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
     /language-(\S+)/.exec(codeElement?.props.className ?? '')?.[1]?.toUpperCase() ?? 'TEXT';
   const code = textOf(codeElement?.props.children).replace(/\n$/, '');
   const lines = highlightCode(code);
+  // A per-block name keeps the scrollable regions distinct for assistive tech
+  // (the page can hold many code blocks) and tells the reader which one.
+  // The region name is derived from the block itself (language + hash) so it
+  // is unique across the page (axe landmark-unique) and stable across
+  // re-renders, unlike a render-time counter.
+  let hash = 0;
+  for (let i = 0; i < code.length; i++) hash = (hash * 31 + code.charCodeAt(i)) | 0;
+  const regionLabel = `${language.toLowerCase()} code snippet ${(hash >>> 0).toString(36)}${variant && variant > 1 ? ` copy ${variant}` : ''}`;
 
   const copy = async () => {
     try {
@@ -146,18 +158,18 @@ export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   };
 
   return (
-    <div className="not-prose group relative my-5 overflow-hidden rounded-2xl border border-border bg-white shadow-sm dark:bg-[#0b2447] dark:shadow-none">
-      <div className="flex items-center justify-between border-b border-border/70 bg-[#bbdefb] px-3.5 py-2 dark:bg-[#103260]">
-        <span className="rounded-md bg-[#0d47a1]/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0d47a1] dark:bg-white/10 dark:text-[#e3f2fd]">
+    <div className="not-prose group relative my-5 overflow-hidden rounded-2xl border border-border bg-[var(--docs-code-bg)] shadow-sm">
+      <div className="flex items-center justify-between border-b border-border bg-[var(--docs-code-header)] px-3.5 py-2">
+        <span className="rounded-md bg-[var(--docs-accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-brand">
           {language}
         </span>
         <button
           type="button"
           onClick={copy}
-          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-[#1565c0] transition-colors duration-150 hover:bg-[#0d47a1]/10 hover:text-[#0d47a1] active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 dark:text-[#e3f2fd]/85 dark:hover:bg-white/10 dark:hover:text-white"
+          className="docs-focus inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors duration-150 hover:bg-[var(--docs-hover)] hover:text-foreground active:bg-[var(--docs-accent-soft)] active:translate-y-px"
         >
           {copied ? (
-            <Check size={12} className="text-emerald-500" aria-hidden="true" />
+            <Check size={12} className="text-[var(--docs-tok-string)]" aria-hidden="true" />
           ) : (
             <Copy size={12} aria-hidden="true" />
           )}
@@ -170,8 +182,8 @@ export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
       <pre
         tabIndex={0}
         role="region"
-        aria-label="Code snippet"
-        className="my-0 overflow-x-auto px-4 py-3 text-[13px] leading-relaxed text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/60 dark:text-slate-100 [&>code]:bg-transparent [&>code]:p-0"
+        aria-label={regionLabel}
+        className="docs-focus my-0 overflow-x-auto px-4 py-3 text-[13px] leading-relaxed text-[var(--docs-code-fg)] focus-visible:-outline-offset-2"
       >
         <code>
           {lines.map((line, lineIndex) => (
@@ -191,12 +203,12 @@ export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   );
 }
 
-/** Inline code chip: brand-tinted surface with a hover brightening. */
+/** Inline code chip: accent-tinted surface with a hover/active shift. */
 export function InlineCode({ children, ...props }: ComponentPropsWithoutRef<'code'>) {
   return (
     <code
       {...props}
-      className="not-prose rounded-md border border-[#90caf9] bg-[#e3f2fd] px-1.5 py-0.5 font-mono text-[0.85em] font-medium text-[#0d47a1] transition-colors duration-150 hover:bg-[#bbdefb] dark:border-[#90caf9]/40 dark:bg-[#90caf9]/15 dark:text-[#e3f2fd] dark:hover:bg-[#90caf9]/25"
+      className="not-prose rounded-md border border-border bg-[var(--docs-surface-2)] px-1.5 py-0.5 font-mono text-[0.85em] font-medium text-[var(--docs-code-fg)] transition-colors duration-150 hover:border-brand hover:bg-[var(--docs-accent-soft)]"
     >
       {children}
     </code>

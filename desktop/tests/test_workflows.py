@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ WORKFLOWS = {
     "desktop-macos.yml": ("macos-latest", "build-macos.sh", "revora-cloud-macos-universal", "macos"),
     "desktop-linux.yml": ("ubuntu-24.04", "build-linux.sh", "revora-cloud-linux-x64", "linux"),
 }
+
+RELEASE_WORKFLOW = "desktop-release.yml"
 
 
 def load(filename: str) -> dict:
@@ -105,7 +108,7 @@ def test_workflow_uploads_artifacts_and_never_releases_or_uses_secrets(filename)
 
 
 def test_all_three_workflows_exist_independently():
-    assert {path.name for path in WORKFLOWS_DIR.glob("desktop-*.yml")} == set(WORKFLOWS)
+    assert {path.name for path in WORKFLOWS_DIR.glob("desktop-*.yml")} == set(WORKFLOWS) | {RELEASE_WORKFLOW}
 
 
 # ---- Exactly one published artifact per platform --------------------------
@@ -237,3 +240,118 @@ def test_staging_runs_before_the_user_upload_and_is_verified(filename):
     staged_step = json.dumps(steps[stage_index])
     assert "--staged-dir" in staged_step
     assert "verify-build.py" in staged_step
+
+
+# ---- Release workflow ------------------------------------------------------
+
+
+def release_text() -> str:
+    return (WORKFLOWS_DIR / RELEASE_WORKFLOW).read_text(encoding="utf-8")
+
+
+def release_document() -> dict:
+    return load(RELEASE_WORKFLOW)
+
+
+def test_release_workflow_triggers_on_version_tags_only():
+    trigger_map = triggers(release_document())
+    assert trigger_map["push"] == {"tags": ["v[0-9]*.[0-9]*.[0-9]*"]}
+    assert "workflow_dispatch" in trigger_map
+    assert "pull_request" not in trigger_map
+
+
+def test_release_workflow_is_least_privilege_and_bounded():
+    document = release_document()
+    assert document["permissions"] == {"contents": "read"}
+    jobs = document["jobs"]
+    assert jobs["publish"]["permissions"] == {"contents": "write"}
+    for name, job in jobs.items():
+        if name != "publish":
+            assert "permissions" not in job, f"{name} must inherit the read-only default"
+        if "uses" not in job:
+            assert job.get("timeout-minutes"), f"{name} must be bounded by timeout-minutes"
+    assert "concurrency" in document
+
+
+def test_release_workflow_reuses_the_three_platform_builds():
+    jobs = release_document()["jobs"]
+    builds = {
+        "build-windows": "./.github/workflows/desktop-windows.yml",
+        "build-macos": "./.github/workflows/desktop-macos.yml",
+        "build-linux": "./.github/workflows/desktop-linux.yml",
+    }
+    for name, path in builds.items():
+        assert jobs[name]["uses"] == path
+        assert jobs[name]["needs"] == "validate"
+    assert set(jobs["publish"]["needs"]) == {"validate", *builds}
+
+
+def test_release_workflow_validates_tag_main_ancestry_and_changelog():
+    text = release_text()
+    assert 'if [ "$GITHUB_REF_TYPE" != "tag" ]' in text
+    assert "=~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$" in text
+    assert 'git merge-base --is-ancestor "${TAG}^{commit}" FETCH_HEAD' in text
+    assert 'grep -Eq "^## \\[$VERSION\\]" CHANGELOG.md' in text
+    assert "validate-config.py" in text
+
+
+def test_release_workflow_publishes_only_a_verified_draft():
+    text = release_text()
+    ordered = [
+        "gh release create",
+        "gh release upload",
+        "gh release download",
+        "sha256sum -c SHA256SUMS.txt",
+        "gh release edit",
+        "--draft=false",
+    ]
+    positions = [text.index(fragment) for fragment in ordered]
+    assert positions == sorted(positions), "assets must be re-verified before publishing"
+    assert "--draft " in text
+    assert release_document()["jobs"]["publish"]["environment"] == "desktop-release"
+
+
+def test_release_workflow_never_overwrites_a_published_release():
+    text = release_text()
+    assert "is already published; it is never overwritten" in text
+    assert 'gh release delete "$TAG" --yes' in text
+    assert "--clobber" in text
+    # The guard reads the draft flag before anything is deleted or uploaded.
+    assert text.index("isDraft") < text.index("gh release delete")
+
+
+def release_asset_names() -> list[str]:
+    script = (REPO_ROOT / "desktop" / "scripts" / "prepare-release.py").read_text(encoding="utf-8")
+    canonical = script[script.index("ARTIFACTS = {") : script.index("}", script.index("ARTIFACTS = {"))]
+    return re.findall(r'"([^"]+\.(?:msi|dmg|zip|deb|rpm|AppImage))"', canonical)
+
+
+def test_release_assets_are_the_six_installers_and_one_manifest():
+    names = release_asset_names()
+    assert sorted(names) == [
+        "Revora Cloud.app.zip",
+        "Revora Cloud.dmg",
+        "Revora Cloud.msi",
+        "revora-cloud.AppImage",
+        "revora-cloud.deb",
+        "revora-cloud.rpm",
+    ]
+    text = release_text()
+    # GitHub stores asset names with unsafe characters (spaces) as dots.
+    normalized = [re.sub(r"[^A-Za-z0-9._-]+", ".", name).strip(".") for name in names]
+    for name in normalized + ["SHA256SUMS.txt"]:
+        assert name in text, name
+    assert "Revora Cloud.msi" not in text
+    script = (REPO_ROOT / "desktop" / "scripts" / "prepare-release.py").read_text(encoding="utf-8")
+    assert 'CHECKSUM_NAME = "SHA256SUMS.txt"' in script
+    # The combined manifest is built from the installer names only, so it can
+    # never list itself.
+    assert 'for name in sorted(sources)' in script
+
+
+def test_release_workflow_uses_no_secrets_and_no_third_party_release_action():
+    text = release_text()
+    assert "secrets." not in text
+    assert "softprops" not in text
+    assert "action-gh-release" not in text
+    assert "GH_TOKEN: ${{ github.token }}" in text

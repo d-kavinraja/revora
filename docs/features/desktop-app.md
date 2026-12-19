@@ -68,29 +68,30 @@ GitHub Release.
 
 ## Install
 
-Installers are distributed as GitHub Actions artifacts (no GitHub Release exists yet). Each platform publishes exactly one artifact:
+Installers are published as GitHub Release assets (the stable `releases/latest/download/<filename>` links used by the website) and are also available as CI artifacts. Release assets:
 
-| Platform | User artifact | Contents (inside `installers/`) |
-|---|---|---|
-| Windows x64 | `revora-cloud-windows-x64` | `Revora Cloud.msi`, `SHA256SUMS.txt` |
-| macOS universal | `revora-cloud-macos-universal` | `Revora Cloud.dmg`, `Revora Cloud.app.zip`, `SHA256SUMS.txt` |
-| Linux x64 | `revora-cloud-linux-x64` | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage`, `SHA256SUMS.txt` |
+| Platform | Release assets |
+|---|---|
+| Windows x64 | `Revora.Cloud.msi` |
+| macOS universal | `Revora.Cloud.dmg`, `Revora.Cloud.app.zip` |
+| Linux x64 | `revora-cloud.deb`, `revora-cloud.rpm`, `revora-cloud.AppImage` |
+| All platforms | `SHA256SUMS.txt` (combined manifest) |
 
-The artifact ZIP contains exactly one top-level folder, `installers/`. Extract the ZIP and **open that folder** - the ZIP itself is not the installer. Nothing else is included (no `desktop/`, logs, reports, JSON metadata or individual `.sha256` files). Artifacts are always downloaded as ZIP files. Logs, verification reports and per-file checksums stay in the workflow job log and are never uploaded as separate artifacts. Verify the extracted files against `SHA256SUMS.txt` before installing.
+The release workflow attaches them from the platform artifacts; each artifact ZIP contains exactly one top-level folder, `installers/`, with the platform installers and that platform's `SHA256SUMS.txt` (same artifact names as before: `revora-cloud-windows-x64`, `revora-cloud-macos-universal`, `revora-cloud-linux-x64`). The ZIP itself is not the installer. Logs, verification reports and per-file checksums stay in the workflow job log and are never uploaded as separate artifacts. Verify every file against `SHA256SUMS.txt` before installing.
 
 ### Windows
 
-Extract the artifact and run `Revora Cloud.msi` (per-machine, elevation required). It installs to `Program Files\Revora Cloud` and creates Desktop and Start Menu shortcuts plus an uninstall entry. The MSI is not Authenticode-signed, so SmartScreen may show an unknown-publisher warning. Uninstall from Settings → Apps; the per-user WebView profile is kept.
+Extract the artifact and run `Revora.Cloud.msi` (per-machine, elevation required). It installs to `Program Files\Revora Cloud` and creates Desktop and Start Menu shortcuts plus an uninstall entry. The MSI is not Authenticode-signed, so SmartScreen may show an unknown-publisher warning. Uninstall from Settings → Apps; the per-user WebView profile is kept.
 
 ### macOS
 
 1. Extract the artifact ZIP.
-2. Open `Revora Cloud.dmg`.
+2. Open `Revora.Cloud.dmg`.
 3. Drag **Revora Cloud** into **Applications**.
 4. Eject the DMG.
 5. If macOS blocks the first launch: right-click the app → **Open**, or use **System Settings → Privacy & Security → Open Anyway**.
 
-Builds are currently **ad-hoc signed and not notarized**; the DMG background does not remove Gatekeeper warnings. `Revora Cloud.app.zip` is a secondary direct-launch option. Quit with Cmd+Q. Uninstall by deleting the app.
+Builds are currently **ad-hoc signed and not notarized**; the DMG background does not remove Gatekeeper warnings. `Revora.Cloud.app.zip` is a secondary direct-launch option. Quit with Cmd+Q. Uninstall by deleting the app.
 
 ### Linux
 
@@ -153,8 +154,11 @@ them automatically), run it if needed, and download its single artifact
 (`revora-cloud-windows-x64`, `revora-cloud-macos-universal` or
 `revora-cloud-linux-x64`).
 
-No tag-triggered release or publishing exists yet; a GitHub Release with public
-download assets is a separate, later approved phase.
+Version tags run `desktop-release.yml`: it validates the tag, reuses these
+workflows through `workflow_call`, assembles and verifies the installers, and
+publishes a GitHub Release after a second checksum verification (the `publish`
+job waits for the `desktop-release` environment approval when reviewers are
+configured). The v1.4.0 release is the first one published this way.
 
 ## Verification status
 

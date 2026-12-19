@@ -128,7 +128,7 @@ function IdentityPill({
   return (
     <span
       title={title}
-      className={`rounded border border-border/50 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground ${className}`}
+      className={`rounded border border-border/50 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground ${className}`}
     >
       {children}
     </span>
