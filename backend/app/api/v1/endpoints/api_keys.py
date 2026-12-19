@@ -3,6 +3,7 @@ import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -428,32 +429,30 @@ async def delete_api_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="API key not found or not owned by user",
         )
-    await api_key_service.delete(db, db_key)
 
-    # Clean up repository mappings that reference the deleted key
+    # Delete the key and clear matching repository mappings atomically with a single join query
     key_id_str = str(key_id)
     try:
-        inst_result = await db.execute(
-            select(Installation).where(Installation.user_id == current_user.id)
+        repo_result = await db.execute(
+            select(Repository)
+            .join(Installation, Repository.installation_id == Installation.id)
+            .where(Installation.user_id == current_user.id)
         )
-        installations = inst_result.scalars().all()
-        for inst in installations:
-            repo_result = await db.execute(
-                select(Repository).where(Repository.installation_id == inst.id)
-            )
-            repos = repo_result.scalars().all()
-            for repo in repos:
-                if repo.settings and repo.settings.get("assigned_key_id") == key_id_str:
-                    new_settings = dict(repo.settings)
-                    new_settings.pop("assigned_provider", None)
-                    new_settings.pop("assigned_model", None)
-                    new_settings.pop("assigned_key_id", None)
-                    repo.settings = new_settings
-                    db.add(repo)
+        for repo in repo_result.scalars().all():
+            if repo.settings and repo.settings.get("assigned_key_id") == key_id_str:
+                new_settings = dict(repo.settings)
+                new_settings.pop("assigned_provider", None)
+                new_settings.pop("assigned_model", None)
+                new_settings.pop("assigned_key_id", None)
+                repo.settings = new_settings
+                db.add(repo)
+        await db.delete(db_key)
         await db.commit()
-        logger.info(f"Cleaned up repo mappings for deleted key {key_id_str}")
-    except Exception as e:
-        logger.error(f"Failed to clean up repo mappings for key {key_id_str}: {e}")
+        logger.info("Cleaned up repo mappings for deleted key %s", key_id_str)
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("Failed to delete key and clean up repo mappings for %s", key_id_str)
+        raise
 
 
 @router.post(
