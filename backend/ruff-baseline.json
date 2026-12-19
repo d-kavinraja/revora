@@ -1,5 +1,5 @@
 {
-  "ruff_version": "0.17.6",
+  "ruff_version": "0.17.7",
   "comment": "Pre-existing Ruff findings accepted at baseline. New occurrences fail CI. Regenerate with --update after intentionally fixing a legacy finding.",
   "findings": {
     "alembic/versions/20260806_1647_7798fbb499b6_immutable_execution_metadata.py|I001|Import block is un-sorted or un-formatted": 1,
