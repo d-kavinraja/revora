@@ -83,7 +83,7 @@ def test_workflow_builds_on_the_required_runner(filename, expected):
     assert artifact_name in text
     assert f"installers/{platform}" in text
     assert "stage-artifacts.py" in text
-    assert "actions/upload-artifact@v4" in text
+    assert "actions/upload-artifact@v7" in text
 
 
 @pytest.mark.parametrize("filename", sorted(WORKFLOWS))
@@ -99,7 +99,7 @@ def test_workflow_never_requires_committed_vendor_source(filename):
 def test_workflow_uploads_artifacts_and_never_releases_or_uses_secrets(filename):
     document = load(filename)
     text = json.dumps(document)
-    assert "actions/upload-artifact@v4" in text
+    assert "actions/upload-artifact@v7" in text
     assert "if-no-files-found" in text
     assert "secrets." not in text
     assert "softprops" not in text
@@ -122,7 +122,7 @@ def upload_steps(document: dict) -> dict[str, dict]:
     return {
         step["with"]["name"]: step
         for step in all_steps(document)
-        if step.get("uses") == "actions/upload-artifact@v4"
+        if step.get("uses") == "actions/upload-artifact@v7"
     }
 
 
@@ -174,7 +174,7 @@ def test_diagnostics_upload_steps_are_removed(filename):
     document = load(filename)
     assert "diagnostics" not in json.dumps(document).lower()
     for step in all_steps(document):
-        if step.get("uses") != "actions/upload-artifact@v4":
+        if step.get("uses") != "actions/upload-artifact@v7":
             continue
         text = json.dumps(step)
         for forbidden in ("desktop/logs", "desktop/reports", "desktop/checksums", ".sha256"):
@@ -233,7 +233,7 @@ def test_staging_runs_before_the_user_upload_and_is_verified(filename):
     upload_index = next(
         index
         for index, step in enumerate(steps)
-        if step.get("uses") == "actions/upload-artifact@v4"
+        if step.get("uses") == "actions/upload-artifact@v7"
         and step["with"]["name"] == artifact_name
     )
     assert stage_index < upload_index
