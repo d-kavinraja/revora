@@ -40,6 +40,15 @@ def _parse_period(
     period: str, start_date: datetime | None = None, end_date: datetime | None = None
 ):
     if period == "custom" and start_date and end_date:
+        # A naive datetime and an aware one cannot be compared directly;
+        # treat a missing offset as UTC so a mixed pair still validates
+        # instead of raising TypeError.
+        start_cmp = start_date if start_date.tzinfo else start_date.replace(tzinfo=UTC)
+        end_cmp = end_date if end_date.tzinfo else end_date.replace(tzinfo=UTC)
+        if start_cmp > end_cmp:
+            raise HTTPException(
+                status_code=400, detail="start_date must be before end_date"
+            )
         return start_date, end_date
     now = datetime.now(UTC)
     if period == "today":
