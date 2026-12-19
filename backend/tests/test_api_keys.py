@@ -231,12 +231,15 @@ async def test_delete_api_key_clears_repo_mappings_in_single_query(
     def _capture_sql(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
+    # SQLAlchemy rejects event listeners on the AsyncEngine/AsyncConnection;
+    # attach the synchronous listener to the underlying sync engine instead.
     sync_conn = await test_db.connection()
-    event.listen(sync_conn.engine, "before_cursor_execute", _capture_sql)
+    sync_engine = sync_conn.sync_connection.engine
+    event.listen(sync_engine, "before_cursor_execute", _capture_sql)
     try:
         response = client.delete(f"/api/v1/api-keys/{key.id}")
     finally:
-        event.remove(sync_conn.engine, "before_cursor_execute", _capture_sql)
+        event.remove(sync_engine, "before_cursor_execute", _capture_sql)
 
     assert response.status_code == 204
 
