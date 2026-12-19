@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import encryption_service
 from app.models.api_key import ApiKey
+from app.models.github import Installation, Repository
 from app.models.provider import ProviderRegistry
 from app.services.model_endpoints import EndpointProbeResult
 
@@ -139,6 +140,131 @@ async def test_delete_api_key(client: TestClient, test_db: AsyncSession, mock_us
     result = await test_db.execute(select(ApiKey).where(ApiKey.id == key.id))
     db_key = result.scalars().first()
     assert db_key is None
+
+
+@pytest.mark.asyncio
+async def test_delete_api_key_clears_repo_mappings_in_single_query(
+    client: TestClient, test_db: AsyncSession, mock_user
+):
+    from sqlalchemy import event
+
+    key = ApiKey(
+        user_id=mock_user.id,
+        provider="openai",
+        label="Key To Delete",
+        encrypted_key=encryption_service.encrypt("sk-delete-me-123456"),
+        is_valid=True,
+    )
+    other_key = ApiKey(
+        user_id=mock_user.id,
+        provider="anthropic",
+        label="Key To Keep",
+        encrypted_key=encryption_service.encrypt("sk-ant-keep-me-123456"),
+        is_valid=True,
+    )
+    test_db.add_all([key, other_key])
+    await test_db.flush()
+
+    inst1 = Installation(
+        installation_id=10001,
+        account_id=20001,
+        account_login="org-one",
+        account_type="Organization",
+        user_id=mock_user.id,
+        repository_selection="all",
+        permissions={},
+        events={},
+    )
+    inst2 = Installation(
+        installation_id=10002,
+        account_id=20002,
+        account_login="org-two",
+        account_type="Organization",
+        user_id=mock_user.id,
+        repository_selection="all",
+        permissions={},
+        events={},
+    )
+    test_db.add_all([inst1, inst2])
+    await test_db.flush()
+
+    repo1 = Repository(
+        github_id=30001,
+        name="repo-one",
+        full_name="org-one/repo-one",
+        installation_id=inst1.id,
+        settings={
+            "assigned_key_id": str(key.id),
+            "assigned_provider": "openai",
+            "assigned_model": "gpt-4o",
+            "keep_setting": True,
+        },
+    )
+    repo2 = Repository(
+        github_id=30002,
+        name="repo-two",
+        full_name="org-two/repo-two",
+        installation_id=inst2.id,
+        settings={
+            "assigned_key_id": str(key.id),
+            "assigned_provider": "openai",
+            "assigned_model": "gpt-4o-mini",
+            "other_flag": "ok",
+        },
+    )
+    repo_other = Repository(
+        github_id=30003,
+        name="repo-other",
+        full_name="org-two/repo-other",
+        installation_id=inst2.id,
+        settings={
+            "assigned_key_id": str(other_key.id),
+            "assigned_provider": "anthropic",
+            "assigned_model": "claude-sonnet",
+        },
+    )
+    test_db.add_all([repo1, repo2, repo_other])
+    await test_db.commit()
+
+    statements: list[str] = []
+
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    # SQLAlchemy rejects event listeners on the AsyncEngine/AsyncConnection;
+    # attach the synchronous listener to the underlying sync engine instead.
+    sync_conn = await test_db.connection()
+    sync_engine = sync_conn.sync_connection.engine
+    event.listen(sync_engine, "before_cursor_execute", _capture_sql)
+    try:
+        response = client.delete(f"/api/v1/api-keys/{key.id}")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _capture_sql)
+
+    assert response.status_code == 204
+
+    repo_selects = [
+        stmt
+        for stmt in statements
+        if stmt.lstrip().upper().startswith("SELECT") and "repositories" in stmt.lower()
+    ]
+    assert len(repo_selects) == 1, f"Expected 1 repository SELECT, got {len(repo_selects)}: {repo_selects}"
+    assert "join" in repo_selects[0].lower()
+
+    await test_db.refresh(repo1)
+    await test_db.refresh(repo2)
+    await test_db.refresh(repo_other)
+
+    for updated_repo in (repo1, repo2):
+        assert "assigned_key_id" not in updated_repo.settings
+        assert "assigned_provider" not in updated_repo.settings
+        assert "assigned_model" not in updated_repo.settings
+    assert repo1.settings.get("keep_setting") is True
+    assert repo2.settings.get("other_flag") == "ok"
+
+    assert repo_other.settings["assigned_key_id"] == str(other_key.id)
+    assert repo_other.settings["assigned_provider"] == "anthropic"
+    assert repo_other.settings["assigned_model"] == "claude-sonnet"
 
 
 @pytest.mark.asyncio
