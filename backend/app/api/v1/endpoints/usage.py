@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -40,6 +41,15 @@ def _parse_period(
     period: str, start_date: datetime | None = None, end_date: datetime | None = None
 ):
     if period == "custom" and start_date and end_date:
+        # A naive datetime and an aware one cannot be compared directly;
+        # treat a missing offset as UTC so a mixed pair still validates
+        # instead of raising TypeError.
+        start_cmp = start_date if start_date.tzinfo else start_date.replace(tzinfo=UTC)
+        end_cmp = end_date if end_date.tzinfo else end_date.replace(tzinfo=UTC)
+        if start_cmp > end_cmp:
+            raise HTTPException(
+                status_code=400, detail="start_date must be before end_date"
+            )
         return start_date, end_date
     now = datetime.now(UTC)
     if period == "today":
@@ -53,13 +63,20 @@ def _parse_period(
     return start, now
 
 
+def _parse_budget_id(budget_id: str):
+    try:
+        return uuid.UUID(budget_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid budget ID")
+
+
 @router.get("/summary", response_model=UsageSummary)
 async def get_usage_summary(
     period: str = Query("month", pattern="^(today|week|month|custom)$"),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -68,9 +85,6 @@ async def get_usage_summary(
 ):
     start, end = _parse_period(period, start_date, end_date)
     breakdown = await token_manager.get_cost_breakdown(
-        db, current_user.id, start, end, provider, model, api_key_id, repo_id
-    )
-    records = await token_manager.get_usage_by_user(
         db,
         current_user.id,
         start,
@@ -79,29 +93,18 @@ async def get_usage_summary(
         model,
         api_key_id,
         repo_id,
-        limit=10000,
+        include_usage_counts=True,
     )
-
-    return UsageSummary(
-        period=period,
-        total_cost_usd=breakdown["total_cost_usd"],
-        total_tokens=breakdown["total_tokens"],
-        input_tokens=sum(r.input_tokens for r in records),
-        output_tokens=sum(r.output_tokens for r in records),
-        request_count=len(records),
-        by_provider=breakdown["by_provider"],
-        by_model=breakdown["by_model"],
-        by_feature=breakdown["by_feature"],
-    )
+    return UsageSummary(period=period, **breakdown)
 
 
 @router.get("/trend", response_model=list[DailyCost])
 async def get_usage_trend(
     days: int = Query(30, ge=1, le=365),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -151,9 +154,9 @@ async def get_usage_trend(
 async def get_usage_breakdown(
     period: str = Query("month", pattern="^(today|week|month|custom)$"),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -171,9 +174,9 @@ async def get_usage_records(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     provider: str | None = None,
-    api_key_id: str | None = None,
+    api_key_id: uuid.UUID | None = None,
     model: str | None = None,
-    repo_id: str | None = None,
+    repo_id: uuid.UUID | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     db: AsyncSession = Depends(get_db),
@@ -223,11 +226,9 @@ async def update_budget(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_usage_enabled),
 ):
-    import uuid
-
     budget = await cost_estimator.update_budget(
         db,
-        uuid.UUID(budget_id),
+        _parse_budget_id(budget_id),
         current_user.id,
         data.model_dump(exclude_unset=True),
     )
@@ -243,10 +244,8 @@ async def delete_budget(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_usage_enabled),
 ):
-    import uuid
-
     deleted = await cost_estimator.delete_budget(
-        db, uuid.UUID(budget_id), current_user.id
+        db, _parse_budget_id(budget_id), current_user.id
     )
     if not deleted:
         raise HTTPException(status_code=404, detail="Budget not found")

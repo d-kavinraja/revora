@@ -34,7 +34,7 @@ All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
 | `/cost` | Cost summaries | `endpoints/cost.py` |
 | `/verify` | Verification endpoints | `endpoints/verification.py` |
 | `/analytics`, `/platform-analytics` | Usage/analytics dashboards | `endpoints/analytics_read.py`, `endpoints/analytics.py` |
-| `/platform-usage` | Usage records | `endpoints/usage.py` |
+| `/platform-usage` | Summary totals include all matching usage records, independent of record pagination | `endpoints/usage.py` |
 | `/admin` | Admin console API (separate auth) | `endpoints/admin/` |
 | `/admin/environment` | Environment file read/validated write, template sync (admin only) | `endpoints/admin/environment.py` |
 | `/admin/system/restart` | Launcher-managed restart queue and outcome (admin only) | `endpoints/admin/system.py` |
@@ -105,6 +105,12 @@ touch:
   (`execution_id` unique).
 - Owner-scoped rows must be queried through the owner predicates; never trust an
   ID alone.
+- `CostEstimator.create_budget` sets `CostBudget.reset_at` to the start of the
+  current UTC day or month. Budget checks and `record_spend` use this marker
+  to detect a new period. If a period changes between checking and recording,
+  the new period starts with the amount just recorded. On the first check of
+  an older budget with no marker, both checks retain its accumulated spend
+  and set the marker to the current period start.
 - Schema changes require an Alembic revision under
   `backend/alembic/versions/`.
 
