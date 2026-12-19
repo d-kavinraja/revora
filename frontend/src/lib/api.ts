@@ -2904,6 +2904,147 @@ export interface AdminReviewListParams {
   offset?: number;
 }
 
+// Environment editor (Admin Portal -> Configuration -> Environment)
+export type EnvTargetName = 'backend' | 'frontend';
+
+export interface EnvVariable {
+  key: string;
+  label: string;
+  description: string;
+  group: string;
+  kind: string;
+  in_template: boolean;
+  required: boolean;
+  secret: boolean;
+  server_only: boolean;
+  locked: boolean;
+  locked_reason: string | null;
+  deprecated: boolean;
+  advanced: boolean;
+  choices: string[];
+  minimum: number | null;
+  maximum: number | null;
+  default: string | null;
+  present: boolean;
+  configured: boolean;
+  value: string | null;
+  masked: string | null;
+  editable: boolean;
+  source: string;
+  process_override: boolean;
+  override_managed: boolean;
+  using_default: boolean;
+  restart_scope: string;
+  requires_rebuild: boolean;
+  requires_manual_restart: boolean;
+}
+
+export interface EnvPendingRestart {
+  saved_at: string | null;
+  keys: string[];
+  requires_rebuild: boolean;
+  requires_manual_restart: boolean;
+}
+
+export interface EnvBackup {
+  name: string;
+  size: number;
+  modified_at: string;
+}
+
+export interface EnvTarget {
+  target: EnvTargetName;
+  display_name: string;
+  exists: boolean;
+  revision: string;
+  updated_at: string | null;
+  duplicate_keys: string[];
+  variables: EnvVariable[];
+  groups: string[];
+  custom_keys: string[];
+  missing_template_keys: string[];
+  pending_restart: EnvPendingRestart | null;
+  backups: EnvBackup[];
+  error: string | null;
+}
+
+export interface EnvOverview {
+  targets: EnvTarget[];
+  editable: boolean;
+  read_only_reason: string | null;
+  managed_restart: boolean;
+  manager: { pid: number | null; state: string | null; started_at: string | null } | null;
+  restart: { available: boolean; reason: string | null };
+  pending_restart: EnvPendingRestart | null;
+}
+
+export interface EnvRestartPlan {
+  target: string;
+  needs_backend_restart: boolean;
+  needs_frontend_restart: boolean;
+  needs_frontend_rebuild: boolean;
+  manual: boolean;
+  summary: string;
+}
+
+export interface EnvUpdateResponse {
+  target: EnvTargetName;
+  changed: boolean;
+  revision: string;
+  changed_keys: string[];
+  appended_keys: string[];
+  backup: string | null;
+  restart: EnvRestartPlan;
+}
+
+export interface EnvTemplateItem {
+  key: string;
+  label: string;
+  group: string;
+  description: string;
+  default_display: string | null;
+  secret: boolean;
+}
+
+export interface EnvTemplatePreview {
+  target: EnvTargetName;
+  revision: string;
+  missing: EnvTemplateItem[];
+}
+
+export interface EnvTemplateApplyResponse {
+  target: EnvTargetName;
+  changed: boolean;
+  revision: string;
+  added_keys: string[];
+  restart: EnvRestartPlan | null;
+}
+
+export interface EnvValidationProblem {
+  key: string;
+  message: string;
+}
+
+export interface EnvProblem {
+  detail: string;
+  problems: EnvValidationProblem[];
+}
+
+export interface RestartAccepted {
+  status: string;
+  request_id: string;
+  requested_at: string;
+}
+
+export interface RestartStatus {
+  managed: boolean;
+  available: boolean;
+  reason: string | null;
+  pending_restart: EnvPendingRestart | null;
+  last_restart: Record<string, unknown> | null;
+  in_progress: boolean;
+}
+
 export const adminApi = {
   login: (data: { username: string; password: string }) =>
     adminAuthClient.post<AdminSessionInfo>('login', data).then((r) => r.data),
@@ -3098,5 +3239,35 @@ export const adminApi = {
       .delete<AdminCloudActionResult>(
         `/admin/kllm-cloud/models/${encodeURIComponent(modelId)}`,
       )
+      .then((r) => r.data),
+
+  // Environment configuration (backend/.env and frontend/.env.local)
+  environment: () =>
+    apiClient.get<EnvOverview>('/admin/environment').then((r) => r.data),
+  saveEnvironment: (
+    target: EnvTargetName,
+    data: { expected_revision: string | null; changes: Record<string, string | null> },
+  ) =>
+    apiClient
+      .put<EnvUpdateResponse>(`/admin/environment/${target}`, data)
+      .then((r) => r.data),
+  templatePreview: (target: EnvTargetName) =>
+    apiClient
+      .get<EnvTemplatePreview>(`/admin/environment/${target}/template-sync`)
+      .then((r) => r.data),
+  templateApply: (target: EnvTargetName, expectedRevision: string | null) =>
+    apiClient
+      .post<EnvTemplateApplyResponse>(
+        `/admin/environment/${target}/template-sync`,
+        { expected_revision: expectedRevision },
+      )
+      .then((r) => r.data),
+
+  // Launcher-managed restart
+  restartStatus: () =>
+    apiClient.get<RestartStatus>('/admin/system/restart').then((r) => r.data),
+  requestRestart: (reason?: string) =>
+    apiClient
+      .post<RestartAccepted>('/admin/system/restart', { reason: reason ?? null })
       .then((r) => r.data),
 };

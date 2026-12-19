@@ -2,6 +2,8 @@
 id: verification-architecture
 title: How Revora Verifies Findings
 slug: /verification-architecture
+section: Reference
+order: 12
 description: Whole-repository context, the bundled skills library, and the verification pass that grounds every finding.
 ---
 

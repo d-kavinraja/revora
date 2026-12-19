@@ -13,7 +13,11 @@ export function ThemeProvider({
   preferencesHydrated: boolean;
 }) {
   const pathname = usePathname();
-  const isAdmin = pathname?.startsWith('/admin') ?? false;
+  // The first-run setup gate lives on the same instrument surface as the admin
+  // console (same theme key, same type scale), so it follows the admin rules.
+  const isAdmin =
+    (pathname?.startsWith('/admin') ?? false) ||
+    (pathname?.startsWith('/setup') ?? false);
   const theme = useThemeStore((s) => s.theme);
   const adminTheme = useAdminThemeStore((s) => s.theme);
 
@@ -85,6 +89,11 @@ export function ThemeProvider({
   useEffect(() => {
     if (!preferencesHydrated || isAdmin) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    // First visit (nothing stored): follow the OS preference. The boot script
+    // already painted this choice; this aligns the store and the selector.
+    if (!localStorage.getItem('revora-theme')) {
+      useThemeStore.getState().setTheme(mq.matches ? 'dark' : 'light');
+    }
     const handler = (e: MediaQueryListEvent) => {
       const stored = localStorage.getItem('revora-theme');
       if (!stored) {

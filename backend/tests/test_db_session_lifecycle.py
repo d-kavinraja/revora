@@ -78,7 +78,13 @@ async def test_production_no_sqlite_fallback(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_development_sqlite_fallback_allowed(monkeypatch):
+async def test_development_does_not_silently_fall_back_to_sqlite(monkeypatch):
+    """An unreachable PostgreSQL is reported, not replaced by the local file.
+
+    The old behaviour swapped in the embedded SQLite workspace, so the process
+    read a different database from the one it reported. The engine is now the
+    configured one, the state is marked degraded, and readiness says why.
+    """
     monkeypatch.setattr(config_module.settings, "APP_ENV", "development", raising=False)
     monkeypatch.setattr(
         config_module.settings,
@@ -88,10 +94,18 @@ async def test_development_sqlite_fallback_allowed(monkeypatch):
     )
     monkeypatch.setattr(db_session, "is_db_connectable", lambda url: False)
 
-    engine, sm = await db_session.get_engine_and_sessionmaker()
-    assert engine is not None
-    assert sm is not None
     await db_session.dispose_engine()
+    try:
+        engine, sm = await db_session.get_engine_and_sessionmaker()
+        assert engine is not None
+        assert sm is not None
+        assert engine.dialect.name == "postgresql"
+        assert db_session.resolved_backend() == "postgresql"
+        state = db_session.engine_state()
+        assert state["degraded"] is True
+        assert "unreachable" in str(state["reason"]).lower()
+    finally:
+        await db_session.dispose_engine()
 
 
 @pytest.mark.asyncio

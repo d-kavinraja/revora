@@ -49,5 +49,10 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      # The docs registry is generated from src/content/docs/*.md; fail when it
+      # is stale instead of relying on the build's prebuild regeneration.
+      - name: Documentation registry check
+        run: npm run docs:check
+
       - name: Build
         run: npm run build

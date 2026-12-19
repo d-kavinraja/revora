@@ -3,6 +3,8 @@ id: intro
 title: Welcome to Revora
 sidebar_label: Welcome
 slug: /intro
+section: Getting Started
+order: 1
 description: What Revora is, how local and GitHub modes differ, and how the review pipeline works.
 ---
 
@@ -66,6 +68,9 @@ local checkout because nothing leaves the machine.
 ## Where to go next
 
 - [5-minute quickstart](/docs/quickstart) — start the stack.
+- [First run & recovery](/docs/first-run-setup) — create the administrator.
+- [Admin Portal](/docs/admin-portal) — configuration, restart, recovery.
+- [Storage & migrations](/docs/storage-and-migrations) — SQLite/JSON or PostgreSQL.
 - [Local repositories](/docs/local-repositories) — zero-push review.
 - [GitHub App setup](/docs/github-app-setup) — automated PR reviews.
 - [How Revora verifies findings](/docs/verification-architecture) — the part

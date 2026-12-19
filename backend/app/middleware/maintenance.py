@@ -28,6 +28,11 @@ EXEMPT_PREFIXES = (
     "/api/v1/platform",
     "/api/v1/webhooks",
     "/api/v1/admin",
+    # First-run setup. It is available only while no control-plane
+    # administrator exists, so an operator locked out by maintenance mode (or by
+    # a fresh install) can still reach the setup form and the recovery path it
+    # links to. Once an administrator exists it answers 409.
+    "/api/v1/setup",
 )
 
 

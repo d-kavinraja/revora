@@ -10,7 +10,7 @@ import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,8 +70,32 @@ def clear_admin_session_cookie_kwargs() -> dict[str, Any]:
     }
 
 
+def _reject(response: Response | None, raw_token: str | None) -> HTTPException:
+    """401 for a missing/invalid session, clearing a stale cookie if present.
+
+    A deleted or reset administrator leaves the browser holding a cookie that
+    can never authenticate again; expiring it here means the next navigation
+    starts clean instead of replaying a dead credential on every request. The
+    deletion rides on the exception's ``Set-Cookie`` header because FastAPI
+    discards dependency-injected response mutations when a dependency raises.
+    """
+    del response  # superseded by the header below; kept for call-site clarity
+    if not raw_token:
+        return HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated"
+        )
+    probe = Response(status_code=status.HTTP_401_UNAUTHORIZED)
+    probe.delete_cookie(**clear_admin_session_cookie_kwargs())
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Not authenticated",
+        headers={"set-cookie": probe.headers["set-cookie"]},
+    )
+
+
 async def get_current_admin(
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> AdminUser:
     """Resolve the admin identity from the opaque session cookie.
@@ -84,7 +108,7 @@ async def get_current_admin(
     """
     raw_token = request.cookies.get(ADMIN_SESSION_COOKIE)
     if not raw_token:
-        raise _NOT_AUTHENTICATED
+        raise _reject(response, raw_token)
 
     result = await db.execute(
         select(AdminSession, AdminUser)
@@ -93,14 +117,18 @@ async def get_current_admin(
     )
     row = result.first()
     if row is None:
-        raise _NOT_AUTHENTICATED
+        # Unknown token — including the case where the administrator account
+        # was deleted (the JOIN can no longer produce a row). The stale
+        # cookie is expired so the browser redirects through setup/login on
+        # its next navigation instead of looping on a dead credential.
+        raise _reject(response, raw_token)
 
     session, admin = row
     now = datetime.now(UTC)
     if session.revoked_at is not None:
-        raise _NOT_AUTHENTICATED
+        raise _reject(response, raw_token)
     if _as_utc(session.expires_at) <= now or not admin.is_active:
-        raise _NOT_AUTHENTICATED
+        raise _reject(response, raw_token)
 
     if _as_utc(session.expires_at) - now < timedelta(
         hours=ADMIN_SESSION_SLIDING_HOURS
@@ -123,6 +151,7 @@ async def get_current_admin(
 
 async def get_current_admin_or_403(
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> AdminUser:
     """Admin-only guard for legacy user-namespace routes.
@@ -132,7 +161,7 @@ async def get_current_admin_or_403(
     hole). An authenticated non-admin gets `403`; anonymous callers `401`.
     """
     try:
-        return await get_current_admin(request, db)
+        return await get_current_admin(request, response, db)
     except HTTPException as exc:
         if exc.status_code != status.HTTP_401_UNAUTHORIZED:
             raise

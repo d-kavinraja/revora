@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useEffect, type ReactNode } from 'react';
+import { useState, useRef, useEffect, useMemo, type ReactNode } from 'react';
 import { useAuthStore } from '@/store/useAuthStore';
 import { api } from '@/lib/api';
 import Link from 'next/link';
@@ -9,8 +9,11 @@ import { timeAgo } from '@/components/shared/time-ago';
 import { EmptyState } from '@/components/shared/empty-state';
 import { SkeletonCard, SkeletonList } from '@/components/shared/skeleton';
 import { ErrorBanner } from '@/components/shared/error-banner';
+import { ErrorState } from '@/components/shared/error-state';
 import { SeverityRail } from '@/components/shared/severity-rail';
 import { metricDisplay } from '@/lib/metric-display';
+import { describeListState } from '@/lib/list-state';
+import { extractApiError } from '@/lib/api-error';
 import { useQuery } from '@tanstack/react-query';
 
 type IconHandle = { startAnimation: () => void; stopAnimation: () => void };
@@ -75,12 +78,26 @@ export default function Dashboard() {
     enabled: !isLocalMode,
   });
 
-  const { data: reviews = [], isLoading: reviewsLoading, error: reviewsError, refetch: reviewsRefetch } = useQuery({
+  const { data: reviewsData, isLoading: reviewsLoading, error: reviewsError, refetch: reviewsRefetch } = useQuery({
     queryKey: ['dashboard-reviews'],
     queryFn: () => api.getReviews(10),
     refetchInterval: 5000,
     enabled: !isLocalMode,
   });
+  const reviews = useMemo(() => reviewsData ?? [], [reviewsData]);
+  // Recent Reviews has its own state so a stats failure cannot blank it and a
+  // reviews failure cannot be rendered as "No reviews yet".
+  const reviewsListState = describeListState({
+    isLoading: reviewsLoading,
+    error: reviewsError,
+    count: reviews.length,
+  });
+  const reviewsFailure = reviewsError
+    ? extractApiError(reviewsError, 'The recent reviews request failed.')
+    : null;
+  const reviewsAuthFailure = Boolean(
+    reviewsFailure && (reviewsFailure.status === 401 || reviewsFailure.status === 403),
+  );
 
   useEffect(() => {
     if (!statsUpdated) return;
@@ -89,6 +106,11 @@ export default function Dashboard() {
     const t = setInterval(updateTime, 10000);
     return () => clearInterval(t);
   }, [statsUpdated]);
+
+  const statsFailure = statsError
+    ? extractApiError(statsError, 'The dashboard summary request failed.')
+    : null;
+  const statsErrorMessage = statsFailure?.message ?? 'The dashboard summary request failed.';
 
   const hasActiveReviews = reviews.some((r) => r.status === 'running' || r.status === 'pending');
   const issuesCaughtValue = !stats
@@ -127,16 +149,15 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {(statsError || reviewsError) && (
+      {/* Each section reports its own failure. One shared banner could not say
+          which numbers were real, and retried both requests for one problem. */}
+      {statsError && (
         <ErrorBanner
-          message="Failed to load some dashboard data."
+          message={`The summary counters could not be loaded, so they are shown as unavailable rather than zero. ${statsErrorMessage}`}
           action={
             <button
               type="button"
-              onClick={() => {
-                void statsRefetch();
-                void reviewsRefetch();
-              }}
+              onClick={() => void statsRefetch()}
               className="cursor-pointer rounded-lg border border-error/30 px-3 py-1.5 text-xs font-medium text-error transition-colors hover:bg-error/10"
             >
               Retry
@@ -210,9 +231,19 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {reviewsLoading ? (
+        {reviewsListState.state === 'loading' ? (
           <SkeletonList count={3} />
-        ) : reviews.length === 0 ? (
+        ) : reviewsListState.state === 'error' ? (
+          <ErrorState
+            title={reviewsAuthFailure ? 'Your session has expired' : 'Failed to load recent reviews'}
+            message={
+              reviewsAuthFailure
+                ? 'Sign in again to continue.'
+                : (reviewsFailure?.message ?? 'The recent reviews request failed.')
+            }
+            onRetry={reviewsAuthFailure ? undefined : () => void reviewsRefetch()}
+          />
+        ) : reviewsListState.state === 'empty' ? (
           <EmptyState
             icon={<GitBranchIcon size={28} />}
             title="No reviews yet"

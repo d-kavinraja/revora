@@ -32,17 +32,28 @@ import os
 
 from dotenv import load_dotenv
 
+from app.core.config import ENV_FILE, settings
 from app.db.migration_lock import acquire_migration_lock, release_migration_lock
 from app.db.session import is_db_connectable
 
-load_dotenv()
+# Same absolute file the application reads, so `alembic upgrade head` and the
+# API can never disagree about which database they are operating on.
+load_dotenv(ENV_FILE)
 
 
 def get_url():
-    configured = os.getenv("DATABASE_URL")
-    if configured is None:
-        # Zero-config local development keeps the explicit SQLite workflow.
-        return "sqlite+aiosqlite:///./revora.db"
+    """Resolve the database the *application* would use.
+
+    An empty ``DATABASE_URL`` means local-first mode. It must resolve to the
+    embedded SQLite file inside ``REVORA_LOCAL_DATA_DIR`` — the same URL
+    ``app.db.session`` builds — not to a checkout-relative ``./revora.db`` that
+    the running app never touches.
+    """
+    configured = (settings.DATABASE_URL or os.getenv("DATABASE_URL") or "").strip()
+    if not configured:
+        from app.storage.local_workspace_store import local_database_url
+
+        return local_database_url()
     if configured.startswith("sqlite"):
         return configured
     if not is_db_connectable(configured):

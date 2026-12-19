@@ -47,7 +47,7 @@ export function DocsToc({ headings }: { headings: DocHeading[] }) {
                 href={`#${heading.id}`}
                 aria-current={active ? 'true' : undefined}
                 onClick={() => setActiveId(heading.id)}
-                className={`-ml-px block truncate border-l py-1 pr-2 transition-colors duration-150 ${
+                className={`docs-focus -ml-px block truncate border-l py-1 pr-2 transition-colors duration-150 ${
                   heading.level === 4
                     ? 'pl-10 before:absolute before:left-0 before:top-1/2 before:h-px before:w-7 before:bg-border'
                     : heading.level === 3
@@ -55,8 +55,8 @@ export function DocsToc({ headings }: { headings: DocHeading[] }) {
                       : 'pl-3.5'
                 } ${
                   active
-                    ? 'border-brand font-medium text-brand'
-                    : 'border-transparent text-muted-foreground hover:bg-[#0f172a]/[0.045] hover:text-foreground dark:hover:bg-white/[0.06]'
+                    ? 'border-brand bg-[var(--docs-accent-soft)] font-semibold text-brand'
+                    : 'border-transparent text-muted-foreground hover:bg-[var(--docs-hover)] hover:text-foreground active:bg-[var(--docs-accent-soft)]'
                 }`}
               >
                 {heading.text}

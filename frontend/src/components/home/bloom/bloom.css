@@ -929,6 +929,19 @@ body.bloom-page {
   width: min(1120px, calc(100% - 32px));
   margin: 40px auto 0;
 }
+/* Centered footnote block (e.g. Revora Local status) sharing the same
+   1120px content column as .models-grid/.models-actions. */
+.bloom .desktop-local-note {
+  position: relative;
+  z-index: 3;
+  width: min(1120px, calc(100% - 32px));
+  margin: 40px auto 0;
+  text-align: center;
+}
+.bloom .desktop-local-note p {
+  margin: 14px auto 0;
+  max-width: 68ch;
+}
 
 /* --------------------------------------------------------------------------
    Human-in-the-loop hover accordion
@@ -1593,7 +1606,8 @@ body.bloom-page {
 @media (max-width: 600px) {
   .bloom .preview-grid,
   .bloom .models-grid,
-  .bloom .models-actions {
+  .bloom .models-actions,
+  .bloom .desktop-local-note {
     width: min(1120px, calc(100% - 24px));
     margin-inline: auto;
   }

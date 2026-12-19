@@ -104,3 +104,6 @@ REVORA_*PLAN.md
 .revora-data/
 revora.db
 backend/revora.db
+
+# Launcher runtime state (managed-restart control files, service logs).
+.runtime/

@@ -27,7 +27,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
         part.toLowerCase() === q.toLowerCase() ? (
           <mark
             key={index}
-            className="rounded bg-brand/20 px-0.5 text-foreground dark:bg-[#90caf9]/25"
+            className="rounded bg-[var(--docs-accent-soft)] px-0.5 text-foreground"
           >
             {part}
           </mark>
@@ -202,7 +202,7 @@ export function DocsSearch({
             type="button"
             onClick={onClose}
             aria-label="Close search"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
+            className="docs-focus inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--docs-hover)] hover:text-foreground active:bg-[var(--docs-accent-soft)]"
           >
             <X size={15} aria-hidden="true" />
           </button>
@@ -221,8 +221,8 @@ export function DocsSearch({
                 data-result-index={i}
                 onClick={() => navigate(result.href)}
                 onMouseEnter={() => setIndex(i)}
-                className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors ${
-                  i === index ? 'bg-brand/10' : 'hover:bg-muted/60'
+                className={`docs-focus flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors [&:focus-visible]:-outline-offset-2 ${
+                  i === index ? 'bg-[var(--docs-accent-soft)]' : 'hover:bg-[var(--docs-hover)] active:bg-[var(--docs-accent-soft)]'
                 }`}
               >
                 <FileText size={15} className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
@@ -253,9 +253,9 @@ export function DocsSearch({
         </ul>
 
         <div className="flex items-center gap-4 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
-          <span><kbd className="font-mono">↑↓</kbd> navigate</span>
-          <span><kbd className="font-mono">↵</kbd> open</span>
-          <span><kbd className="font-mono">esc</kbd> close</span>
+          <span><kbd className="rounded border border-border bg-muted px-1 font-mono text-muted-foreground">↑↓</kbd> navigate</span>
+          <span><kbd className="rounded border border-border bg-muted px-1 font-mono text-muted-foreground">↵</kbd> open</span>
+          <span><kbd className="rounded border border-border bg-muted px-1 font-mono text-muted-foreground">esc</kbd> close</span>
         </div>
       </div>
     </div>

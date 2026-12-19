@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.ext.compiler import compiles
 
 from app.core import config as config_module
+from app.db import schema_sync
 from app.db.base import Base
 from app.db.pg_dialect import RevoraAsyncpgDialect
 
@@ -420,6 +421,47 @@ _sessionmaker = None
 _init_lock = asyncio.Lock()
 
 
+#: The authoritative description of the database this process actually uses.
+#: Every consumer (readiness, storage status, migrations, workers) reads it,
+#: so "which database am I on?" has exactly one answer.
+_engine_state: dict[str, object] = {
+    "backend": None,  # "sqlite" | "postgresql"
+    "source": None,  # "configured" | "local"
+    "degraded": False,
+    "reason": "",
+    "schema": None,  # schema_sync.SchemaReport
+    "migrations": None,  # {"current", "head", "up_to_date"} on PostgreSQL
+}
+
+
+def engine_state() -> dict[str, object]:
+    """A copy of the resolved-storage state (never contains a credential)."""
+    return dict(_engine_state)
+
+
+def resolved_backend() -> str | None:
+    """``"postgresql"`` or ``"sqlite"`` once the engine exists, else ``None``."""
+    value = _engine_state.get("backend")
+    return str(value) if value else None
+
+
+def uses_local_workspace() -> bool:
+    """Whether the embedded SQLite workspace database is in use."""
+    return resolved_backend() == schema_sync.SQLITE
+
+
+def _record_engine_state(**fields: object) -> None:
+    _engine_state.update(fields)
+
+
+def _configured_database_url() -> str:
+    """The operator's ``DATABASE_URL``, or ``""`` when local-first."""
+    raw = (getattr(config_module.settings, "DATABASE_URL", "") or "").strip()
+    if not raw or raw.startswith("sqlite"):
+        return ""
+    return raw
+
+
 async def get_engine_and_sessionmaker():
     global _engine, _sessionmaker
     if _engine is not None:
@@ -429,7 +471,8 @@ async def get_engine_and_sessionmaker():
         if _engine is not None:
             return _engine, _sessionmaker
 
-        db_url = getattr(config_module.settings, "DATABASE_URL", None)
+        configured_url = _configured_database_url()
+        db_url = configured_url
         is_sqlite = False
         is_production = getattr(config_module.settings, "APP_ENV", "development") not in (
             "development",
@@ -447,22 +490,24 @@ async def get_engine_and_sessionmaker():
             from app.storage.local_workspace_store import local_database_url
 
             db_url = local_database_url()
-            logger.warning("DATABASE_URL is missing. Using local SQLite workspace database.")
+            logger.info("DATABASE_URL is empty: using the local SQLite workspace database.")
         else:
+            # A configured but unreachable PostgreSQL is *not* swapped for
+            # SQLite. Doing so made the process read and write a different
+            # database - empty, or months stale - while every status surface
+            # still reported PostgreSQL.
+            #
+            # Production refuses to start (the previous contract, kept): a
+            # container that cannot reach its database is not a degraded
+            # container, it is a broken deployment. Non-production still builds
+            # the PostgreSQL engine so the reason is visible in the logs and in
+            # ``/readyz`` instead of being swallowed by a fallback.
             loop = asyncio.get_running_loop()
             connectable = await loop.run_in_executor(None, is_db_connectable, db_url)
-            if not connectable:
-                if is_production:
-                    raise RuntimeError(
-                        "Configured database is unreachable in production; "
-                        "refusing SQLite fallback."
-                    )
-                is_sqlite = True
-                from app.storage.local_workspace_store import local_database_url
-
-                db_url = local_database_url()
-                logger.warning(
-                    "Configured database is unreachable. Falling back to the local SQLite workspace database."
+            if not connectable and is_production:
+                raise RuntimeError(
+                    "Configured database is unreachable in production; "
+                    "refusing SQLite fallback."
                 )
 
         if is_sqlite:
@@ -489,12 +534,53 @@ async def get_engine_and_sessionmaker():
                 dbapi_connection.create_function(
                     "now", 0, lambda: datetime.datetime.now(datetime.UTC).isoformat()
                 )
+                # Let SQLAlchemy own BEGIN (see the "begin" listener below).
+                # pysqlite otherwise starts a *deferred* transaction, and a
+                # deferred transaction that has already read becomes
+                # SQLITE_BUSY immediately when it needs to write - without
+                # consulting ``busy_timeout``. That is the "database is locked"
+                # failure the review worker, the operation worker and the sync
+                # pass hit when they write at the same moment.
+                try:
+                    dbapi_connection.isolation_level = None
+                except Exception:  # pragma: no cover - driver without support
+                    pass
+
+            @event.listens_for(engine.sync_engine, "begin")
+            def begin_sqlite_transaction(connection):
+                """Take the write lock up front so ``busy_timeout`` applies.
+
+                SQLite serializes writers. ``BEGIN IMMEDIATE`` waits for the
+                lock instead of failing later mid-transaction, which is the
+                documented recipe for SQLAlchemy + SQLite under concurrency.
+                """
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
 
             _log_pool_configuration(engine)
 
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-            logger.info("Successfully created/verified SQLite database schema.")
+            # ``create_all`` only creates missing *tables*; it never adds a
+            # column to a table that already exists. Without this step a model
+            # that gains a column leaves every existing local database behind,
+            # and the failure appears later as a 500 on unrelated endpoints
+            # (``no such column: review_executions.diff_text``).
+            report = await schema_sync.sync_sqlite_schema(
+                engine, backup_dir=_sqlite_backup_dir()
+            )
+            _record_engine_state(
+                schema=report,
+                degraded=not report.ok,
+                reason="" if report.ok else report.summary(),
+            )
+            if report.ok:
+                logger.info("SQLite schema is current (%s)", report.summary())
+            else:
+                logger.error(
+                    "SQLite schema does not match the application: %s; %s",
+                    report.summary(),
+                    "; ".join(report.problems) or "no automatic fix was possible",
+                )
         else:
             engine_kwargs = {
                 "echo": getattr(config_module.settings, "APP_ENV", "development") == "development",
@@ -522,6 +608,51 @@ async def get_engine_and_sessionmaker():
             _install_pool_instrumentation(engine)
             _log_pool_configuration(engine)
 
+            # PostgreSQL is owned by Alembic: inspect and report, never alter.
+            # A pending revision or a drifted column must not be mistaken for a
+            # healthy database.
+            try:
+                report = await schema_sync.inspect_database(engine, refresh=True)
+                revisions = await schema_sync.postgres_revisions(engine)
+            except Exception as exc:  # unreachable / auth failure
+                _record_engine_state(
+                    degraded=True,
+                    reason=(
+                        "The configured PostgreSQL database is unreachable: "
+                        + type(exc).__name__
+                    ),
+                )
+                logger.error(
+                    "The configured PostgreSQL database is unreachable (%s). "
+                    "No local fallback is used; readiness will report not-ready.",
+                    type(exc).__name__,
+                )
+            else:
+                problems: list[str] = []
+                if not report.ok:
+                    problems.append(report.summary())
+                if revisions.get("up_to_date") is False:
+                    problems.append(
+                        "pending Alembic migration(s): "
+                        f"current={revisions.get('current') or 'none'} "
+                        f"head={revisions.get('head') or 'unknown'}"
+                    )
+                _record_engine_state(
+                    schema=report,
+                    migrations=revisions,
+                    degraded=bool(problems),
+                    reason="; ".join(problems),
+                )
+                if problems:
+                    logger.error(
+                        "PostgreSQL schema is not ready: %s. Run 'alembic upgrade head'.",
+                        "; ".join(problems),
+                    )
+                else:
+                    logger.info(
+                        "PostgreSQL schema is current (revision %s)", revisions.get("current")
+                    )
+
         sessionmaker_local = async_sessionmaker(
             bind=engine,
             class_=AsyncSession,
@@ -529,9 +660,79 @@ async def get_engine_and_sessionmaker():
             autoflush=False,
         )
 
+        _record_engine_state(
+            backend="sqlite" if is_sqlite else "postgresql",
+            source="local" if is_sqlite else "configured",
+        )
         _engine = engine
         _sessionmaker = sessionmaker_local
         return _engine, _sessionmaker
+
+
+def _sqlite_backup_dir() -> str | None:
+    """Where a pre-upgrade SQLite backup is written (never the checkout)."""
+    try:
+        from app.storage.local_workspace_store import local_data_dir
+
+        target = local_data_dir() / "backups"
+        target.mkdir(parents=True, exist_ok=True)
+        return str(target)
+    except Exception:  # pragma: no cover - defensive
+        return None
+
+
+def session_dialect(session: object) -> str:
+    """The dialect name behind a session/engine (``""`` when unknown).
+
+    Used to keep PostgreSQL-only statements (advisory locks, ``hashtext``)
+    away from SQLite, where they abort the transaction instead of merely
+    returning nothing.
+    """
+    for candidate in (
+        session,  # an engine or connection passed directly
+        getattr(session, "bind", None),
+        getattr(getattr(session, "bind", None), "sync_engine", None),
+        getattr(session, "sync_engine", None),
+    ):
+        dialect = getattr(candidate, "dialect", None)
+        name = getattr(dialect, "name", None)
+        if name:
+            return str(name)
+    try:  # a session whose bind is resolved lazily
+        dialect = getattr(session.get_bind(), "dialect", None)
+        name = getattr(dialect, "name", None)
+        return str(name) if name else ""
+    except Exception:  # pragma: no cover - defensive
+        return ""
+
+
+def supports_advisory_locks(session: object) -> bool:
+    """Whether this session's backend implements PostgreSQL advisory locks."""
+    return session_dialect(session) == "postgresql"
+
+
+async def refresh_schema_state() -> dict[str, object]:
+    """Re-check the schema against the live engine (after a migration)."""
+    if _engine is None:
+        return engine_state()
+    try:
+        report = await schema_sync.inspect_database(_engine, refresh=True)
+    except Exception as exc:  # pragma: no cover - defensive
+        _record_engine_state(degraded=True, reason=f"schema check failed: {exc}")
+        return engine_state()
+    problems = [] if report.ok else [report.summary()]
+    migrations = _engine_state.get("migrations")
+    if resolved_backend() == schema_sync.POSTGRESQL:
+        try:
+            migrations = await schema_sync.postgres_revisions(_engine)
+        except Exception:  # pragma: no cover - defensive
+            migrations = migrations or None
+        if isinstance(migrations, dict) and migrations.get("up_to_date") is False:
+            problems.append("pending Alembic migration(s)")
+    _record_engine_state(
+        schema=report, migrations=migrations, degraded=bool(problems), reason="; ".join(problems)
+    )
+    return engine_state()
 
 
 class DatabaseSession:
@@ -622,10 +823,16 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def dispose_engine() -> None:
+    """Tear the engine down so the next request rebuilds it from settings.
+
+    Called on shutdown and after a storage transition: without it the cached
+    engine keeps pointing at the previous backend for the life of the process.
+    """
     global _engine, _sessionmaker
     async with _init_lock:
         if _engine is not None:
             _INSTRUMENTED_ENGINES.discard(id(_engine))
+            schema_sync.forget_report(_engine)
             try:
                 await _engine.dispose()
             except Exception as exc:
@@ -633,3 +840,11 @@ async def dispose_engine() -> None:
             finally:
                 _engine = None
                 _sessionmaker = None
+                _engine_state.update(
+                    backend=None,
+                    source=None,
+                    degraded=False,
+                    reason="",
+                    schema=None,
+                    migrations=None,
+                )

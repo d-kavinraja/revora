@@ -27,6 +27,8 @@ STARTED_ANY=0
 ALLOW_INPUT=1
 if [[ ! -t 0 ]]; then ALLOW_INPUT=0; fi
 STORAGE_URL_FILE=''
+# Backend recorded in storage_state.json before this run ('' / json / postgres).
+PREVIOUS_BACKEND=''
 STARTED_BACKEND=0
 STARTED_FRONTEND=0
 CANCELLED=0
@@ -124,6 +126,20 @@ step_header() { # step_header <n> <title>
 
 hint() { printf '      %s\n' "$(paint 100 116 139 "$1")"; }
 plain() { printf '%s\n' "$1"; }
+
+# Echoes one child-process output line without any secret-shaped content. A
+# crashed helper can print a pydantic ``input_value=`` dump or an env-style
+# assignment (the historical 'supersecret_change_me_in_production_12345'
+# standalone line came from exactly that path). Key NAMES in prose ('JWT
+# SECRET_KEY is missing') do not match: only KEY= and 'KEY': shapes, and any
+# user:password@ DSN, are hidden.
+safe_line() { # safe_line <line>
+  case "$1" in
+    *input_value=*|*SECRET_KEY=*|*SECRET_KEY:\ *|*ENCRYPTION_KEY=*|*ENCRYPTION_KEY:\ *|*GITHUB_CLIENT_SECRET=*|*GITHUB_WEBHOOK_SECRET=*|*OPENAI_API_KEY=*|*GEMINI_API_KEY=*|*://*:*@*)
+      printf '      <configuration values hidden>\n' ;;
+    *) printf '      %s\n' "$1" ;;
+  esac
+}
 
 # ---------------------------------------------------------------------------
 # Revora blue banner (deep royal -> electric -> sky) + ~0.7s reveal animation
@@ -362,6 +378,30 @@ env_setting() {
   printf '%s' "$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 }
 
+# Drops every key named in backend/.env from this shell's environment
+# (launcher-owned control variables are kept). Values exported into the
+# launcher's shell would otherwise shadow the file in the backend child —
+# pydantic gives the process environment precedence over the dotenv file —
+# including after an Admin Portal save + managed restart, which would
+# silently resurrect the old value. With the file keys scrubbed, the
+# backend reads backend/.env exactly as the portal wrote it. Key names
+# only; values are never printed.
+scrub_backend_env_keys() {
+  local file="$BACKEND/.env" line key
+  [[ -f "$file" ]] || return 0
+  while IFS='=' read -r key _ || [[ -n "${key:-}" ]]; do
+    # Trim leading/trailing whitespace, then an optional `export ` prefix.
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    key="${key#export }"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "$key" in
+      REVORA_CONTROL_DIR|REVORA_CONTAINER|REVORA_BACKEND_PORT|REVORA_FRONTEND_PORT|REVORA_BIND_HOST|REVORA_LOG_DIR) continue ;;
+    esac
+    unset "$key"
+  done < "$file"
+}
+
 # The launcher must never advertise a subsystem it no longer starts.
 legacy_hits() {
   local roots=("$BACKEND/app" "$FRONTEND/src") root
@@ -405,6 +445,124 @@ init_venv() {
     fi
     badge OK 'Backend dependencies installed'
   fi
+  return 0
+}
+
+# Creates backend/.env and frontend/.env.local from their templates, generates
+# the mandatory internal keys on a genuinely fresh install, opens terminal-only
+# recovery when a key is missing on an existing install, and appends template
+# variables a newer release added. Idempotent: an existing value is never
+# overwritten and a key is never regenerated. Secret values are never printed by
+# the script or here.
+env_bootstrap() {
+  local script_path="$BACKEND/scripts/bootstrap_env.py"
+  if [[ ! -f "$script_path" ]]; then
+    badge WARN 'backend/scripts/bootstrap_env.py is missing; skipping config bootstrap.'
+    return 0
+  fi
+
+  local output code
+  output="$("$PYTHON" "$script_path" --json 2>&1)"
+  code=$?
+  local payload
+  payload="$(printf '%s\n' "$output" | grep -E '^\{' | tail -n 1)"
+
+  # Same contract as run.ps1: a structured "recovery_required" list, never a
+  # match on human-readable text. Recovery runs only in an interactive terminal.
+  if [[ $code -eq 2 && -n "$payload" && "$ALLOW_INPUT" -eq 1 && "$CHECK_ONLY" -eq 0 ]]; then
+    if printf '%s' "$payload" | "$PYTHON" -c '
+import json, sys
+try:
+    report = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+raise SystemExit(0 if report.get("recovery_required") else 1)
+'; then
+      badge WARN 'Revora needs the original security keys before it can start.'
+      badge INFO 'Existing installation detected.'
+      badge INFO 'Revora will not generate replacement keys automatically.'
+      printf '%s' "$payload" | "$PYTHON" -c '
+import json, sys
+report = json.load(sys.stdin)
+WHY = {
+    "SECRET_KEY": (
+        "SECRET_KEY:\n"
+        "  - Required by the current Settings configuration.\n"
+        "  - Reserved in this release; no runtime consumer was found.\n"
+        "  - Restore the original value, or explicitly approve the documented replacement policy."
+    ),
+    "JWT_SECRET_KEY": (
+        "JWT_SECRET_KEY:\n"
+        "  - Used to sign user authentication tokens.\n"
+        "  - Replacing it invalidates existing user sessions.\n"
+        "  - Restore the original value if possible."
+    ),
+    "ENCRYPTION_KEY": (
+        "ENCRYPTION_KEY:\n"
+        "  - Decrypts existing encrypted provider credentials and repository paths.\n"
+        "  - The original key must be recovered; it is never generated automatically here."
+    ),
+}
+for key in report.get("recovery_required") or []:
+    print(WHY.get(key, key))
+'
+      plain '   You will be asked only for the keys listed above. Input is hidden; Enter aborts safely.'
+      hint 'Recovery is terminal-only. No key is replaced without explicit approval.'
+      "$PYTHON" "$script_path" --repair || true
+      output="$("$PYTHON" "$script_path" --json 2>&1)"
+      code=$?
+      payload="$(printf '%s\n' "$output" | grep -E '^\{' | tail -n 1)"
+    fi
+  fi
+
+  if [[ $code -eq 2 ]]; then
+    badge ERR 'The Revora configuration files could not be prepared.'
+    if [[ -n "$payload" && "$ALLOW_INPUT" -eq 0 ]]; then
+      plain '      Re-run ./run.sh in a terminal to recover missing keys interactively.'
+    fi
+    if [[ -n "$payload" ]]; then
+      printf '%s' "$payload" | "$PYTHON" -c '
+import json, sys
+try:
+    report = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(0)
+for side in ("backend", "frontend"):
+    for problem in (report.get(side) or {}).get("problems") or []:
+        print("      ! " + str(problem))
+'
+    fi
+    hint 'Fix backend/.env, then rerun. Existing keys are never replaced automatically.'
+    hint 'Startup stops here: storage and migration steps are skipped until the configuration is fixed.'
+    return 1
+  fi
+  if [[ $code -ne 0 || -z "$payload" ]]; then
+    badge ERR 'backend/scripts/bootstrap_env.py failed.'
+    printf '%s\n' "$output" | while IFS= read -r line; do safe_line "$line"; done
+    return 1
+  fi
+
+  local summary
+  summary="$(printf '%s' "$payload" | "$PYTHON" -c '
+import json, sys
+report = json.load(sys.stdin)
+for label, side in (("backend/.env", report.get("backend") or {}), ("frontend/.env.local", report.get("frontend") or {})):
+    notes = []
+    if side.get("created"):
+        notes.append("created")
+    if side.get("generated_keys"):
+        notes.append("generated " + ", ".join(side["generated_keys"]))
+    if side.get("restored_keys"):
+        notes.append("restored " + ", ".join(side["restored_keys"]))
+    if side.get("confirmed_keys"):
+        notes.append("replaced after confirmation " + ", ".join(side["confirmed_keys"]))
+    if side.get("added_keys"):
+        notes.append("added " + ", ".join(side["added_keys"]))
+    print(label + ": " + ("; ".join(notes) if notes else "up to date"))
+')"
+  printf '%s\n' "$summary" | while IFS= read -r line; do
+    [[ -n "$line" ]] && badge OK "$line"
+  done
   return 0
 }
 
@@ -455,15 +613,7 @@ step_environment() {
     return 1
   fi
 
-  if [[ -f "$BACKEND/.env" ]]; then
-    badge OK 'backend/.env present'
-  elif [[ -f "$BACKEND/.env.example" ]]; then
-    cp "$BACKEND/.env.example" "$BACKEND/.env"
-    badge OK 'backend/.env created from backend/.env.example'
-    hint 'Add provider keys and GitHub App credentials when you are ready to use them.'
-  else
-    badge WARN 'backend/.env and backend/.env.example are both missing.'
-  fi
+  env_bootstrap || return 1
 
   if ! have npm; then
     badge ERR 'npm was not found on PATH.'
@@ -514,10 +664,17 @@ storage_explain_migration() {
     printf '   Previously used: %s\n' "$(bold "$target")"
     plain ''
   fi
+  plain '   Why is this required?'
+  plain '     Revora must connect to your PREVIOUS PostgreSQL database once, to'
+  plain '     copy your existing data into local storage:'
+  plain '       - administrator and user accounts'
+  plain '       - repositories and reviews'
+  plain '       - analysis history'
+  plain '       - chat data and platform settings'
+  plain ''
   plain '   What the migration does:'
   plain '     - connects to that database READ-ONLY (nothing is edited or deleted)'
-  plain '     - copies users, repositories, reviews, analysis runs and settings'
-  plain '       into local storage'
+  plain '     - verifies the source schema and the encryption key before copying'
   plain '     - writes a timestamped backup of your local data first'
   plain '     - can be interrupted and resumed where it stopped'
   plain ''
@@ -532,7 +689,7 @@ storage_migration_instructions() {
   plain '   Run one of these, then start Revora again:'
   plain ''
   printf '     %s\n' "$(bold './run.sh')                        # interactive prompt"
-  printf '     %s\n' "$(bold 'REVORA_STORAGE_URL=postgresql://... ./run.sh')"
+  printf '     %s\n' "$(bold "REVORA_STORAGE_URL='postgresql+asyncpg://...' ./run.sh")"
   printf '     %s\n' "$(bold './run.sh --storage-url-file ~/.revora/pg.url')"
   printf '     %s\n' "$(bold 'python -m app.storage.cli migrate-from-postgres --stdin')"
   plain ''
@@ -565,7 +722,7 @@ storage_run_migration() {
           case "$line" in
             SUMMARY*) : ;;
             '')       : ;;
-            *)        printf '      %s\n' "$(paint 148 163 184 "$line")" ;;
+            *)        safe_line "$line" ;;
           esac
         done
     status=${PIPESTATUS[0]}
@@ -576,7 +733,7 @@ storage_run_migration() {
       | while IFS= read -r line; do
           case "$line" in
             SUMMARY*|'') : ;;
-            *)           printf '      %s\n' "$line" ;;
+            *)            safe_line "$line" ;;
           esac
         done
     status=${PIPESTATUS[0]}
@@ -584,6 +741,8 @@ storage_run_migration() {
 
   if [[ "$status" -ne 0 ]]; then
     badge ERR "Migration failed (exit $status). PostgreSQL and your local backup are unchanged."
+    hint 'The failed stage is named above. No storage switch happened; retrying is safe.'
+    hint 'The migration resumes from its checkpoint when one exists. Fix the cause above, then rerun ./run.sh.'
     return 1
   fi
 
@@ -620,29 +779,42 @@ storage_handle_required_migration() {
     return 1
   fi
 
-  # Automation path: the URL is already in the environment.
-  if [[ -n "${REVORA_STORAGE_URL:-}" ]]; then
-    storage_run_migration "$REVORA_STORAGE_URL" || return 1
-    return 0
-  fi
-
-  # A file readable only by this user, for scripted runs without a TTY.
+  # A file readable only by this user: an explicit flag beats the environment.
   if [[ -n "${STORAGE_URL_FILE:-}" ]]; then
     if [[ ! -r "$STORAGE_URL_FILE" ]]; then
       badge ERR "Cannot read $STORAGE_URL_FILE"
       storage_migration_instructions "$target" "$dir"
       return 1
     fi
-    storage_run_migration "$(tr -d '
+    storage_run_migration "$(tr -d '\r\n' < "$STORAGE_URL_FILE")" || return 1
+    return 0
+  fi
 
-' < "$STORAGE_URL_FILE")" || return 1
+  # Automation path: the URL is already in the environment.
+  if [[ -n "${REVORA_STORAGE_URL:-}" ]]; then
+    storage_run_migration "$REVORA_STORAGE_URL" || return 1
     return 0
   fi
 
   local url='' attempts=0
   while :; do
-    plain '   Paste the previous PostgreSQL connection URL (input is hidden).'
-    printf '   %s ' "$(paint 96 165 250 'postgresql://user:password@host:5432/db >')"
+    plain ''
+    plain '   What do you need to enter?'
+    plain '     The PostgreSQL connection URL that your PREVIOUS Revora installation'
+    plain '     used. This is the OLD database URL, not a new database URL.'
+    plain '     Example format (illustrative only):'
+    plain '       postgresql+asyncpg://USERNAME:PASSWORD@HOST:5432/DATABASE_NAME'
+    plain '     Where to find it:'
+    plain '       - a backup of your previous backend/.env'
+    plain '       - your deployment environment configuration'
+    plain '       - your previous PostgreSQL deployment settings'
+    plain '     Important:'
+    plain '       - input is hidden while typing; the URL is never echoed or logged'
+    plain '       - the source database is opened read-only during the migration'
+    plain '       - do not paste the URL into chat or ordinary terminal logs'
+    plain '       - press Enter on its own to cancel safely'
+    plain ''
+    printf '   %s ' "$(paint 96 165 250 'Previous PostgreSQL URL: >')"
     if ! IFS= read -r -s url; then
       printf '\n'
       badge WARN 'No input received.'
@@ -653,19 +825,15 @@ storage_handle_required_migration() {
 
     case "${url,,}" in
       ''|q|quit|abort|exit)
-        badge WARN 'Aborted by user.'
+        plain ''
+        badge WARN 'PostgreSQL migration cancelled by user.'
+        badge INFO 'No database migration was performed.'
+        badge INFO 'Your previous PostgreSQL database remains untouched.'
+        badge INFO 'Existing backups have been preserved.'
         storage_migration_instructions "$target" "$dir"
         return 1
         ;;
     esac
-
-    if [[ ! "$url" =~ ^postgres(ql)?(\+[a-z]+)?:// ]]; then
-      badge ERR 'That does not look like a PostgreSQL URL (postgresql://...).'
-      attempts=$((attempts + 1))
-      [[ "$attempts" -ge 3 ]] && { storage_migration_instructions "$target" "$dir"; return 1; }
-      url=''
-      continue
-    fi
 
     if storage_run_migration "$url"; then
       return 0
@@ -749,6 +917,7 @@ step_storage() {
     backups="$(find "$dir/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
     [[ "${backups:-0}" -gt 0 ]] && badge OK "Pre-migration backups kept: $backups"
   fi
+  PREVIOUS_BACKEND="$previous_backend"
   return 0
 }
 
@@ -757,6 +926,21 @@ step_storage() {
 # ---------------------------------------------------------------------------
 step_migrations() {
   step_header 3 'Database Migrations'
+
+  # An empty DATABASE_URL is local-first mode: the backend runs the embedded
+  # SQLite workspace database and creates/verifies its schema itself at startup
+  # (Base.metadata.create_all). Alembic is the external-database path only --
+  # the historical migration chain is not batch-mode safe on SQLite -- so
+  # running it here would fail a fresh local install while changing nothing the
+  # application relies on.
+  local database_url
+  database_url="$(env_setting DATABASE_URL)"
+  case "${database_url,,}" in
+    '')
+      badge OK 'Local SQLite workspace: schema is created by the backend on startup'
+      return 0
+      ;;
+  esac
 
   badge INFO 'Applying migrations (alembic upgrade head)'
   local out status
@@ -778,6 +962,34 @@ step_migrations() {
     badge OK "Schema at head: $head"
   else
     badge OK 'Migrations applied; no pending revision'
+  fi
+
+  # Local data -> PostgreSQL. Adding DATABASE_URL after using local storage must
+  # not start an empty PostgreSQL installation: copy and verify the complete
+  # local database before the backend opens it. The URL is already in
+  # DATABASE_URL; it is never passed on a command line.
+  if [[ -n "$database_url" && "$PREVIOUS_BACKEND" != "postgres" \
+        && -f "$LOCAL_WORKSPACE/revora.db" ]]; then
+    if [[ "$CHECK_ONLY" -eq 1 ]]; then
+      badge INFO 'Local data would be copied into PostgreSQL on a real run.'
+      return 0
+    fi
+    badge INFO 'Local data found: copying it into PostgreSQL before startup'
+    hint 'existing PostgreSQL rows are never overwritten; a conflict stops the copy'
+    local copy status
+    set +e
+    copy="$(cd "$BACKEND" && PYTHONPATH="$BACKEND" "$PYTHON" -m app.storage.cli migrate-to-postgres 2>&1)"
+    status=$?
+    set -e
+    if [[ -n "$copy" ]]; then
+      printf '%s\n' "$copy" | while IFS= read -r line; do printf '      %s\n' "$line"; done
+    fi
+    if [[ "$status" -ne 0 ]]; then
+      badge ERR "Copying local data into PostgreSQL failed (exit $status)."
+      hint 'Nothing was switched. Fix the problem, or use local storage by clearing DATABASE_URL.'
+      return 1
+    fi
+    badge OK 'Local data is in PostgreSQL and verified'
   fi
   return 0
 }
@@ -922,6 +1134,10 @@ step_backend() {
     shown="$shown --reload"
   fi
   badge INFO "$shown"
+
+  # The backend must read backend/.env (the file the Admin Portal edits),
+  # not stale values exported into this shell. See scrub_backend_env_keys.
+  scrub_backend_env_keys
 
   # Its own process group (setsid on Linux, job control on macOS) so one TERM
   # reaches uvicorn, its reloader and any worker it forked.
@@ -1075,6 +1291,141 @@ confirm_shutdown() {
   esac
 }
 
+# ---------------------------------------------------------------------------
+# Managed restart (Admin Portal -> launcher)
+#
+# The backend never stops itself: it writes restart.request.json and returns
+# 202. This launcher owns stop/start, so success is only reported after the new
+# process answered its health check. A start failure restores the env backup the
+# editor wrote before saving and tries once more.
+# ---------------------------------------------------------------------------
+CONTROL_DIR="${REVORA_CONTROL_DIR:-$REPO_ROOT/.runtime}"
+export REVORA_CONTROL_DIR="$CONTROL_DIR"
+
+utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+control_write() { # control_write <name> <json>
+  mkdir -p "$CONTROL_DIR" 2>/dev/null || return 0
+  local tmp="$CONTROL_DIR/$1.$$.tmp"
+  printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$CONTROL_DIR/$1" 2>/dev/null
+  return 0
+}
+
+json_field() { # json_field <file> <field>
+  "$PYTHON" -c 'import json,sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    value = data.get(sys.argv[2], "")
+    print(value if isinstance(value, (str, int)) else "")
+except Exception:
+    print("")' "$1" "$2" 2>/dev/null
+}
+
+manager_register() { # manager_register <state>
+  control_write manager.json "{\"version\":1,\"pid\":$$,\"state\":\"$1\",\"started_at\":\"$(utc_now)\"}"
+}
+
+manager_unregister() {
+  rm -f "$CONTROL_DIR/manager.json" "$CONTROL_DIR/restart.request.json" 2>/dev/null || true
+}
+
+restart_status() { # restart_status <state> <message> <request_id> <finished:0|1>
+  local finished="null"
+  if [[ "$4" -eq 1 ]]; then finished="\"$(utc_now)\""; fi
+  control_write restart.status.json "{\"state\":\"$1\",\"request_id\":\"$3\",\"started_at\":\"$(utc_now)\",\"finished_at\":$finished,\"message\":\"$2\"}"
+}
+
+# Stop the services this launcher started, leaving the script alive.
+stop_children_for_restart() {
+  local pid waited=0 alive
+  for pid in "${CHILD_PIDS[@]:-}"; do
+    [[ -n "${pid:-}" ]] || continue
+    signal_group "$pid" TERM
+  done
+  while [[ "$waited" -lt 40 ]]; do
+    alive=0
+    for pid in "${CHILD_PIDS[@]:-}"; do
+      [[ -n "${pid:-}" ]] || continue
+      kill -0 "$pid" 2>/dev/null && alive=1
+    done
+    [[ "$alive" -eq 0 ]] && break
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  for pid in "${CHILD_PIDS[@]:-}"; do
+    [[ -n "${pid:-}" ]] || continue
+    signal_group "$pid" KILL
+  done
+  CHILD_PIDS=()
+  BACKEND_PID=""
+  FRONTEND_PID=""
+  STARTED_BACKEND=0
+  STARTED_FRONTEND=0
+}
+
+# Copies the newest editor backup over the live file for each pending target.
+restore_env_backups() {
+  local restored="" target dir newest
+  [[ -n "$LOCAL_WORKSPACE" ]] || { printf '%s' ""; return 0; }
+  [[ -f "$CONTROL_DIR/pending-restart.json" ]] || { printf '%s' ""; return 0; }
+  for target in backend frontend; do
+    grep -q "\"target\": \"$target\"" "$CONTROL_DIR/pending-restart.json" 2>/dev/null || continue
+    dir="$LOCAL_WORKSPACE/backups/env/$target"
+    newest="$(ls -1t "$dir"/*.bak 2>/dev/null | head -n 1 || true)"
+    [[ -n "$newest" ]] || continue
+    if [[ "$target" = backend ]]; then
+      cp -f "$newest" "$BACKEND/.env" 2>/dev/null && restored="$restored $target"
+    else
+      cp -f "$newest" "$FRONTEND/.env.local" 2>/dev/null && restored="$restored $target"
+    fi
+  done
+  printf '%s' "${restored# }"
+}
+
+do_managed_restart() {
+  local request_id ok=1 restored
+  request_id="$(json_field "$CONTROL_DIR/restart.request.json" request_id)"
+  [[ -n "$request_id" ]] || request_id="$(date -u +%Y%m%dT%H%M%SZ)"
+  rm -f "$CONTROL_DIR/restart.request.json" 2>/dev/null || true
+
+  printf '\n'
+  badge INFO 'Restart requested from the Admin Portal'
+  restart_status running 'Stopping Revora to apply the saved configuration.' "$request_id" 0
+  stop_children_for_restart
+
+  step_backend || ok=0
+  [[ "$ok" -eq 1 ]] && { step_frontend || ok=0; }
+
+  if [[ "$ok" -eq 1 ]]; then
+    restart_status completed 'Revora restarted and answered its health check.' "$request_id" 1
+    rm -f "$CONTROL_DIR/pending-restart.json" 2>/dev/null || true
+    ready_box
+    badge OK 'Restart complete: the new configuration is live'
+    return 0
+  fi
+
+  badge WARN 'Revora did not start with the new configuration; restoring the previous file(s)'
+  restored="$(restore_env_backups)"
+  if [[ -n "$restored" ]]; then
+    badge INFO "Restored: $restored"
+    restart_status running 'Restored the previous configuration; starting again.' "$request_id" 0
+    stop_children_for_restart
+    ok=1
+    step_backend || ok=0
+    [[ "$ok" -eq 1 ]] && { step_frontend || ok=0; }
+    if [[ "$ok" -eq 1 ]]; then
+      restart_status rolled_back 'The change was rolled back and Revora is running on the previous configuration.' "$request_id" 1
+      rm -f "$CONTROL_DIR/pending-restart.json" 2>/dev/null || true
+      ready_box
+      return 0
+    fi
+  fi
+
+  restart_status failed 'Revora could not start. Check the service log, fix backend/.env or frontend/.env.local, then start Revora again.' "$request_id" 1
+  badge ERR 'Restart failed; the launcher is stopping so the problem is visible.'
+  return 1
+}
+
 watch_services() {
   local b_out=0 b_err=0 f_out=0 f_err=0
   # Logs are truncated on start (normally empty here); if a leftover log
@@ -1102,6 +1453,15 @@ watch_services() {
       fi
       CANCELLED=0
       badge OK 'Shutdown cancelled; services keep running'
+    fi
+
+    if [[ -f "$CONTROL_DIR/restart.request.json" ]]; then
+      if ! do_managed_restart; then
+        return 1
+      fi
+      # New processes truncated their logs: resync rather than replay.
+      b_out=0; b_err=0; f_out=0; f_err=0
+      continue
     fi
 
     emit_new_lines "$BACKEND_OUT"  'api' 56 189 248  b_out
@@ -1197,6 +1557,7 @@ signal_group() {
 cleanup() {
   local code=$?
   trap - EXIT INT TERM HUP
+  manager_unregister
   # The banner hides the cursor for a flicker-free redraw; restore it on every
   # exit path (including Ctrl+C during startup) so the terminal is never left
   # without a cursor.
@@ -1330,6 +1691,10 @@ step_backend    || { badge ERR 'Startup aborted.'; printf '\n'; exit 1; }
 STARTED_ANY=1
 step_frontend   || { badge ERR 'Startup aborted.'; printf '\n'; exit 1; }
 
+# Advertise the supervisor only once both services are healthy, so the Admin
+# Portal never offers a restart that cannot land.
+manager_register running
+rm -f "$CONTROL_DIR/restart.status.json" 2>/dev/null || true
 ready_box
 if [[ "$NO_BROWSER" -eq 0 ]]; then
   open_browser "http://localhost:$FRONTEND_PORT"

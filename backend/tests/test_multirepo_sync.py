@@ -101,11 +101,24 @@ class _FakeSessionMaker:
         return _Ctx(self._session)
 
 
+class _PostgresBind:
+    """Marks the wrapper as a PostgreSQL session.
+
+    Advisory locks are PostgreSQL-only, and the real code skips the lock
+    entirely on SQLite. Declaring the dialect here is what selects the branch
+    this test is about.
+    """
+
+    class dialect:
+        name = "postgresql"
+
+
 class _LockContendedSession:
     """Session wrapper whose advisory-lock attempt always fails."""
 
     def __init__(self, session):
         self._s = session
+        self.bind = _PostgresBind()
 
     async def scalar(self, *args, **kwargs):
         return False  # lock unavailable

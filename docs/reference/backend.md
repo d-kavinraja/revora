@@ -36,8 +36,21 @@ All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
 | `/analytics`, `/platform-analytics` | Usage/analytics dashboards | `endpoints/analytics_read.py`, `endpoints/analytics.py` |
 | `/platform-usage` | Usage records | `endpoints/usage.py` |
 | `/admin` | Admin console API (separate auth) | `endpoints/admin/` |
+| `/admin/environment` | Environment file read/validated write, template sync (admin only) | `endpoints/admin/environment.py` |
+| `/admin/system/restart` | Launcher-managed restart queue and outcome (admin only) | `endpoints/admin/system.py` |
+| `/setup` | First-run state, first-administrator bootstrap, and terminal-code password recovery (unauthenticated; status/initialize are inert once complete, `recover` is not) | `endpoints/setup.py` |
 | `/operations` | Operational actions | `endpoints/operations.py` |
 | `/ui/settings` | UI settings | `endpoints/ui_settings.py` |
+
+`/setup` details:
+
+- `GET /api/v1/setup/status` — `required`, `complete`, or `unavailable`; never cacheable.
+- `POST /api/v1/setup/initialize` — `201` with the admin session cookie; `409` once an
+  administrator exists.
+- `POST /api/v1/setup/recover` — consumes a terminal-issued recovery code and a new
+  password; issues no cookie.
+
+## Health and readiness
 
 Health endpoints outside the API prefix:
 

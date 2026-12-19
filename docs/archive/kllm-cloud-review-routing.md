@@ -1,11 +1,15 @@
 # kLLM Cloud in automatic Review routing (F-09)
 
-Status: **product decision pending**. This document records the current
-implementation so the product owner can decide whether automatic Cloud
-selection is acceptable before kLLM Cloud is enabled in production. It is not a
-statement that automatic Cloud Review routing is settled.
+> **Archived.** This records the routing behaviour and the open product question
+> at the time of writing. It is not a statement about current behaviour; verify
+> everything against `backend/app/services/model_router.py` and
+> [providers-and-routing.md](../architecture/providers-and-routing.md).
 
-## Current behaviour
+Status at the time of writing: **product decision pending**. The document exists
+so the product owner can decide whether automatic Cloud selection is acceptable
+before kLLM Cloud is enabled in production.
+
+## Behaviour at the time of writing
 
 1. A Review resolves its provider/model through the existing pipeline, which
    ultimately calls `model_router.route(db, user_id, feature, ...)`.

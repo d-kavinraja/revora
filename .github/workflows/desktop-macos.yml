@@ -1,0 +1,100 @@
+name: Desktop macOS (Revora Cloud)
+
+# Pull requests that touch the desktop sources or this workflow, manual
+# dispatch, and reusable invocation from the future release workflow. Builds a
+# branded universal DMG and a universal zipped APP on a native macOS runner.
+# Unsigned/ad-hoc unless Developer ID secrets are added later; never publishes
+# a release.
+on:
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-macos.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "24"
+  PYTHON_VERSION: "3.12"
+  RUST_TOOLCHAIN: "1.95.0"
+
+jobs:
+  build:
+    name: Build universal DMG + APP zip
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned Rust toolchain and both macOS targets
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and Pake workspace
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop/config/pake-revision.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install desktop test dependencies
+        run: python3 -m pip install --disable-pip-version-check jsonschema pyyaml pytest
+
+      - name: Bootstrap pinned Pake
+        run: bash ./desktop/scripts/bootstrap-pake.sh
+
+      - name: Desktop unit tests
+        run: python3 -m pytest desktop/tests -q
+
+      - name: Build universal DMG
+        run: bash ./desktop/scripts/build-macos.sh universal
+
+      - name: Build universal APP
+        run: bash ./desktop/scripts/build-macos.sh app
+
+      - name: Verify artifacts and metadata
+        run: python3 ./desktop/scripts/verify-build.py macos --report desktop/reports/macos-verification.json
+
+      # User-facing artifact: DMG (recommended), APP zip (secondary) and sums.
+      - name: Stage user-facing installers
+        run: |
+          python3 ./desktop/scripts/stage-artifacts.py --platform macos \
+            --stage-dir artifacts/macos \
+            --output "installers/macos/Revora Cloud.dmg" \
+            --output "installers/macos/Revora Cloud.app.zip"
+          python3 ./desktop/scripts/verify-build.py macos --staged-dir artifacts/macos --skip-native
+
+      # The only published artifact for this platform. Build logs, verification
+      # reports and per-file checksums stay in the job log and workspace and are
+      # never uploaded as a separate artifact.
+      - name: Upload user-facing macOS installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: revora-cloud-macos-universal
+          path: artifacts/macos
+          if-no-files-found: error
