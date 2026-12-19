@@ -2,6 +2,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -88,9 +89,9 @@ class UsageTracker:
                 parsed_api_key_id = (
                     uuid.UUID(api_key_id) if isinstance(api_key_id, str) else api_key_id
                 )
-                query = query.where(LLMRequestLog.api_key_id == parsed_api_key_id)
-            except Exception:
-                pass
+            except (ValueError, AttributeError, TypeError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid api_key_id") from exc
+            query = query.where(LLMRequestLog.api_key_id == parsed_api_key_id)
         if repo_id:
             from app.models.github import PullRequest
             from app.models.review import Review
@@ -99,11 +100,11 @@ class UsageTracker:
                 parsed_repo_id = (
                     uuid.UUID(repo_id) if isinstance(repo_id, str) else repo_id
                 )
-                query = query.join(Review, Review.id == LLMRequestLog.review_id)
-                query = query.join(PullRequest, PullRequest.id == Review.pr_id)
-                query = query.where(PullRequest.repo_id == parsed_repo_id)
-            except Exception:
-                pass
+            except (ValueError, AttributeError, TypeError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid repo_id") from exc
+            query = query.join(Review, Review.id == LLMRequestLog.review_id)
+            query = query.join(PullRequest, PullRequest.id == Review.pr_id)
+            query = query.where(PullRequest.repo_id == parsed_repo_id)
         if start_date:
             if start_date.tzinfo is None:
                 start_date = start_date.replace(tzinfo=UTC)
