@@ -85,9 +85,6 @@ async def get_usage_summary(
 ):
     start, end = _parse_period(period, start_date, end_date)
     breakdown = await token_manager.get_cost_breakdown(
-        db, current_user.id, start, end, provider, model, api_key_id, repo_id
-    )
-    records = await token_manager.get_usage_by_user(
         db,
         current_user.id,
         start,
@@ -96,20 +93,9 @@ async def get_usage_summary(
         model,
         api_key_id,
         repo_id,
-        limit=10000,
+        include_usage_counts=True,
     )
-
-    return UsageSummary(
-        period=period,
-        total_cost_usd=breakdown["total_cost_usd"],
-        total_tokens=breakdown["total_tokens"],
-        input_tokens=sum(r.input_tokens for r in records),
-        output_tokens=sum(r.output_tokens for r in records),
-        request_count=len(records),
-        by_provider=breakdown["by_provider"],
-        by_model=breakdown["by_model"],
-        by_feature=breakdown["by_feature"],
-    )
+    return UsageSummary(period=period, **breakdown)
 
 
 @router.get("/trend", response_model=list[DailyCost])

@@ -13,6 +13,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import event, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models  # noqa: F401  (register tables)
@@ -113,6 +114,43 @@ async def test_baseline_summary_totals_and_breakdowns(test_db):
     )
     assert summary.by_model == pytest.approx({"gpt-4o": 0.01, "llama": 0.002})
     assert summary.by_feature == pytest.approx({"code_review": 0.012})
+
+
+async def test_summary_counts_all_requests_without_loading_usage_rows(test_db):
+    user = await _user(test_db, "usage-large@example.com")
+    count = 10_001
+    row = {
+        "user_id": user.id,
+        "provider": "openai",
+        "model": "gpt-4o",
+        "feature": "code_review",
+        "input_tokens": 7,
+        "output_tokens": 3,
+        "total_tokens": 10,
+        "input_cost_usd": 0.05,
+        "output_cost_usd": 0.01,
+        "total_cost_usd": 0.06,
+        "latency_ms": 100.0,
+    }
+    await test_db.execute(insert(LlmTokenUsage), [row] * count)
+    await test_db.commit()
+
+    loaded = 0
+
+    @event.listens_for(test_db.sync_session, "loaded_as_persistent")
+    def count_loaded_rows(session, instance):
+        nonlocal loaded
+        if isinstance(instance, LlmTokenUsage):
+            loaded += 1
+
+    summary = await get_usage_summary(period="month", db=test_db, current_user=user)
+
+    assert summary.request_count == count
+    assert summary.input_tokens == 7 * count
+    assert summary.output_tokens == 3 * count
+    assert summary.total_tokens == 10 * count
+    assert summary.total_cost_usd == pytest.approx(0.06 * count)
+    assert loaded == 0
 
 
 async def test_baseline_window_excludes_rows_outside_the_period(test_db):
