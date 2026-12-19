@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -60,6 +61,13 @@ def _parse_period(
     else:
         start = now - timedelta(days=30)
     return start, now
+
+
+def _parse_budget_id(budget_id: str):
+    try:
+        return uuid.UUID(budget_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid budget ID")
 
 
 @router.get("/summary", response_model=UsageSummary)
@@ -232,11 +240,9 @@ async def update_budget(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_usage_enabled),
 ):
-    import uuid
-
     budget = await cost_estimator.update_budget(
         db,
-        uuid.UUID(budget_id),
+        _parse_budget_id(budget_id),
         current_user.id,
         data.model_dump(exclude_unset=True),
     )
@@ -252,10 +258,8 @@ async def delete_budget(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_usage_enabled),
 ):
-    import uuid
-
     deleted = await cost_estimator.delete_budget(
-        db, uuid.UUID(budget_id), current_user.id
+        db, _parse_budget_id(budget_id), current_user.id
     )
     if not deleted:
         raise HTTPException(status_code=404, detail="Budget not found")
