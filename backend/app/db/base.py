@@ -1,12 +1,24 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
-from sqlalchemy import JSON, MetaData, Uuid
+from sqlalchemy import JSON, DateTime, MetaData, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql import func
 
 JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
+
+
+def utcnow() -> datetime:
+    """Timestamp for ORM inserts.
+
+    ``func.now()`` is resolved by the database, and SQLite's CURRENT_TIMESTAMP
+    only has one-second resolution, so rows created in the same second (two
+    reviews started back to back, a review and its execution) got identical
+    ``created_at`` values and any ``ORDER BY created_at DESC`` became
+    nondeterministic. Python's clock carries microseconds on both backends.
+    """
+    return datetime.now(UTC)
 
 # Use a consistent naming convention for metadata
 # This helps Alembic auto-generate migrations reliably
@@ -28,14 +40,13 @@ class Base(DeclarativeBase):
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
-    from sqlalchemy import DateTime
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=func.now(), server_default=func.now()
+        DateTime(timezone=True), default=utcnow, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=func.now(),
+        default=utcnow,
         server_default=func.now(),
-        onupdate=func.now(),
+        onupdate=utcnow,
     )

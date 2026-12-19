@@ -13,6 +13,7 @@ from app.api.v1.endpoints.admin import (
     auth,
     chat_modes,
     custom_endpoints,
+    environment,
     features,
     installations,
     keys,
@@ -26,6 +27,7 @@ from app.api.v1.endpoints.admin import (
     repositories,
     review_workspace,
     reviews,
+    system,
     users,
     usage_analytics,
 )
@@ -51,3 +53,5 @@ router.include_router(audit.router, tags=["admin"])
 router.include_router(platform.router, tags=["admin"])
 router.include_router(custom_endpoints.router, tags=["admin"])
 router.include_router(review_workspace.router, tags=["admin"])
+router.include_router(environment.router, tags=["admin"])
+router.include_router(system.router, tags=["admin"])

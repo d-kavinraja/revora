@@ -48,12 +48,23 @@ class ResolvedLocalRepository:
     total_bytes: int
 
 
+def _expand(raw: str) -> Path:
+    """Expand ``%VAR%``/``$VAR`` references and ``~`` home shorthand.
+
+    Used for configured roots and for candidate paths alike. An undefined
+    variable survives expansion unchanged, so it can never silently become
+    a relative path: roots then fail ``resolve(strict=True)`` and
+    candidates fail the absolute-path check — both fail closed.
+    """
+    return Path(os.path.expandvars(raw)).expanduser()
+
+
 def _roots(configured_roots: list[str] | None = None) -> list[Path]:
     raw_roots = configured_roots if configured_roots is not None else settings.local_repo_root_list()
     resolved: list[Path] = []
     for raw in raw_roots:
         try:
-            root = Path(raw).expanduser().resolve(strict=True)
+            root = _expand(raw).resolve(strict=True)
         except (OSError, RuntimeError) as exc:
             raise LocalRepositoryError(
                 "A configured local repository root is unavailable.",
@@ -174,7 +185,7 @@ def resolve_local_repository(
         )
     _reject_device_or_unc(raw)
 
-    candidate = Path(raw).expanduser()
+    candidate = _expand(raw)
     if not candidate.is_absolute():
         raise LocalRepositoryError("Local repository path must be absolute.", code="path_not_absolute")
     if any(part == ".." for part in candidate.parts):
@@ -309,7 +320,7 @@ def _available_roots(configured_roots: list[str] | None = None) -> list[Path]:
     seen: set[str] = set()
     for raw in raw_roots:
         try:
-            root = Path(raw).expanduser().resolve(strict=True)
+            root = _expand(raw).resolve(strict=True)
         except (OSError, RuntimeError):
             continue
         if not root.is_dir():
@@ -392,7 +403,7 @@ def browse_local_directory(
         )
     _reject_device_or_unc(raw)
 
-    candidate = Path(raw).expanduser()
+    candidate = _expand(raw)
     if not candidate.is_absolute():
         raise LocalRepositoryError("Directory path must be absolute.", code="path_not_absolute")
     if any(part == ".." for part in candidate.parts):

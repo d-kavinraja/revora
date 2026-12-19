@@ -110,6 +110,7 @@ def _github_error(
     *,
     code: str | None = None,
     github_username: str | None = None,
+    missing_settings: list[str] | None = None,
 ) -> JSONResponse:
     """Error response that preserves cookies staged on the injected response.
 
@@ -121,6 +122,10 @@ def _github_error(
     content: dict = {"detail": detail}
     if code:
         content["code"] = code
+    if missing_settings:
+        # Variable NAMES only — never a value, never a partially built URL.
+        content["missing_settings"] = missing_settings
+        content["admin_action_required"] = True
     if github_username:
         content["github_username"] = github_username
     error_resp = JSONResponse(status_code=status_code, content=content)
@@ -252,6 +257,22 @@ async def register(
     return user
 
 
+def _missing_github_oauth_settings() -> list[str]:
+    """Which GitHub OAuth settings are absent, by variable name only.
+
+    OAuth sign-in needs GITHUB_CLIENT_ID (authorize redirect) and
+    GITHUB_CLIENT_SECRET (code exchange). GitHub App variables
+    (GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY / GITHUB_WEBHOOK_SECRET) power a
+    different integration and are deliberately NOT required here.
+    """
+    missing: list[str] = []
+    if not settings.GITHUB_CLIENT_ID:
+        missing.append("GITHUB_CLIENT_ID")
+    if not settings.GITHUB_CLIENT_SECRET:
+        missing.append("GITHUB_CLIENT_SECRET")
+    return missing
+
+
 @router.post("/github", response_model=dict)
 @limiter.limit("10/minute")
 async def github_login(
@@ -262,9 +283,18 @@ async def github_login(
     background_tasks: BackgroundTasks = None,
 ):
     """Exchanges a GitHub OAuth code for a JWT, linking or registering the user."""
-    if not settings.GITHUB_CLIENT_ID or not settings.GITHUB_CLIENT_SECRET:
-        raise HTTPException(
-            status_code=500, detail="GitHub OAuth is not configured on the server."
+    missing = _missing_github_oauth_settings()
+    if missing:
+        # Configuration-unavailable, not a server error: the frontend renders
+        # a clear "GitHub sign-in is not configured" notice instead of a
+        # generic failure. Variable names only; no values, no redirect URL.
+        return _github_error(
+            response,
+            status_code=409,
+            detail="GitHub sign-in is not configured. An administrator must set "
+            "the GitHub OAuth settings before sign-in is available.",
+            code="github_oauth_not_configured",
+            missing_settings=missing,
         )
 
     # 0. Login-CSRF binding: prove this browser started the authorize flow.
@@ -489,9 +519,18 @@ async def oauth_start(request: Request, response: Response):
     The frontend appends ``state`` to the GitHub authorize URL; the
     matching HttpOnly cookie is verified (and burned) at POST /auth/github.
     """
-    if not settings.GITHUB_CLIENT_ID:
-        raise HTTPException(
-            status_code=500, detail="GitHub OAuth is not configured on the server."
+    missing = _missing_github_oauth_settings()
+    if missing:
+        # The flow cannot complete (or will fail at the code exchange): report
+        # configuration-unavailable (names only) rather than 500, so the login
+        # page can explain before the user is sent to GitHub.
+        return _github_error(
+            response,
+            status_code=409,
+            detail="GitHub sign-in is not configured. An administrator must set "
+            "the GitHub OAuth settings before sign-in is available.",
+            code="github_oauth_not_configured",
+            missing_settings=missing,
         )
     state = secrets.token_urlsafe(32)
     is_prod = settings.APP_ENV not in ("development", "testing")

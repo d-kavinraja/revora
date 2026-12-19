@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   CloudLightning,
   Cpu,
+  FileCog,
   FileText,
   Flag,
   FolderGit2,
@@ -106,6 +107,12 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: ReadonlyArray<NavItem> }
         href: '/admin/platform',
         label: 'Platform',
         icon: Globe,
+        exact: false,
+      },
+      {
+        href: '/admin/environment',
+        label: 'Environment',
+        icon: FileCog,
         exact: false,
       },
       {

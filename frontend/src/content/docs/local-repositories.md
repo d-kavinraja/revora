@@ -2,6 +2,8 @@
 id: local-repositories
 title: Local Repositories Guide
 slug: /local-repositories
+section: Core Workflows
+order: 5
 description: Connect a read-only local checkout, inspect branches and commits, and run a local AI review with zero push.
 ---
 
@@ -17,7 +19,8 @@ Local filesystem sources are disabled by default. In `backend/.env`:
 
 ```ini
 ALLOW_LOCAL_REPOSITORIES=true
-# Comma- or newline-separated absolute roots you own:
+# Comma-separated roots you own. Absolute paths plus ~ / $HOME /
+# %USERPROFILE% shorthand are accepted and expanded on the backend host:
 LOCAL_REPO_ROOTS=~/src,D:\work
 # Optional zero-sign-in workspace (self-hosted only):
 LOCAL_NO_AUTH_MODE=true

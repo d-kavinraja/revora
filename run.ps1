@@ -87,8 +87,21 @@ $script:CancelHandler = $null
 $script:Python = $null
 $script:Npm = $null
 $script:LocalWorkspaceDir = ''
+# Which backend storage_state.json reported before this run started: '' when
+# unknown, 'json' or 'postgres'. Step-Migrations uses it to decide whether local
+# data must be copied into a configured PostgreSQL before startup.
+$script:PreviousBackend = ''
 $script:LogOffsets = @{}
 $script:StartedServices = @{ backend = $false; frontend = $false }
+
+# Launcher-owned control directory. The backend reads/writes JSON files here to
+# ask for a restart instead of killing itself; the files are git-ignored.
+$script:ControlDir = if ($env:REVORA_CONTROL_DIR) {
+    $env:REVORA_CONTROL_DIR
+} else {
+    Join-Path $script:RepoRoot '.runtime'
+}
+$env:REVORA_CONTROL_DIR = $script:ControlDir
 
 # ---------------------------------------------------------------------------
 # Console: UTF-8 + ANSI virtual terminal + graceful colour fallback
@@ -884,6 +897,19 @@ function Invoke-Captured([string]$FilePath, [string[]]$Arguments, [string]$Worki
     return @{ Output = @($out); Code = $code }
 }
 
+# Echoes one child-process output line without any secret-shaped content. A
+# crashed helper can print a pydantic ``input_value=`` dump or an env-style
+# assignment (the historical 'supersecret_change_me_in_production_12345'
+# standalone line came from exactly that path). Key NAMES in prose ('JWT
+# SECRET_KEY is missing') do not match: only KEY= and 'KEY': shapes, and any
+# user:password@ DSN, are hidden.
+function Hide-SecretLine([string]$Line) {
+    if ($Line -match 'input_value=|SECRET_KEY\s*[=:]|ENCRYPTION_KEY\s*[=:]|GITHUB_CLIENT_SECRET\s*[=:]|GITHUB_WEBHOOK_SECRET\s*[=:]|OPENAI_API_KEY\s*[=:]|GEMINI_API_KEY\s*[=:]|://[^\s:/@]+:[^\s@]+@') {
+        return '      <configuration values hidden>'
+    }
+    return ('      ' + $Line)
+}
+
 # Reads one key from backend/.env without ever printing the file or a value.
 function Get-EnvSetting([string]$Key) {
     # An explicit process environment variable wins over backend/.env, matching
@@ -981,6 +1007,115 @@ function Initialize-Venv {
     return $true
 }
 
+# Creates backend/.env and frontend/.env.local from their templates, generates
+# the mandatory internal keys on a genuinely fresh install, opens terminal-only
+# recovery when a key is missing on an existing install, and appends template
+# variables a newer release added. Idempotent: an existing value is never
+# overwritten and a key is never regenerated. Secret values are never printed by
+# the script or here.
+function Invoke-EnvBootstrap {
+    $scriptPath = Join-Path $script:Backend 'scripts\bootstrap_env.py'
+    if (-not (Test-Path -LiteralPath $scriptPath)) {
+        Write-Badge 'WARN' 'backend/scripts/bootstrap_env.py is missing; skipping config bootstrap.'
+        return $true
+    }
+
+    $result = Invoke-Captured $script:Python @($scriptPath, '--json')
+    $report = $null
+    foreach ($line in $result.Output) {
+        $trimmed = [string]$line
+        if ($trimmed.TrimStart().StartsWith('{')) {
+            try { $report = $trimmed | ConvertFrom-Json } catch { $report = $null }
+        }
+    }
+
+    if ($result.Code -eq 2 -and $report -and -not $Check -and -not $NoInput -and
+        -not [Console]::IsInputRedirected -and @($report.recovery_required).Count -gt 0) {
+        Write-Host ''
+        Write-Badge 'WARN' 'Revora needs the original security keys before it can start.'
+        Write-Badge 'INFO' 'Existing installation detected.'
+        Write-Badge 'INFO' 'Revora will not generate replacement keys automatically.'
+        foreach ($key in @($report.recovery_required)) {
+            switch ([string]$key) {
+                'SECRET_KEY' {
+                    Write-Host '   SECRET_KEY:'
+                    Write-Host '     - Required by the current Settings configuration.'
+                    Write-Host '     - Reserved in this release; no runtime consumer was found.'
+                    Write-Host '     - Restore the original value, or explicitly approve the documented replacement policy.'
+                }
+                'JWT_SECRET_KEY' {
+                    Write-Host '   JWT_SECRET_KEY:'
+                    Write-Host '     - Used to sign user authentication tokens.'
+                    Write-Host '     - Replacing it invalidates existing user sessions.'
+                    Write-Host '     - Restore the original value if possible.'
+                }
+                'ENCRYPTION_KEY' {
+                    Write-Host '   ENCRYPTION_KEY:'
+                    Write-Host '     - Decrypts existing encrypted provider credentials and repository paths.'
+                    Write-Host '     - The original key must be recovered; it is never generated automatically here.'
+                }
+            }
+        }
+        Write-Host '   You will be asked only for the keys listed above. Input is hidden; Enter aborts safely.'
+        Write-Hint 'Recovery is terminal-only. No key is replaced without explicit approval.'
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $script:Python $scriptPath '--repair'
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+        # Re-read the configuration the same machine-readable way.
+        $result = Invoke-Captured $script:Python @($scriptPath, '--json')
+        $report = $null
+        foreach ($line in $result.Output) {
+            $trimmed = [string]$line
+            if ($trimmed.TrimStart().StartsWith('{')) {
+                try { $report = $trimmed | ConvertFrom-Json } catch { $report = $null }
+            }
+        }
+    }
+
+    if ($result.Code -eq 2) {
+        Write-Badge 'ERR' 'The Revora configuration files could not be prepared.'
+        if ($report) {
+            foreach ($side in @($report.backend, $report.frontend)) {
+                foreach ($problem in @($side.problems)) {
+                    if ($problem) { Write-Badge 'ERR' ([string]$problem) }
+                }
+            }
+        }
+        Write-Hint 'Fix backend/.env, then rerun. Existing keys are never replaced automatically.'
+        Write-Hint 'Startup stops here: storage and migration steps are skipped until the configuration is fixed.'
+        return $false
+    }
+    if ($result.Code -ne 0 -or -not $report) {
+        Write-Badge 'ERR' 'backend/scripts/bootstrap_env.py failed.'
+        foreach ($line in $result.Output) { Write-Host (Hide-SecretLine ([string]$line)) }
+        return $false
+    }
+
+    foreach ($pair in @(@('backend/.env', $report.backend), @('frontend/.env.local', $report.frontend))) {
+        $label = [string]$pair[0]
+        $side = $pair[1]
+        $notes = @()
+        if ($side.created) { $notes += 'created' }
+        if (@($side.generated_keys).Count -gt 0) { $notes += 'generated ' + (@($side.generated_keys) -join ', ') }
+        if (@($side.restored_keys).Count -gt 0) { $notes += 'restored ' + (@($side.restored_keys) -join ', ') + ' from operator' }
+        if (@($side.confirmed_keys).Count -gt 0) { $notes += 'replaced after confirmation ' + (@($side.confirmed_keys) -join ', ') }
+        if (@($side.added_keys).Count -gt 0) { $notes += 'added ' + (@($side.added_keys) -join ', ') }
+        if ($notes.Count -gt 0) {
+            Write-Badge 'OK' "$label $($notes -join '; ')"
+        } else {
+            Write-Badge 'OK' "$label up to date"
+        }
+        foreach ($problem in @($side.problems)) {
+            if ($problem) { Write-Badge 'ERR' ([string]$problem) }
+        }
+    }
+    return $true
+}
+
 function Step-Environment {
     Write-StepHeader 1 'Environment & Runtimes'
     $started = Get-Date
@@ -1026,17 +1161,7 @@ function Step-Environment {
         return $false
     }
 
-    $envFile = Join-Path $script:Backend '.env'
-    $envExample = Join-Path $script:Backend '.env.example'
-    if (Test-Path -LiteralPath $envFile) {
-        Write-Badge 'OK' 'backend/.env present'
-    } elseif (Test-Path -LiteralPath $envExample) {
-        Copy-Item -LiteralPath $envExample -Destination $envFile
-        Write-Badge 'OK' 'backend/.env created from backend/.env.example'
-        Write-Hint 'Add provider keys and GitHub App credentials when you are ready to use them.'
-    } else {
-        Write-Badge 'WARN' 'backend/.env and backend/.env.example are both missing.'
-    }
+    if (-not (Invoke-EnvBootstrap)) { return $false }
 
     $nodeModules = Join-Path $script:Frontend 'node_modules'
     $npmCmd = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
@@ -1091,10 +1216,17 @@ function Show-StorageMigrationExplanation([string]$Target) {
         Write-Host ('   Previously used: ' + $Target)
         Write-Host ''
     }
+    Write-Host '   Why is this required?'
+    Write-Host '     Revora must connect to your PREVIOUS PostgreSQL database once, to'
+    Write-Host '     copy your existing data into local storage:'
+    Write-Host '       - administrator and user accounts'
+    Write-Host '       - repositories and reviews'
+    Write-Host '       - analysis history'
+    Write-Host '       - chat data and platform settings'
+    Write-Host ''
     Write-Host '   What the migration does:'
     Write-Host '     - connects to that database READ-ONLY (nothing is edited or deleted)'
-    Write-Host '     - copies users, repositories, reviews, analysis runs and settings'
-    Write-Host '       into local storage'
+    Write-Host '     - verifies the source schema and the encryption key before copying'
     Write-Host '     - writes a timestamped backup of your local data first'
     Write-Host '     - can be interrupted and resumed where it stopped'
     Write-Host ''
@@ -1107,7 +1239,7 @@ function Show-StorageMigrationInstructions([string]$Target, [string]$LocalDir) {
     Write-Host '   Run one of these, then start Revora again:'
     Write-Host ''
     Write-Host '     run.bat                     # interactive prompt'
-    Write-Host '     $env:REVORA_STORAGE_URL = "postgresql://..."; run.bat'
+    Write-Host '     $env:REVORA_STORAGE_URL = ''postgresql+asyncpg://...''; run.bat   # single quotes: no $ expansion'
     Write-Host '     run.bat --storage-url-file %USERPROFILE%\.revora\pg.url'
     Write-Host '     python -m app.storage.cli migrate-from-postgres --stdin'
     Write-Host ''
@@ -1153,7 +1285,7 @@ function Invoke-StorageMigration([string]$Url) {
                 if ($line.StartsWith('SUMMARY ')) {
                     $summary = $line.Substring(8)
                 } elseif (-not [string]::IsNullOrWhiteSpace($line)) {
-                    Write-Host ('      ' + $line)
+                    Write-Host (Hide-SecretLine $line)
                 }
             }
         $code = $LASTEXITCODE
@@ -1164,6 +1296,8 @@ function Invoke-StorageMigration([string]$Url) {
 
     if ($code -ne 0) {
         Write-Badge 'ERR' "Migration failed (exit $code). PostgreSQL and your local backup are unchanged."
+        Write-Hint 'The failed stage is named above. No storage switch happened; retrying is safe.'
+        Write-Hint 'The migration resumes from its checkpoint when one exists. Fix the cause above, then rerun run.bat.'
         return $false
     }
 
@@ -1193,10 +1327,6 @@ function Invoke-StorageMigrationFlow([string]$Target, [string]$LocalDir) {
         return $false
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($env:REVORA_STORAGE_URL)) {
-        return (Invoke-StorageMigration $env:REVORA_STORAGE_URL)
-    }
-
     if (-not [string]::IsNullOrWhiteSpace($StorageUrlFile)) {
         $path = $StorageUrlFile
         if (-not (Test-Path -LiteralPath $path)) {
@@ -1204,8 +1334,13 @@ function Invoke-StorageMigrationFlow([string]$Target, [string]$LocalDir) {
             Show-StorageMigrationInstructions $Target $LocalDir
             return $false
         }
-        $fileUrl = (Get-Content -LiteralPath $path -Raw).Trim()
+        $fileUrl = ([System.IO.File]::ReadAllText($path) -replace '^\uFEFF', '').TrimStart([char]0xFEFF).Trim()
         return (Invoke-StorageMigration $fileUrl)
+    }
+
+    # Explicit environment value, for scripted runs (REVORA_STORAGE_URL=... ).
+    if (-not [string]::IsNullOrWhiteSpace($env:REVORA_STORAGE_URL)) {
+        return (Invoke-StorageMigration $env:REVORA_STORAGE_URL)
     }
 
     # No terminal to prompt in (piped stdin, CI, scheduled task).
@@ -1216,26 +1351,41 @@ function Invoke-StorageMigrationFlow([string]$Target, [string]$LocalDir) {
     }
 
     for ($attempt = 1; $attempt -le 3; $attempt++) {
-        Write-Host '   Paste the previous PostgreSQL connection URL (input is hidden).'
-        Write-Host '   Press Enter on its own to abort.' -ForegroundColor DarkGray
-        $url = ''
+        Write-Host ''
+        Write-Host '   What do you need to enter?'
+        Write-Host '     The PostgreSQL connection URL that your PREVIOUS Revora installation'
+        Write-Host '     used. This is the OLD database URL, not a new database URL.'
+        Write-Host '     Example format (illustrative only):'
+        Write-Host '       postgresql+asyncpg://USERNAME:PASSWORD@HOST:5432/DATABASE_NAME'
+        Write-Host '     Where to find it:'
+        Write-Host '       - a backup of your previous backend/.env'
+        Write-Host '       - your deployment environment configuration'
+        Write-Host '       - your previous PostgreSQL deployment settings'
+        Write-Host '     Important:'
+        Write-Host '       - input is hidden while typing; the URL is never echoed or logged'
+        Write-Host '       - the source database is opened read-only during the migration'
+        Write-Host '       - do not paste the URL into chat or ordinary terminal logs'
+        Write-Host '       - press Enter on its own to cancel safely'
+        Write-Host ''
         try {
-            $secure = Read-Host -AsSecureString -Prompt '   postgresql://user:password@host:5432/db'
+            $secure = Read-Host -AsSecureString -Prompt '   Previous PostgreSQL URL'
             $url = ConvertFrom-SecureStringPlain $secure
         } catch {
             $url = ''
         }
 
         if ([string]::IsNullOrWhiteSpace($url)) {
-            Write-Badge 'WARN' 'Aborted by user.'
+            Write-Host ''
+            Write-Badge 'WARN' 'PostgreSQL migration cancelled by user.'
+            Write-Badge 'INFO' 'No database migration was performed.'
+            Write-Badge 'INFO' 'Your previous PostgreSQL database remains untouched.'
+            Write-Badge 'INFO' 'Existing backups have been preserved.'
             Show-StorageMigrationInstructions $Target $LocalDir
             return $false
         }
-        if ($url -notmatch '^postgres(ql)?(\+[a-z]+)?://') {
-            Write-Badge 'ERR' 'That does not look like a PostgreSQL URL (postgresql://...).'
-            continue
-        }
-        if (Invoke-StorageMigration $url) { return $true }
+        # No local scheme check: normalize_postgres_url in the CLI is the single
+        # validator, and it rejects a bad URL before any connection is opened.
+        if (Invoke-StorageMigration $url.Trim()) { return $true }
     }
 
     Show-StorageMigrationInstructions $Target $LocalDir
@@ -1257,7 +1407,6 @@ function Step-Storage {
         Write-Badge 'OK' "Local workspace: $localDir"
     }
     $script:LocalWorkspaceDir = $localDir
-
     # storage_state.json is written by the backend and is the single source of
     # truth for "which backend is authoritative". Reading it here means the
     # launcher and the app never disagree about a pending migration.
@@ -1314,6 +1463,7 @@ function Step-Storage {
     if ($lastTransition) {
         Write-Badge 'INFO' "Last storage transition: $lastTransition"
     }
+    $script:PreviousBackend = $previousBackend
 
     $backupsDir = Join-Path $localDir 'backups'
     if (Test-Path -LiteralPath $backupsDir) {
@@ -1330,6 +1480,18 @@ function Step-Storage {
 # ---------------------------------------------------------------------------
 function Step-Migrations {
     Write-StepHeader 3 'Database Migrations'
+
+    # An empty DATABASE_URL is local-first mode: the backend runs the embedded
+    # SQLite workspace database and creates/verifies its schema itself at startup
+    # (Base.metadata.create_all). Alembic is the external-database path only --
+    # the historical migration chain is not batch-mode safe on SQLite -- so
+    # running it here would fail a fresh local install while changing nothing the
+    # application relies on.
+    $databaseUrl = Get-EnvSetting 'DATABASE_URL'
+    if ([string]::IsNullOrWhiteSpace($databaseUrl)) {
+        Write-Badge 'OK' 'Local SQLite workspace: schema is created by the backend on startup'
+        return $true
+    }
 
     $alembic = Join-Path $script:Backend 'venv\Scripts\alembic.exe'
     if (-not (Test-Path -LiteralPath $alembic)) {
@@ -1376,6 +1538,39 @@ function Step-Migrations {
         }
     } finally {
         $env:PYTHONPATH = $previousPath
+    }
+
+    # Local data -> PostgreSQL. Adding DATABASE_URL after using local storage
+    # must not start an empty PostgreSQL installation: copy and verify the
+    # complete local database before the backend opens it. The URL is already
+    # in DATABASE_URL; it is never passed on a command line.
+    if (-not [string]::IsNullOrWhiteSpace($databaseUrl) -and
+        $script:PreviousBackend -ne 'postgres' -and
+        (Test-Path -LiteralPath (Join-Path $script:LocalWorkspaceDir 'revora.db'))) {
+        if ($Check) {
+            Write-Badge 'INFO' 'Local data would be copied into PostgreSQL on a real run.'
+            return $true
+        }
+        Write-Badge 'INFO' 'Local data found: copying it into PostgreSQL before startup'
+        Write-Hint 'existing PostgreSQL rows are never overwritten; a conflict stops the copy'
+        $previousPath = $env:PYTHONPATH
+        $env:PYTHONPATH = $script:Backend
+        Push-Location $script:Backend
+        try {
+            $copy = Invoke-Captured $script:Python @('-m', 'app.storage.cli', 'migrate-to-postgres') $script:Backend
+        } finally {
+            Pop-Location
+            $env:PYTHONPATH = $previousPath
+        }
+        foreach ($line in $copy.Output) {
+            if (-not [string]::IsNullOrWhiteSpace($line)) { Write-Host (Hide-SecretLine ([string]$line)) }
+        }
+        if ($copy.Code -ne 0) {
+            Write-Badge 'ERR' "Copying local data into PostgreSQL failed (exit $($copy.Code))."
+            Write-Hint 'Nothing was switched. Fix the problem, or use local storage by clearing DATABASE_URL.'
+            return $false
+        }
+        Write-Badge 'OK' 'Local data is in PostgreSQL and verified'
     }
     return $true
 }
@@ -1501,6 +1696,24 @@ function Step-Backend {
 
     $bindHost = '0.0.0.0'
     if ($env:REVORA_BIND_HOST) { $bindHost = $env:REVORA_BIND_HOST }
+
+    # Drop backend/.env keys from this session's environment (launcher-owned
+    # control variables are kept): exported shell values would otherwise
+    # shadow the file in the backend child — pydantic gives the process
+    # environment precedence over the dotenv file — including after an
+    # Admin Portal save + managed restart, resurrecting the old value.
+    # Key names only; values are never printed.
+    $envFile = Join-Path $script:Backend '.env'
+    if (Test-Path $envFile) {
+        foreach ($line in Get-Content $envFile) {
+            if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=') {
+                $key = $Matches[1]
+                if ($key -notin @('REVORA_CONTROL_DIR', 'REVORA_CONTAINER', 'REVORA_BIND_HOST')) {
+                    Remove-Item "Env:$key" -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
 
     New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
     $script:BackendOut = Join-Path $script:LogDir 'backend.out.log'
@@ -1757,6 +1970,150 @@ function Confirm-Shutdown {
     }
 }
 
+# ---------------------------------------------------------------------------
+# Managed restart (Admin Portal -> launcher)
+#
+# The backend never stops itself: it writes restart.request.json and returns
+# 202. This loop owns the stop/start, so a new process exists before anything
+# reports success, and a failed start can be recovered by restoring the env
+# backup the editor wrote before saving.
+# ---------------------------------------------------------------------------
+function Write-ControlJson([string]$Name, $Object) {
+    if (-not (Test-Path -LiteralPath $script:ControlDir)) {
+        New-Item -ItemType Directory -Force -Path $script:ControlDir | Out-Null
+    }
+    $path = Join-Path $script:ControlDir $Name
+    $tmp = "$path.$PID.tmp"
+    $json = $Object | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+
+function Read-ControlJson([string]$Name) {
+    $path = Join-Path $script:ControlDir $Name
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Remove-ControlJson([string]$Name) {
+    $path = Join-Path $script:ControlDir $Name
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Register-ManagerState([string]$State) {
+    Write-ControlJson 'manager.json' @{
+        version    = 1
+        pid        = $PID
+        state      = $State
+        started_at = (Get-Date).ToUniversalTime().ToString('o')
+        mode       = if ($Reload) { 'reload' } else { 'default' }
+    }
+}
+
+function Unregister-Manager {
+    # Removing the descriptor is what makes the backend report "unmanaged", so
+    # a dead launcher can never leave a restart button that goes nowhere.
+    Remove-ControlJson 'manager.json'
+    Remove-ControlJson 'restart.request.json'
+}
+
+function Write-RestartStatus([string]$State, [string]$Message, [string]$RequestId, [bool]$Finished) {
+    Write-ControlJson 'restart.status.json' @{
+        state       = $State
+        request_id  = $RequestId
+        started_at  = (Get-Date).ToUniversalTime().ToString('o')
+        finished_at = if ($Finished) { (Get-Date).ToUniversalTime().ToString('o') } else { $null }
+        message     = $Message
+    }
+}
+
+# Restores the newest editor backup for each target named in the pending file.
+function Restore-EnvironmentBackups($Pending) {
+    if ($null -eq $Pending) { return @() }
+    if ([string]::IsNullOrWhiteSpace($script:LocalWorkspaceDir)) { return @() }
+    $restored = @()
+    $targets = @($Pending.changes | ForEach-Object { [string]$_.target } | Where-Object { $_ } | Select-Object -Unique)
+    foreach ($target in $targets) {
+        $backupRoot = Join-Path $script:LocalWorkspaceDir "backups\env\$target"
+        if (-not (Test-Path -LiteralPath $backupRoot)) { continue }
+        $newest = Get-ChildItem -LiteralPath $backupRoot -Filter '*.bak' -File -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if (-not $newest) { continue }
+        $destination = if ($target -eq 'backend') {
+            Join-Path $script:Backend '.env'
+        } else {
+            Join-Path $script:Frontend '.env.local'
+        }
+        try {
+            Copy-Item -LiteralPath $newest.FullName -Destination $destination -Force
+            $restored += $target
+        } catch { }
+    }
+    return $restored
+}
+
+function Invoke-ManagedRestart($Request) {
+    $requestId = [string]$Request.request_id
+    if ([string]::IsNullOrWhiteSpace($requestId)) {
+        $requestId = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+    }
+    Remove-ControlJson 'restart.request.json'
+    Write-Host ''
+    Write-Badge 'INFO' 'Restart requested from the Admin Portal'
+    Write-RestartStatus 'running' 'Stopping Revora to apply the saved configuration.' $requestId $false
+
+    Stop-AllServices
+    [void](Initialize-ServiceJob)
+    $script:StartedServices = @{ backend = $false; frontend = $false }
+    $script:BackendProc = $null
+    $script:FrontendProc = $null
+
+    $ok = $true
+    if (-not (Step-Backend)) { $ok = $false }
+    if ($ok -and -not (Step-Frontend)) { $ok = $false }
+
+    if ($ok) {
+        Write-RestartStatus 'completed' 'Revora restarted and answered its health check.' $requestId $true
+        Remove-ControlJson 'pending-restart.json'
+        Write-ReadyBox
+        Write-Badge 'OK' 'Restart complete: the new configuration is live'
+        return 0
+    }
+
+    # Recovery: put the previous environment back and try once more.
+    Write-Badge 'WARN' 'Revora did not start with the new configuration; restoring the previous file(s)'
+    $pending = Read-ControlJson 'pending-restart.json'
+    $restored = @(Restore-EnvironmentBackups $pending)
+    if ($restored.Count -gt 0) {
+        Write-Badge 'INFO' "Restored: $($restored -join ', ')"
+        Write-RestartStatus 'running' 'Restored the previous configuration; starting again.' $requestId $false
+        Stop-AllServices
+        [void](Initialize-ServiceJob)
+        $script:StartedServices = @{ backend = $false; frontend = $false }
+        $script:BackendProc = $null
+        $script:FrontendProc = $null
+        $ok = $true
+        if (-not (Step-Backend)) { $ok = $false }
+        if ($ok -and -not (Step-Frontend)) { $ok = $false }
+        if ($ok) {
+            Write-RestartStatus 'rolled_back' 'The change was rolled back and Revora is running on the previous configuration.' $requestId $true
+            Remove-ControlJson 'pending-restart.json'
+            Write-ReadyBox
+            return 0
+        }
+    }
+
+    Write-RestartStatus 'failed' 'Revora could not start. Check the service log shown above, fix backend/.env or frontend/.env.local, then start Revora again.' $requestId $true
+    Write-Badge 'ERR' 'Restart failed; the launcher is stopping so the problem is visible.'
+    return 1
+}
+
 function Watch-Services {
     $streams = @(
         @{ Path = $script:BackendOut;  Tag = 'api'; Rgb = $script:Palette.Sky }
@@ -1804,6 +2161,20 @@ function Watch-Services {
             }
             $script:Cancelled = $false
             Write-Badge 'INFO' 'Shutdown cancelled - resuming live service logs...'
+        }
+
+        $restartRequest = Read-ControlJson 'restart.request.json'
+        if ($null -ne $restartRequest) {
+            $restartCode = Invoke-ManagedRestart $restartRequest
+            if ($restartCode -ne 0) { return $restartCode }
+            # The new processes truncated their logs; resync the tail offsets
+            # instead of replaying (or skipping) lines that no longer exist.
+            foreach ($stream in $streams) {
+                $existing = 0
+                try { $existing = @([System.IO.File]::ReadAllLines($stream.Path)).Count } catch { }
+                $script:LogOffsets[$stream.Path] = $existing
+            }
+            continue
         }
 
         foreach ($stream in $streams) {
@@ -1882,6 +2253,10 @@ try {
         }
 
         if ($exitCode -eq 0) {
+            # Advertise the supervisor only once both services are healthy, so
+            # the Admin Portal never offers a restart that cannot land.
+            Register-ManagerState 'running'
+            Remove-ControlJson 'restart.status.json'
             Write-ReadyBox
             if (-not $NoBrowser) {
                 try { Start-Process "http://localhost:$FrontendPort" | Out-Null } catch { }
@@ -1904,6 +2279,7 @@ try {
     }
 } finally {
     Unregister-CancelGuard
+    Unregister-Manager
     # Ctrl+C is ordinary input only while supervising; restore the default
     # so the shell/cmd.exe behaves normally after Revora exits.
     try { [Console]::TreatControlCAsInput = $false } catch { }

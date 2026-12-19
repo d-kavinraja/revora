@@ -6,6 +6,7 @@ import { GitBranchIcon } from '@animateicons/react/lucide';
 import { CalendarIcon, ChevronDown, FolderGit2, GitPullRequest, RotateCcw, LockIcon } from 'lucide-react';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorBanner } from '@/components/shared/error-banner';
+import { ErrorState } from '@/components/shared/error-state';
 import { FeatureUnavailable } from '@/components/shared/feature-unavailable';
 import { SkeletonList } from '@/components/shared/skeleton';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -15,6 +16,8 @@ import { usePlatformFeatures, featureState } from '@/lib/use-platform-features';
 import { DateRangeFilter } from '@/components/shared/date-range-filter';
 import { useToast } from '@/components/ui/toaster';
 import { useReviewStream, reviewsStreamUrl } from '@/lib/events';
+import { apiErrorMessage, extractApiError, lifecycleFailureLog } from '@/lib/api-error';
+import { describeListState } from '@/lib/list-state';
 
 const filterOptions = [
   { label: 'All statuses', value: 'all' },
@@ -50,11 +53,16 @@ export default function ReviewsPage() {
   const [showDateFilter, setShowDateFilter] = useState(false);
 
   // Fetch reviews — SSE pushes status changes, 30s polling is the fallback
-  const { data: reviews = [], isLoading, error, refetch } = useQuery({
+  const { data: reviewsData, isLoading, error, refetch } = useQuery({
     queryKey: ['reviews'],
     queryFn: () => api.getReviews(100),
     refetchInterval: 30000,
   });
+  // ``reviewsData`` is undefined until the first success. Defaulting it to
+  // ``[]`` inside the query hid the difference between "the backend has no
+  // reviews" and "the request failed", which is exactly the state a drifted
+  // database produced.
+  const reviews = useMemo(() => reviewsData ?? [], [reviewsData]);
 
   // Real-time: refresh the list the moment any review or PR state changes
   useReviewStream(reviewsStreamUrl(), (event) => {
@@ -77,11 +85,7 @@ export default function ReviewsPage() {
       toast({ title: 'Rerun initiated', type: 'success' });
     },
     onError: (err: unknown) => {
-      const { response, message } = err as {
-        response?: { data?: { detail?: string } };
-        message?: string;
-      };
-      toast({ title: 'Rerun failed', description: response?.data?.detail || message, type: 'error' });
+      toast({ title: 'Rerun failed', description: apiErrorMessage(err, 'The rerun was not queued. Please try again.'), type: 'error' });
     },
   });
 
@@ -92,11 +96,7 @@ export default function ReviewsPage() {
       toast({ title: 'Retry initiated', type: 'success' });
     },
     onError: (err: unknown) => {
-      const { response, message } = err as {
-        response?: { data?: { detail?: string } };
-        message?: string;
-      };
-      toast({ title: 'Retry failed', description: response?.data?.detail || message, type: 'error' });
+      toast({ title: 'Retry failed', description: apiErrorMessage(err, 'The retry was not queued. Please try again.'), type: 'error' });
     },
   });
 
@@ -107,11 +107,7 @@ export default function ReviewsPage() {
       toast({ title: 'Restart initiated', type: 'success' });
     },
     onError: (err: unknown) => {
-      const { response, message } = err as {
-        response?: { data?: { detail?: string } };
-        message?: string;
-      };
-      toast({ title: 'Restart failed', description: response?.data?.detail || message, type: 'error' });
+      toast({ title: 'Restart failed', description: apiErrorMessage(err, 'The restart was not queued. Please try again.'), type: 'error' });
     },
   });
 
@@ -122,11 +118,7 @@ export default function ReviewsPage() {
       toast({ title: 'Review cancelled', type: 'success' });
     },
     onError: (err: unknown) => {
-      const { response, message } = err as {
-        response?: { data?: { detail?: string } };
-        message?: string;
-      };
-      toast({ title: 'Cancel failed', description: response?.data?.detail || message, type: 'error' });
+      toast({ title: 'Cancel failed', description: apiErrorMessage(err, 'The review could not be cancelled.'), type: 'error' });
     },
   });
 
@@ -263,6 +255,19 @@ export default function ReviewsPage() {
     return map;
   }, [reviews]);
 
+  // One decision for the whole list: error, loading, legitimately empty, or
+  // ready. A failed request must never render the "no reviews yet" empty state
+  // — that is what made a broken database look like an untouched workspace.
+  const failure = error ? extractApiError(error, 'The reviews request failed.') : null;
+  const failureMessage = failure?.message ?? 'The reviews request failed.';
+  const authFailure = Boolean(failure && (failure.status === 401 || failure.status === 403));
+  const listState = describeListState({
+    isLoading,
+    error,
+    count: filteredReviews.length,
+    retainedCount: reviews.length,
+  });
+
   const hasDateFilter = Boolean(fromDate || toDate);
   const hasActiveFilters = Boolean(
     filter !== 'all' ||
@@ -287,8 +292,10 @@ export default function ReviewsPage() {
       }
     } catch (error) {
       // Mutation onError already surfaces the message; this prevents the
-      // async click handler from becoming an unhandled rejection.
-      console.error('[reviews] lifecycle action failed', { action, error });
+      // async click handler from becoming an unhandled rejection. Log the
+      // normalized projection — the raw axios error serializes as `{}`
+      // (its useful fields are non-enumerable) and may carry headers.
+      console.error('[reviews] lifecycle action failed', lifecycleFailureLog(action, error));
     } finally {
       setActioningReview(null);
     }
@@ -483,9 +490,11 @@ export default function ReviewsPage() {
         </div>
       )}
 
-      {error && (
+      {/* A failed refresh keeps the rows already on screen and says so, instead
+          of replacing them with an empty list. */}
+      {listState.state === 'ready' && listState.stale && (
         <ErrorBanner
-          message="Failed to load reviews."
+          message={`Could not refresh reviews. Showing the last loaded list. ${failureMessage}`}
           action={
             <button
               type="button"
@@ -498,9 +507,19 @@ export default function ReviewsPage() {
         />
       )}
 
-      {isLoading ? (
+      {listState.state === 'loading' ? (
         <SkeletonList count={5} />
-      ) : filteredReviews.length === 0 ? (
+      ) : listState.state === 'error' ? (
+        <ErrorState
+          title={authFailure ? 'Your session has expired' : 'Failed to load reviews'}
+          message={
+            authFailure
+              ? 'Sign in again to continue. Nothing on this page was changed.'
+              : failureMessage
+          }
+          onRetry={authFailure ? undefined : () => void refetch()}
+        />
+      ) : listState.state === 'empty' ? (
         <EmptyState
           icon={<GitBranchIcon size={32} />}
           title={hasActiveFilters ? 'No matching reviews' : 'No reviews found'}

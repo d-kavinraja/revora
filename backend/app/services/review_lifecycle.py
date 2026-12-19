@@ -20,7 +20,18 @@ from app.queue.dispatcher import enqueue_lifecycle_job
 from app.queue.models import JobStatus, ReviewJob
 from app.security.error_sanitizer import sanitize_error_message
 from app.services.github_service import github_service
-from app.services.installation_lifecycle import can_attempt_token
+from app.services.installation_lifecycle import (
+    CONFIGURATION_ERROR,
+    INACCESSIBLE,
+    REAUTHORIZATION_REQUIRED,
+    SUSPENDED,
+    block_reason,
+    can_attempt_token,
+    github_app_credentials_configured,
+    is_app_mismatch,
+    missing_github_app_settings,
+    refresh_installation_from_github,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +58,88 @@ class ReviewLifecycleService:
     """Manages review lifecycle actions."""
 
     @staticmethod
+    def _installation_block_message(installation: Installation, action: str) -> str:
+        """Actionable reason a rerun/retry/restart cannot proceed right now.
+
+        The persisted ``lifecycle_status`` alone collapsed missing credentials,
+        an invalid private key, an App mismatch, suspension, deletion and
+        rate-limit backoff into one opaque ``configuration_error``. Each
+        branch below names the concrete cause (variable names only, never
+        values) and the fix, so an administrator can act without reading logs.
+        """
+        reason = block_reason(installation)
+        status = installation.lifecycle_status
+        admin_hint = (
+            "Ask a Revora administrator to check Admin Portal → Environment → "
+            "GitHub App configuration."
+        )
+        if reason == SUSPENDED:
+            return (
+                "GitHub App installation is suspended; "
+                f"cannot {action} a review until the installation owner "
+                f"unsuspends it. {admin_hint}"
+            )
+        if reason == "app_mismatch" or installation.last_auth_error_category == "app_mismatch":
+            return (
+                "GitHub App installation belongs to a different GitHub App than "
+                "the configured GITHUB_APP_ID; "
+                f"cannot {action} a review. An administrator must set "
+                "GITHUB_APP_ID to the App that owns this installation (Admin "
+                "Portal → Environment → GitHub App), then restart the backend, "
+                "or reinstall the correct GitHub App."
+            )
+        if reason == CONFIGURATION_ERROR:
+            missing = missing_github_app_settings()
+            if missing:
+                return (
+                    f"GitHub App is not configured (missing: {', '.join(missing)}); "
+                    f"cannot {action} a review. Set the missing setting(s) in "
+                    "Admin Portal → Environment → GitHub App configuration and "
+                    "restart the backend. GitHub OAuth sign-in is a separate "
+                    "integration and is not affected."
+                )
+            return (
+                "GitHub App installation is configuration_error: GitHub "
+                "rejected the configured App credentials (check GITHUB_APP_ID "
+                f"and GITHUB_APP_PRIVATE_KEY); cannot {action} a review. {admin_hint}"
+            )
+        if reason == INACCESSIBLE:
+            return (
+                "GitHub App installation is inaccessible: it was deleted, "
+                "uninstalled, or no longer exists on GitHub; "
+                f"cannot {action} a review. Reinstall the GitHub App on the "
+                f"repository to restore access. {admin_hint}"
+            )
+        if reason == REAUTHORIZATION_REQUIRED:
+            return (
+                "GitHub App installation is missing required permissions "
+                "(contents: read, pull_requests: write, checks: write); "
+                f"cannot {action} a review. Reauthorize the GitHub App "
+                f"installation with those permissions. {admin_hint}"
+            )
+        if reason == "legacy_app_id_unverified":
+            return (
+                "GitHub App installation has not been verified against the "
+                f"configured GITHUB_APP_ID yet; cannot {action} a review. "
+                f"{admin_hint} Retrying re-verifies the installation."
+            )
+        if reason == "backoff":
+            retry_hint = (
+                f" Retry after {installation.retry_after.isoformat()}."
+                if installation.retry_after is not None
+                else ""
+            )
+            return (
+                "GitHub App installation is temporarily unavailable "
+                f"(backing off after an auth failure); cannot {action} a "
+                f"review yet.{retry_hint} {admin_hint}"
+            )
+        return (
+            f"GitHub App installation is {status}; "
+            f"cannot {action} a review until it is accessible again. {admin_hint}"
+        )
+
+    @staticmethod
     def _ensure_review_target_usable(
         repo: Repository, installation: Installation, action: str
     ) -> None:
@@ -63,12 +156,60 @@ class ReviewLifecycleService:
             )
         if not can_attempt_token(installation):
             raise ValueError(
-                f"GitHub App installation is {installation.lifecycle_status}; "
-                f"cannot {action} a review until it is accessible again."
+                ReviewLifecycleService._installation_block_message(installation, action)
             )
 
+    @classmethod
+    async def _ensure_review_target_usable_after_recheck(
+        cls,
+        db: AsyncSession,
+        repo: Repository,
+        installation: Installation,
+        action: str,
+    ) -> None:
+        """Sync gate, preceded by one bounded metadata recheck when stale.
+
+        Persisted lifecycle status can be stale: an administrator may have
+        fixed GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY (and restarted) since the
+        failure was recorded, or a legacy row may never have had its app_id
+        learned. Blocking forever on that cached verdict — with no recheck on
+        the rerun path and the sync pass unable to probe app-mismatch rows —
+        was the permanent ``configuration_error`` trap. An explicit user
+        rerun is a deliberate retry, so probe once here when credentials are
+        configured and the block is not a proven App mismatch or an active
+        rate-limit backoff. The probe outcome is persisted either way.
+        """
+        if repo.removed_at is not None or can_attempt_token(installation):
+            cls._ensure_review_target_usable(repo, installation, action)
+            return
+        if (
+            github_app_credentials_configured()
+            and not is_app_mismatch(installation)
+            and not (
+                installation.last_auth_error_category == "rate_limited"
+                and installation.retry_after is not None
+                and block_reason(installation) == "backoff"
+            )
+        ):
+            try:
+                await refresh_installation_from_github(installation)
+                db.add(installation)
+                await db.commit()
+            except Exception as exc:  # never mask the precise gate message
+                logger.warning(f"Installation recheck failed before {action}: {exc}")
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+        cls._ensure_review_target_usable(repo, installation, action)
+
     async def _validate_and_get_pr_data(
-        self, db: AsyncSession, review: Review, action: str, skip_github: bool = False
+        self,
+        db: AsyncSession,
+        review: Review,
+        action: str,
+        skip_github: bool = False,
+        skip_installation_gate: bool = False,
     ) -> tuple[PullRequest, Repository, Installation]:
         """Validate action against the matrix, fetch PR/repo/installation,
         optionally check real-time PR state from GitHub, and return
@@ -128,7 +269,17 @@ class ReviewLifecycleService:
             raise ValueError("GitHub App installation not found.")
 
         if action != "cancel":
-            self._ensure_review_target_usable(repo, installation, action)
+            if skip_installation_gate:
+                # Snapshot rerun: the verified stored diff replaces live
+                # GitHub access, but a removed repository stays blocked —
+                # uninstalling the App is a deliberate revocation of the repo,
+                # not a stale auth verdict.
+                if repo.removed_at is not None:
+                    self._ensure_review_target_usable(repo, installation, action)
+            else:
+                await self._ensure_review_target_usable_after_recheck(
+                    db, repo, installation, action
+                )
 
         # Real-time PR state check from GitHub
         if action != "cancel" and not skip_github:
@@ -366,8 +517,19 @@ class ReviewLifecycleService:
                 "new_review_id": result["review_id"],
             }
 
+        # Snapshot rerun (Scenario A): when a prior execution stored its diff
+        # for exactly the PR's current head commit, the rerun reviews that
+        # verified change set locally and must not depend on live GitHub App
+        # access at all. A removed repository is still blocked (in
+        # _validate_and_get_pr_data via skip_installation_gate).
+        snapshot_execution_id: str | None = None
+        snapshot_diff_digest: str | None = None
+        use_snapshot = False
+
         # Pre-check PR state via GitHub BEFORE taking the DB row lock, so the
         # external HTTP call never holds a PostgreSQL transaction/lock open.
+        # Skipped entirely on the snapshot path: no live state is consulted,
+        # so nothing can silently substitute different commits.
         if action != "cancel":
             pr_pre_result = await db.execute(
                 select(PullRequest).where(PullRequest.id == review.pr_id)
@@ -387,18 +549,38 @@ class ReviewLifecycleService:
                         )
                     )
                     inst_pre = inst_pre_result.scalars().first()
-            if repo_pre is not None and inst_pre is not None:
-                self._ensure_review_target_usable(repo_pre, inst_pre, action)
-            if pr_pre is not None and repo_pre is not None and inst_pre is not None:
-                gh_pr = await github_service.get_pull_request(
-                    repo_pre.full_name, pr_pre.pr_number, inst_pre.installation_id
+            if (
+                pr_pre is not None
+                and repo_pre is not None
+                and repo_pre.removed_at is None
+            ):
+                from app.services.review_execution_service import (
+                    get_execution_diff_snapshot,
                 )
-                gh_state = gh_pr.get("state", "unknown")
-                if gh_state not in ("unknown", "open"):
-                    raise ValueError(
-                        f"Cannot {action} review on a {gh_state} pull request. "
-                        "Lifecycle actions are only allowed on open pull requests."
+
+                snapshot = await get_execution_diff_snapshot(
+                    db, review.id, pr_pre.head_sha
+                )
+                if snapshot is not None:
+                    snapshot_execution, _plain_diff = snapshot
+                    snapshot_execution_id = str(snapshot_execution.id)
+                    snapshot_diff_digest = snapshot_execution.diff_digest
+                    use_snapshot = True
+            if not use_snapshot:
+                if repo_pre is not None and inst_pre is not None:
+                    await self._ensure_review_target_usable_after_recheck(
+                        db, repo_pre, inst_pre, action
                     )
+                if pr_pre is not None and repo_pre is not None and inst_pre is not None:
+                    gh_pr = await github_service.get_pull_request(
+                        repo_pre.full_name, pr_pre.pr_number, inst_pre.installation_id
+                    )
+                    gh_state = gh_pr.get("state", "unknown")
+                    if gh_state not in ("unknown", "open"):
+                        raise ValueError(
+                            f"Cannot {action} review on a {gh_state} pull request. "
+                            "Lifecycle actions are only allowed on open pull requests."
+                        )
 
         # Lock the PR row to serialize concurrent lifecycle actions for the same PR
         pr_lock = await db.execute(
@@ -407,7 +589,7 @@ class ReviewLifecycleService:
         pr_lock.fetchone()
 
         pr, repo, installation = await self._validate_and_get_pr_data(
-            db, review, action, skip_github=True
+            db, review, action, skip_github=True, skip_installation_gate=use_snapshot
         )
 
         settings = repo.settings or {}
@@ -483,6 +665,14 @@ class ReviewLifecycleService:
                 "api_key_id": key_id,
             },
         }
+        if use_snapshot:
+            # The worker verifies digest + commit identity before trusting
+            # this; anything else falls back to the live GitHub path.
+            payload["_snapshot"] = {
+                "execution_id": snapshot_execution_id,
+                "diff_digest": snapshot_diff_digest,
+                "commit_sha": pr.head_sha,
+            }
 
         # Execution context has been merged directly into the ReviewExecution row.
         # Enqueue the background job (separate transaction).

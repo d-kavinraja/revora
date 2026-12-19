@@ -67,9 +67,11 @@ Next.js BFF/proxy in production.
 
 | Path | Responsibility |
 | --- | --- |
-| `frontend/src/app/` | Next.js App Router: `(home)`, `(auth)`, `(dashboard)`, `admin`, `auth/callback`, `maintenance`, `waking-up` |
-| `frontend/src/components/` | Admin, auth, chat, layout, onboarding, shared, UI |
-| `frontend/src/lib/` | API transport, SSE, state, formatting, tests (`*.test.mjs`) |
+| `frontend/src/app/` | Next.js App Router: `(home)`, `(auth)`, `(dashboard)`, `admin`, `setup`, `recover`, `docs`, `auth/callback`, `maintenance`, `waking-up` |
+| `frontend/src/components/` | Admin, auth, chat, docs, layout, onboarding, shared, UI |
+| `frontend/src/content/docs/` | Source Markdown for the in-app `/docs` pages (frontmatter drives section and order) |
+| `frontend/scripts/build-docs-content.mjs` | Generates `src/lib/docs-content.ts`; runs on `predev`/`prebuild`, checked by `npm run docs:check` |
+| `frontend/src/lib/` | API transport, SSE, state, formatting, generated docs registry, tests (`*.test.mjs`) |
 | `frontend/src/proxy.ts` | Edge proxy: signed-in route guard, maintenance redirect, safe redirects |
 | `frontend/src/app/api/auth/*` | BFF handlers for GitHub OAuth exchange, local session, logout, me |
 | `frontend/next.config.ts` | Same-origin `/api/v1` rewrite (default; disable with `NEXT_PUBLIC_USE_API_PROXY=false`) |

@@ -23,6 +23,7 @@ from app.api.v1.endpoints import (
     review_workspace,
     reviews,
     routing,
+    setup,
     storage,
     ui_settings,
     usage,
@@ -34,6 +35,10 @@ from app.api.v1.endpoints import (
 api_router = APIRouter()
 api_router.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
+# First-run setup. Public, self-disabling: it stops answering as soon as an
+# administrator exists. Kept out of /admin so the admin namespace stays
+# strictly authenticated.
+api_router.include_router(setup.router, prefix="/setup", tags=["setup"])
 api_router.include_router(platform.router, prefix="/platform", tags=["platform"])
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(workspace.router, prefix="/workspace", tags=["workspace"])

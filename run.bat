@@ -49,7 +49,10 @@ if /I "%ARG%"=="--reload"     ( set "PS_ARGS=%PS_ARGS% -Reload"    & shift & got
 if /I "%ARG%"=="--force"      ( set "PS_ARGS=%PS_ARGS% -Force"     & shift & goto parse )
 if /I "%ARG%"=="--no-anim"    ( set "PS_ARGS=%PS_ARGS% -NoAnim"    & shift & goto parse )
 if /I "%ARG%"=="--no-input"   ( set "PS_ARGS=%PS_ARGS% -NoInput"   & shift & goto parse )
-if /I "%ARG%"=="--storage-url-file" ( set "PS_ARGS=%PS_ARGS% -StorageUrlFile \"%~2\"" & shift & shift & goto parse )
+if /I "%ARG%"=="--storage-url-file" (
+    set PS_ARGS=%PS_ARGS% -StorageUrlFile "%~2"
+    shift & shift & goto parse
+)
 set "PS_ARGS=%PS_ARGS% %ARG%"
 shift
 goto parse

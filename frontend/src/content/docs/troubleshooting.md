@@ -2,6 +2,8 @@
 id: troubleshooting
 title: Troubleshooting & FAQ
 slug: /troubleshooting
+section: Reference
+order: 15
 description: Fix port conflicts, migration and storage errors, GitHub sign-in and visibility issues, and find service logs.
 ---
 
@@ -81,8 +83,9 @@ alembic upgrade head
 ## GitHub sign-in fails
 
 - Callback URL must be exactly `http://localhost:3000/auth/callback`.
-- `GITHUB_CLIENT_ID` in `backend/.env` and `NEXT_PUBLIC_GITHUB_CLIENT_ID` in
-  `frontend/.env.local` must match the same OAuth App.
+- `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `backend/.env` must belong to
+  the same OAuth App. The frontend does not need the client id; it derives the
+  callback from its own origin.
 - Check the backend log for the OAuth exchange error; retry from `/login`.
 
 ## “This section requires GitHub sign-in”

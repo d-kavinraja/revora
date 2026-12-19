@@ -89,7 +89,23 @@ def _installation_auth_http_exception(exc: GitHubAuthError) -> HTTPException:
     if category == "rate_limited":
         return HTTPException(status_code=429, detail=exc.message)
     if category == "configuration_error":
-        return HTTPException(status_code=503, detail="GitHub App configuration error.")
+        # exc.message names the exact missing/invalid setting where known
+        # (never a value); keep it and add the admin path so the fix is
+        # actionable from the toast alone.
+        detail = exc.message or "GitHub App configuration error."
+        return HTTPException(
+            status_code=503,
+            detail=f"{detail} An administrator can fix this in Admin Portal → "
+            "Environment → GitHub App configuration, then restart the backend.",
+        )
+    if category == "app_mismatch":
+        return HTTPException(
+            status_code=503,
+            detail="GitHub installation belongs to a different GitHub App than "
+            "the configured GITHUB_APP_ID. An administrator must set "
+            "GITHUB_APP_ID to the owning App in Admin Portal → Environment → "
+            "GitHub App configuration, then restart the backend.",
+        )
     return HTTPException(status_code=503, detail="GitHub authentication is temporarily unavailable.")
 
 
@@ -276,7 +292,7 @@ async def list_repositories(
         local_metadata = repo.source_metadata or {}
 
         # Status: removed | installation_suspended | installation_inaccessible |
-        # permission_required | disabled | active
+        # installation_configuration_error | permission_required | disabled | active
         status = "active"
         if repo.removed_at is not None:
             status = "removed"
@@ -289,6 +305,8 @@ async def list_repositories(
             status = "installation_suspended"
         elif inst is not None and inst.lifecycle_status == "inaccessible":
             status = "installation_inaccessible"
+        elif inst is not None and inst.lifecycle_status == "configuration_error":
+            status = "installation_configuration_error"
         elif inst is not None and not inst.permissions_ok:
             status = "permission_required"
         elif not repo.reviews_enabled:
@@ -1244,13 +1262,22 @@ async def _background_single_repo_sync(
             # repos with recent last_synced_at or detect contention via lock.
             repo_lock_key = f"hashtext('{repo_id}'::text)"
             locked = True
-            try:
-                locked = await db.scalar(
-                    text(f"SELECT pg_try_advisory_lock({repo_lock_key})"),
-                )
-            except Exception:
-                # Non-Postgres backend (tests) — proceed without lock.
-                locked = True
+            from app.db.session import supports_advisory_locks
+
+            if supports_advisory_locks(db):
+                try:
+                    locked = await db.scalar(
+                        text(f"SELECT pg_try_advisory_lock({repo_lock_key})"),
+                    )
+                except Exception:
+                    # Unknown backend: proceed without the lock, but make the
+                    # session usable again first — a failed statement aborts the
+                    # transaction and every later query would fail.
+                    try:
+                        await db.rollback()
+                    except Exception:  # pragma: no cover - defensive
+                        pass
+                    locked = True
 
             if not locked:
                 logger.warning(

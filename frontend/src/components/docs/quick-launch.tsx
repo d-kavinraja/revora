@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { Apple, Monitor, Terminal } from 'lucide-react';
 
@@ -9,14 +9,16 @@ const PLATFORMS = [
     id: 'windows',
     label: 'Windows',
     icon: Monitor,
+    prompt: '>',
     command: '.\\run.bat',
     alternate: '.\\run.ps1 -Check',
-    note: 'cmd.exe hands over to run.ps1 in the same window',
+    note: 'Run in cmd.exe or PowerShell; run.bat hands over to run.ps1 in the same window.',
   },
   {
     id: 'macos',
     label: 'macOS',
     icon: Apple,
+    prompt: '$',
     command: './run.sh',
     alternate: './run.command',
     note: 'or double-click run.command in Finder',
@@ -25,6 +27,7 @@ const PLATFORMS = [
     id: 'linux',
     label: 'Linux',
     icon: Terminal,
+    prompt: '$',
     command: './run.sh',
     alternate: './run.sh --check',
     note: 'chmod +x run.sh first if the shell refuses',
@@ -47,12 +50,31 @@ const MODES = [
 ] as const;
 
 /**
- * Product-specific replacement for a generic numbered card row: an OS
- * quick-start switcher and the Local vs GitHub mode comparison.
+ * OS quick-start switcher and the Local vs GitHub mode comparison. Tabs use
+ * roving focus: Left/Right moves selection, Enter/Space selects.
  */
 export function QuickLaunch() {
   const [platform, setPlatform] = useState<PlatformId>('windows');
+  const tabRefs = useRef<Record<PlatformId, HTMLButtonElement | null>>({
+    windows: null,
+    macos: null,
+    linux: null,
+  });
   const current = PLATFORMS.find((item) => item.id === platform) ?? PLATFORMS[0];
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const keys = ['ArrowRight', 'ArrowLeft', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    let next = index;
+    if (event.key === 'ArrowRight') next = (index + 1) % PLATFORMS.length;
+    if (event.key === 'ArrowLeft') next = (index - 1 + PLATFORMS.length) % PLATFORMS.length;
+    if (event.key === 'Home') next = 0;
+    if (event.key === 'End') next = PLATFORMS.length - 1;
+    const id = PLATFORMS[next].id;
+    setPlatform(id);
+    tabRefs.current[id]?.focus();
+  };
 
   return (
     <div className="grid gap-y-7 lg:grid-cols-2 lg:divide-x lg:divide-border">
@@ -68,20 +90,27 @@ export function QuickLaunch() {
           aria-label="Operating system"
           className="mt-3 flex flex-wrap gap-1.5"
         >
-          {PLATFORMS.map((item) => {
+          {PLATFORMS.map((item, index) => {
             const Icon = item.icon;
             const active = item.id === platform;
             return (
               <button
                 key={item.id}
+                ref={(node) => {
+                  tabRefs.current[item.id] = node;
+                }}
                 type="button"
                 role="tab"
+                id={`platform-tab-${item.id}`}
                 aria-selected={active}
+                aria-controls="platform-panel"
+                tabIndex={active ? 0 : -1}
                 onClick={() => setPlatform(item.id)}
-                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 ${
+                onKeyDown={(event) => onTabKeyDown(event, index)}
+                className={`docs-focus inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] transition-colors duration-150 ${
                   active
-                    ? 'border-brand/40 bg-brand/10 text-brand-solid'
-                    : 'border-border text-muted-foreground hover:text-foreground'
+                    ? 'border-brand bg-[var(--docs-accent-soft)] font-semibold text-brand'
+                    : 'border-[var(--docs-border-strong)] text-muted-foreground hover:bg-[var(--docs-hover)] hover:text-foreground active:bg-[var(--docs-accent-soft)]'
                 }`}
               >
                 <Icon size={13} aria-hidden="true" />
@@ -90,9 +119,16 @@ export function QuickLaunch() {
             );
           })}
         </div>
-        <div className="mt-3 rounded-xl bg-[#f8fafc] p-3 dark:bg-[#0b2447]">
-          <code className="block overflow-x-auto whitespace-nowrap font-mono text-[13px] font-semibold text-foreground">
-            <span aria-hidden="true" className="mr-1.5 select-none text-brand">$</span>
+        <div
+          id="platform-panel"
+          role="tabpanel"
+          aria-labelledby={`platform-tab-${current.id}`}
+          className="mt-3 rounded-xl border border-border bg-[var(--docs-code-bg)] p-3"
+        >
+          <code className="block overflow-x-auto whitespace-nowrap font-mono text-[13px] font-semibold text-[var(--docs-code-fg)]">
+            <span aria-hidden="true" className="mr-1.5 select-none text-brand">
+              {current.prompt}
+            </span>
             {current.command}
           </code>
           <p className="mt-1.5 font-mono text-[12px] text-muted-foreground">
@@ -106,9 +142,9 @@ export function QuickLaunch() {
         </p>
         <Link
           href="/docs/launcher-reference"
-          className="mt-3 inline-flex text-[13px] font-semibold text-brand transition-colors hover:underline"
+          className="docs-focus mt-3 inline-flex rounded-sm text-[13px] font-semibold text-brand transition-colors hover:underline active:text-[var(--docs-accent-solid)]"
         >
-          Launcher reference →
+          Launcher reference
         </Link>
       </section>
 
@@ -122,7 +158,10 @@ export function QuickLaunch() {
         <div className="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-2">
           {MODES.map((mode) => (
             <div key={mode.title}>
-              <Link href={mode.href} className="font-heading text-[13px] font-semibold tracking-tight text-brand hover:underline">
+              <Link
+                href={mode.href}
+                className="docs-focus rounded-sm font-heading text-[13px] font-semibold tracking-tight text-brand hover:underline active:text-[var(--docs-accent-solid)]"
+              >
                 {mode.title}
               </Link>
               <ul className="mt-2 space-y-1.5 text-[13px] leading-relaxed text-muted-foreground">

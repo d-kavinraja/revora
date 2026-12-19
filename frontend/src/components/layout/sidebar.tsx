@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useRouter } from 'next/navigation';
-import { LayoutGridIcon, FolderIcon, ClipboardIcon, KeyIcon, GlobeIcon, ChartBarIcon, ActivityIcon, GitBranchIcon, LogoutIcon, MenuIcon, XIcon, TrendingUpIcon, BookOpenIcon, ZapIcon, MessageCircleIcon, ShieldCheckIcon, BoxIcon } from '@animateicons/react/lucide';
+import { LayoutGridIcon, FolderIcon, ClipboardIcon, KeyIcon, GlobeIcon, ChartBarIcon, ActivityIcon, GitBranchIcon, LogoutIcon, MenuIcon, XIcon, TrendingUpIcon, BookOpenIcon, SettingsIcon, ZapIcon, MessageCircleIcon, ShieldCheckIcon, BoxIcon } from '@animateicons/react/lucide';
 import { ArrowRight, HardDrive } from 'lucide-react';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { useEffect, useRef, useState } from 'react';
@@ -31,7 +31,7 @@ const navLinks: NavLink[] = [
   { href: '/usage', label: 'Usage', icon: ChartBarIcon, feature: 'usage' },
   { href: '/analytics', label: 'Analytics', icon: TrendingUpIcon, feature: 'analytics' },
   { href: '/chat', label: 'Chat', icon: MessageCircleIcon, feature: 'chat' },
-  { href: '/guide', label: 'Setup guide', icon: BookOpenIcon, feature: 'guide' },
+  { href: '/guide', label: 'Setup guide', icon: SettingsIcon, feature: 'guide' },
   // External documentation site: the same entry in GitHub and local modes.
   { href: DOCS_URL, label: 'Docs', icon: BookOpenIcon },
 ];
@@ -346,9 +346,12 @@ export function Sidebar() {
             // upgrade path to GitHub stays one click away.
             <div data-local-workspace-badge className="mb-2 rounded-lg border border-border bg-surface-2/60 px-2.5 py-2">
               <div className={`flex items-center gap-2 ${collapsed ? 'justify-center' : ''}`}>
+                {/* A 28px tile inset inside a 12px-radius badge reads as a pill
+                    unless its own radius is the nested value:
+                    12px outer - 7.6px inset ~= 4.4px. */}
                 <span
                   aria-hidden="true"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4.4px] bg-brand/10 text-brand"
                 >
                   <HardDrive size={14} />
                 </span>

@@ -4,8 +4,17 @@ All secrets are required via environment variables.
 No hardcoded defaults for security-sensitive values.
 """
 
+from pathlib import Path
+
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# ``backend/.env``, resolved from this file rather than from the process working
+# directory. Launchers, Alembic and ``python -m app`` are started from different
+# directories; a relative env_file made the backend silently use a different
+# (or no) configuration depending on where it was launched from.
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE = BACKEND_ROOT / ".env"
 
 
 def _kllm_gcp_config_defaults() -> tuple[str, str | None]:
@@ -249,7 +258,11 @@ class Settings(BaseSettings):
     )
     LOCAL_REPO_ROOTS: str = Field(
         default="",
-        description="Comma-separated absolute directories that local repositories must live under",
+        description=(
+            "Comma-separated directories that local repositories must live under. "
+            "Each entry may be absolute or use ~ / $HOME / %USERPROFILE% "
+            "expansion, resolved on the host running the backend."
+        ),
     )
     LOCAL_REPO_ALLOW_UNC: bool = Field(
         default=False,
@@ -491,7 +504,7 @@ class Settings(BaseSettings):
     )
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(ENV_FILE),
         env_file_encoding="utf-8",
         extra="ignore",
     )

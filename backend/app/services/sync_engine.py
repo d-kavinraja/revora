@@ -56,9 +56,9 @@ from app.services.installation_lifecycle import (
     ACTIVE as LIFECYCLE_ACTIVE,
 )
 from app.services.installation_lifecycle import (
-    app_id_matches,
     can_attempt_token,
     clear_auth_state,
+    is_app_mismatch,
     mark_configuration_error,
     mark_inaccessible,
     mark_reauthorization_required,
@@ -66,6 +66,7 @@ from app.services.installation_lifecycle import (
     metadata_recheck_due,
     record_auth_failure,
     record_auth_success,
+    refresh_installation_from_github,
 )
 
 logger = logging.getLogger(__name__)
@@ -235,8 +236,13 @@ async def sync_repositories_once(
             try:
                 async with db.begin_nested():
                     # App identity gate: a row owned by another App must never
-                    # receive a token request from this process.
-                    if not app_id_matches(inst):
+                    # receive a token request from this process. Legacy rows
+                    # with no recorded app_id are NOT gated here: they fall
+                    # through to the metadata probe below, which backfills the
+                    # real app_id (or proves a genuine mismatch). Gating them
+                    # here marked them configuration_error permanently, because
+                    # no later pass could ever re-probe them.
+                    if is_app_mismatch(inst):
                         mark_configuration_error(inst, now=now)
                         inst.lifecycle_status = "configuration_error"
                         inst.last_auth_error_category = "app_mismatch"
@@ -253,55 +259,17 @@ async def sync_repositories_once(
                             if not metadata_recheck_due(inst, now):
                                 skipped = True
                             else:
-                                try:
-                                    gh_inst = await github_app_auth.get_installation(
-                                        inst.installation_id
-                                    )
-                                except GitHubAuthError as exc:
-                                    record_auth_failure(
-                                        inst,
-                                        exc.category,
-                                        status_code=exc.status_code,
-                                        retry_after=exc.retry_after,
-                                        now=now,
-                                    )
+                                # Shared with the rerun recheck path so both
+                                # recovery routes classify outcomes identically
+                                # (backfill, mismatch, suspension, permissions).
+                                recovered, probe_error = (
+                                    await refresh_installation_from_github(inst)
+                                )
+                                if not recovered:
                                     skipped = True
-                                    inst_ok = False
-                                    inst_error = exc.message
-                                    gh_inst = None
-                                else:
-                                    if gh_inst is None:
-                                        mark_inaccessible(inst, now=now)
-                                        skipped = True
-                                    else:
-                                        suspended = gh_inst.get("suspended_at")
-                                        inst.suspended_at = (
-                                            datetime.fromisoformat(str(suspended))
-                                            if suspended
-                                            else None
-                                        )
-                                        gh_perms = gh_inst.get("permissions") or {}
-                                        if gh_perms:
-                                            inst.permissions = gh_perms
-                                        inst.permissions_ok = _has_required_permissions(
-                                            inst.permissions, inst.suspended_at
-                                        )
-                                        payload_app_id = gh_inst.get("app_id")
-                                        if payload_app_id is not None:
-                                            inst.app_id = int(payload_app_id)
-                                        if inst.permissions_ok and inst.suspended_at is None:
-                                            clear_auth_state(inst, now=now)
-                                            record_auth_success(
-                                                inst,
-                                                app_id=inst.app_id or settings.GITHUB_APP_ID,
-                                                now=now,
-                                            )
-                                        elif inst.suspended_at is not None:
-                                            mark_suspended(inst, now=now)
-                                            skipped = True
-                                        else:
-                                            mark_reauthorization_required(inst, now=now)
-                                            skipped = True
+                                    if probe_error:
+                                        inst_ok = False
+                                        inst_error = probe_error
 
                         if skipped:
                             pass
@@ -1056,13 +1024,25 @@ async def _run_sync_pass_locked(
     advisory locks (e.g. SQLite test databases).
     """
     async with AsyncSessionLocal() as lock_db:
+        from app.db.session import supports_advisory_locks
+
+        if not supports_advisory_locks(lock_db):
+            # SQLite and other backends have no advisory locks. Issuing the
+            # PostgreSQL function there raises, and the failed statement leaves
+            # the session unusable for the rest of the block, so the lock is
+            # skipped before any statement is sent.
+            return await _run_sync_pass(reason, user_id)
         try:
             locked = await lock_db.scalar(
                 text("SELECT pg_try_advisory_lock(:key)"),
                 {"key": FULL_PASS_ADVISORY_LOCK_KEY},
             )
         except Exception:
-            # Non-Postgres backend (tests) — run without the lock.
+            # Unknown backend: run without the lock rather than skipping a pass.
+            try:
+                await lock_db.rollback()
+            except Exception:  # pragma: no cover - defensive
+                pass
             return await _run_sync_pass(reason, user_id)
         if not locked:
             logger.info("Sync pass skipped — another worker holds the full-pass advisory lock")

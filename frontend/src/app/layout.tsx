@@ -95,17 +95,21 @@ export const viewport: Viewport = {
   initialScale: 1,
   colorScheme: "light dark",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#0b0b12" },
+    { media: "(prefers-color-scheme: light)", color: "#f4f6fb" },
+    { media: "(prefers-color-scheme: dark)", color: "#0a1020" },
   ],
 };
 
 // Runs synchronously at the top of <body>, before first paint. It mirrors ThemeProvider's
-// resolution (stored Zustand value, default dark, /admin uses its own key) so the
-// theme class is on <html> from the first frame instead of after rehydration.
+// resolution (stored Zustand value, else the OS preference, else dark; /admin uses its
+// own key) so the theme class is on <html> from the first frame instead of after
+// rehydration. It also keeps <meta name="theme-color"> in step with the resolved theme.
 const THEME_BOOT_SCRIPT = `(function () {
-  var theme = "dark";
-  var isAdmin = location.pathname.indexOf("/admin") === 0;
+  var isAdmin = location.pathname.indexOf("/admin") === 0 ||
+    location.pathname.indexOf("/setup") === 0;
+  var prefersLight = false;
+  try { prefersLight = window.matchMedia("(prefers-color-scheme: light)").matches; } catch (e) {}
+  var theme = prefersLight ? "light" : "dark";
   try {
     var raw = localStorage.getItem(isAdmin ? "revora-admin-theme" : "revora-theme");
     if (raw) {
@@ -118,6 +122,16 @@ const THEME_BOOT_SCRIPT = `(function () {
   var root = document.documentElement;
   root.classList.add(isAdmin ? "admin-" + theme : theme);
   root.style.colorScheme = theme;
+  var isDocs = location.pathname.indexOf("/docs") === 0;
+  var colors = isDocs
+    ? { light: "#f4f6fb", dark: "#0a1020" }
+    : { light: "#ffffff", dark: "#0b0b12" };
+  var metas = document.querySelectorAll('meta[name="theme-color"]');
+  for (var i = 0; i < metas.length; i++) {
+    var media = metas[i].getAttribute("media") || "";
+    if (media.indexOf("dark") !== -1) metas[i].setAttribute("content", colors.dark);
+    else metas[i].setAttribute("content", colors.light);
+  }
 })();`;
 
 export default function RootLayout({

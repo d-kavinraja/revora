@@ -263,7 +263,7 @@ function LocalRepoCard({
 
         {/* Assigned AI Model Pill */}
         {assignedModel && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-brand/10 text-brand border border-brand/20 self-start max-w-full truncate">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-brand/10 text-brand-hover border border-brand/20 self-start max-w-full truncate">
             {assignedProvider && (
               <ProviderIcon slug={assignedProvider} size={12} />
             )}
@@ -668,7 +668,7 @@ export default function LocalRepositoriesPage() {
           title="Local Repositories"
           support="Review changes in a checkout on this host — nothing is pushed."
           icon={
-            <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
               This host only
             </span>
           }
@@ -810,7 +810,7 @@ export default function LocalRepositoriesPage() {
             )}
 
             <div className="mt-4 flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
+              <p className="text-xs leading-relaxed text-muted-foreground">
                 Paste an absolute path or click Browse to choose a folder inside
                 allowed host roots.
               </p>

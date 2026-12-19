@@ -1,6 +1,7 @@
 """Worker process for the review job queue."""
 
 import asyncio
+import json
 import logging
 import signal
 import uuid
@@ -63,6 +64,28 @@ def _handle_shutdown(signum, frame):
     global _shutdown
     logger.info(f"Worker {_worker_id} received shutdown signal {signum}")
     _shutdown = True
+
+
+def _coerce_job_payload(raw: Any) -> dict[str, Any]:
+    """Return a job payload as a dict regardless of storage backend.
+
+    Jobs are claimed with raw ``text()`` SQL, which bypasses ORM type
+    processing: PostgreSQL JSONB comes back as a dict, but the same column
+    on SQLite comes back as JSON text. Every consumer assumes a dict, so
+    normalize once here (claim row, ``process_job``, local execution).
+    Unparseable or non-object payloads become ``{}``: the job then fails
+    with its real missing-configuration error instead of an opaque
+    ``'str' object has no attribute 'get'``.
+    """
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
 
 
 def _extract_review_id(job) -> str | None:
@@ -226,7 +249,7 @@ async def _execute_local_review(job_row) -> bool:
     from app.services.review_execution_service import mark_execution_running
 
     job_id = job_row[0]
-    payload = job_row[5] or {}
+    payload = _coerce_job_payload(job_row[5])
     local = payload.get("_local") or {}
     review_id_s = local.get("review_id") or _extract_review_id(job_row)
     execution_id_s = local.get("execution_id")
@@ -491,6 +514,38 @@ async def _resolve_execution_selection(db, current_execution, user_id, db_repo):
     return selection
 
 
+async def _load_snapshot_diff(payload: dict, head_sha: str) -> str | None:
+    """Verified stored diff for a snapshot rerun job, or None to go live.
+
+    The job payload only carries execution identity + digest expectations;
+    the diff itself is read from the referenced execution row and trusted
+    only when its commit identity matches this job's head SHA and its
+    decrypted content still matches the recorded digest. Any mismatch
+    returns None so the caller falls back to the live GitHub path.
+    """
+    import uuid as _uuid
+
+    snap = payload.get("_snapshot") or {}
+    execution_id = snap.get("execution_id")
+    expected_digest = snap.get("diff_digest")
+    if not execution_id or snap.get("commit_sha") != head_sha:
+        return None
+    try:
+        execution_uuid = _uuid.UUID(str(execution_id))
+    except ValueError:
+        return None
+    from app.models.execution import ReviewExecution
+    from app.services.review_execution_service import stored_diff_text
+
+    async with AsyncSessionLocal() as db:
+        execution = await db.get(ReviewExecution, execution_uuid)
+        if execution is None or execution.commit_sha != head_sha:
+            return None
+        if expected_digest and execution.diff_digest != expected_digest:
+            return None
+        return stored_diff_text(execution)
+
+
 async def process_job(job_row) -> bool:
     """Process a single review job by invoking the orchestrator pipeline.
 
@@ -501,7 +556,10 @@ async def process_job(job_row) -> bool:
         True if job completed successfully, False otherwise.
     """
     job_id = job_row[0]
-    payload = job_row[5]
+    payload = _coerce_job_payload(job_row[5])
+    if payload is not job_row[5]:
+        # Hand the normalized payload downstream (local execution re-reads it).
+        job_row = (*job_row[:5], payload, *job_row[6:])
 
     logger.info(f"Worker {_worker_id} processing job {job_id}")
 
@@ -535,20 +593,41 @@ async def process_job(job_row) -> bool:
         if not installation_id:
             raise ValueError(f"Missing installation_id in payload for job {job_id}")
 
-        # Get installation token. Fail closed: a missing local installation
-        # row is just as untrusted as a suspended one — never fall through to
-        # a token request for unknown installations.
-        async with AsyncSessionLocal() as install_db:
-            await require_attemptable_installation(install_db, installation_id)
-        try:
-            token = await github_app_auth.get_installation_token(installation_id)
-        except GitHubAuthError as exc:
-            raise RuntimeError(
-                f"GitHub installation {installation_id} authentication failed: {exc.category}"
-            ) from exc
+        # Snapshot rerun: a prior execution stored its verified diff for this
+        # exact commit. Review that change set locally; a live token is then
+        # best-effort (clone/check-run enrichment), never a hard dependency.
+        # Without a verified snapshot the live path below stays fail-closed.
+        snapshot_diff = await _load_snapshot_diff(payload, head_sha)
+        token = None
+        pipeline_installation_id = installation_id
+        if snapshot_diff is not None:
+            try:
+                async with AsyncSessionLocal() as install_db:
+                    await require_attemptable_installation(install_db, installation_id)
+                token = await github_app_auth.get_installation_token(installation_id)
+            except Exception as exc:
+                logger.warning(
+                    f"Snapshot rerun for job {job_id}: live GitHub access "
+                    f"unavailable ({exc}); reviewing the stored diff only"
+                )
+                token = None
+                pipeline_installation_id = None
+            diff_content = snapshot_diff
+        else:
+            # Get installation token. Fail closed: a missing local installation
+            # row is just as untrusted as a suspended one — never fall through to
+            # a token request for unknown installations.
+            async with AsyncSessionLocal() as install_db:
+                await require_attemptable_installation(install_db, installation_id)
+            try:
+                token = await github_app_auth.get_installation_token(installation_id)
+            except GitHubAuthError as exc:
+                raise RuntimeError(
+                    f"GitHub installation {installation_id} authentication failed: {exc.category}"
+                ) from exc
 
-        # Get diff content
-        diff_content = await get_pr_diff(owner, repo_name, pr_number, token)
+            # Get diff content
+            diff_content = await get_pr_diff(owner, repo_name, pr_number, token)
 
         # Re-check job status: the user may have cancelled this job while the
         # diff was being fetched (the claim → execution window spans seconds).
@@ -593,6 +672,25 @@ async def process_job(job_row) -> bool:
         fallback_routes = None
         async with AsyncSessionLocal() as db:
             current_execution = await get_latest_execution(db, db_review.id)
+            # Retain the exact diff this execution reviews so a later rerun
+            # can reuse it without live GitHub access. Best-effort: storage
+            # failure (or an oversized diff) never fails the review itself.
+            if snapshot_diff is None and current_execution is not None:
+                try:
+                    from app.services.review_execution_service import (
+                        attach_diff_snapshot,
+                    )
+
+                    if await attach_diff_snapshot(db, current_execution.id, diff_content):
+                        await db.commit()
+                except Exception as snap_exc:
+                    logger.warning(
+                        f"Failed to store diff snapshot for review {db_review.id}: {snap_exc}"
+                    )
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
             selection = await _resolve_execution_selection(
                 db, current_execution, user_id, db_repo
             )
@@ -653,10 +751,12 @@ async def process_job(job_row) -> bool:
             )
             logger.warning(f"MODE 3: No AI config for job {job_id}. PR #{pr_number}")
             try:
+                if pipeline_installation_id is None:
+                    raise RuntimeError("no live GitHub access (stored-diff rerun)")
                 from app.github.client import GitHubClient
 
                 check_run = await GitHubClient().create_check_run(
-                    installation_id=installation_id,
+                    installation_id=pipeline_installation_id,
                     owner=owner,
                     repo=repo_name,
                     name="Revora AI Review",
@@ -749,10 +849,13 @@ async def process_job(job_row) -> bool:
                 pass
             return False
 
-        # Execute the full pipeline with immutable execution context
+        # Execute the full pipeline with immutable execution context. On a
+        # snapshot rerun without live access, pipeline_installation_id is
+        # None: check-run creation and PR publishing are skipped gracefully
+        # and the result persists locally, exactly like a Local Review.
         result = await review_pipeline.execute(
             review_id=db_review.id,
-            installation_id=installation_id,
+            installation_id=pipeline_installation_id,
             owner=owner,
             repo_name=repo_name,
             pr_number=pr_number,
@@ -1253,6 +1356,9 @@ async def _claim_next_job_locked(session) -> tuple | None:
         return None
 
     # Raw text() returns UUIDs as hex strings; coerce for the UUID column.
+    # The JSONB payload likewise arrives as a dict on PostgreSQL but as
+    # JSON text on SQLite — normalize it here, at the claim boundary, so
+    # every downstream consumer sees one shape (see _coerce_job_payload).
     claimed_id = job_row[0]
     if isinstance(claimed_id, str):
         claimed_id = uuid.UUID(claimed_id)
@@ -1260,6 +1366,8 @@ async def _claim_next_job_locked(session) -> tuple | None:
     normalized[0] = claimed_id
     if normalized[1] is not None and isinstance(normalized[1], str):
         normalized[1] = uuid.UUID(normalized[1])
+    if len(normalized) > 5:
+        normalized[5] = _coerce_job_payload(normalized[5])
     job_row = tuple(normalized)
 
     await session.execute(

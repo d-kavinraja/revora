@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.storage import json_pg_migrate, storage_state
 from app.storage.storage_state import StorageMode
@@ -46,47 +46,61 @@ def migration_required() -> bool:
 
 
 async def run_startup_transition(session_factory) -> StorageMode:
-    """Decide the storage mode, and upgrade JSON → PostgreSQL when due.
+    """Decide the storage mode, and copy the local database into PostgreSQL.
 
-    Called once from the application lifespan, after the database engine is
-    usable. Never raises: a failed upgrade must not stop the app from booting,
-    because PostgreSQL itself is fine — only the copy of the old JSON data is
-    unfinished, and the next start retries it.
+    Called once from the application lifespan, before any worker starts, so no
+    application write can race the transition.
+
+    The copy is **relational**: it reads the embedded SQLite database, which is
+    what the application actually writes. It used to run over the JSON mirror
+    documents instead, and that mirror is only produced by a *previous*
+    PostgreSQL export - so a review created after that export never reached
+    PostgreSQL, and whole tables (review executions, findings, review jobs, local
+    review snapshots) have no mirror at all. See
+    :func:`app.storage.json_pg_migrate.migrate_sqlite_to_postgres`.
+
+    ``source_wins`` reconciliation means a newer local row is rewritten into
+    PostgreSQL, while a destination row that is *newer* is kept and reported.
+    A row that cannot be ordered by timestamp stops the transition instead of
+    being dropped.
+
+    Never raises: a failure must not stop the app from booting on the source
+    database, which stays authoritative and is retried on the next start.
     """
     mode = refresh_mode()
 
     if mode.mode == storage_state.MODE_MIGRATION_REQUIRED:
         logger.warning(
             "PostgreSQL was configured previously and DATABASE_URL is now empty; "
-            "local JSON storage is blocked until the migration is completed."
+            "local storage is blocked until the migration is completed."
         )
         return mode
 
     if mode.mode == storage_state.MODE_POSTGRES and mode.needs_upgrade:
-        # First transition gets a pre-upgrade snapshot; later boots are just a
-        # sync of the telemetry that keeps landing in JSON, so no new backup.
-        first_time = mode.previous_backend != storage_state.BACKEND_POSTGRES
         logger.info(
-            "Local JSON records found; %s PostgreSQL",
-            "upgrading them into" if first_time else "syncing them with",
+            "The local database has records PostgreSQL has not verified; "
+            "migrating SQLite -> PostgreSQL before serving traffic."
         )
         try:
-            async with session_factory() as session:
-                result = await json_pg_migrate.export_to_postgres(session, backup=first_time)
-        except Exception:  # pragma: no cover - defensive: startup must survive
-            logger.exception("JSON → PostgreSQL upgrade failed; will retry on next start")
-            return mode
-        if result.counts:
-            storage_state.record_transition(
-                backend=storage_state.BACKEND_POSTGRES,
-                transition="json->postgres",
-                url=storage_state.configured_database_url(),
+            result = await _migrate_sqlite_into_postgres_under_lock()
+        except Exception:
+            logger.exception(
+                "SQLite → PostgreSQL transition failed. The local database is "
+                "still authoritative and nothing was removed; the next start "
+                "retries it."
             )
-            # Remember exactly which JSON contents PostgreSQL now holds, so the
-            # next boot only syncs when new telemetry has actually arrived.
-            storage_state.mark_json_synced()
-            logger.info("Upgrade finished: %s", result.counts)
-            mode = refresh_mode()
+            return mode
+        if result.relational is not None:
+            logger.info(
+                "Transition finished: %s inserted, %s updated, %s kept (newer "
+                "destination), %s unresolved",
+                result.relational.get("inserted_total"),
+                result.relational.get("updated_total"),
+                result.relational.get("destination_newer_total"),
+                result.relational.get("unresolved_total"),
+            )
+        mode = refresh_mode()
+        await rebuild_engine()
 
     elif mode.mode == storage_state.MODE_POSTGRES and not mode.needs_upgrade:
         # Remember the backend even when there was nothing to move, so a later
@@ -103,12 +117,66 @@ async def run_startup_transition(session_factory) -> StorageMode:
     return mode
 
 
+async def _migrate_sqlite_into_postgres_under_lock() -> json_pg_migrate.MigrationResult:
+    """Run the SQLite → PostgreSQL copy while holding the migration lock.
+
+    Two API/worker containers booting at the same time must not migrate the same
+    pair of databases concurrently. The lock is a PostgreSQL session-level
+    advisory lock (the same one Alembic uses), so a second process waits, then
+    finds nothing left to do because the state marker was updated.
+    """
+
+    from app.db.migration_lock import acquire_migration_lock, release_migration_lock
+
+    url = storage_state.configured_database_url()
+    holder = create_async_engine(url, pool_pre_ping=True)
+    try:
+        async with holder.connect() as connection:
+            locked = await acquire_migration_lock(connection)
+            try:
+                # Re-read the marker: another process may have completed the
+                # transition while this one waited for the lock.
+                if not storage_state.sqlite_needs_sync():
+                    logger.info(
+                        "Local database already copied by another process; "
+                        "skipping the transition."
+                    )
+                    return json_pg_migrate.MigrationResult(
+                        direction="sqlite->postgres", counts={}
+                    )
+                return await json_pg_migrate.migrate_sqlite_to_postgres(
+                    conflict_policy="source_wins"
+                )
+            finally:
+                if locked:
+                    await release_migration_lock(connection)
+    finally:
+        await holder.dispose()
+
+
 async def migrate_from_postgres(url: str, session: AsyncSession | None = None) -> json_pg_migrate.MigrationResult:
     """Run the PostgreSQL → JSON export and flip the mode on success.
 
     On failure the mode stays ``migration_required`` and the exception message
     is already sanitized by the caller (see the storage endpoint).
+
+    The engine is disposed afterwards: the cached engine points at whatever
+    was opened at startup, so a transition without this would leave the process
+    reading the previous backend until the next restart.
     """
     result = await json_pg_migrate.import_from_postgres(url)
     set_mode(refresh_mode())
+    await rebuild_engine()
     return result
+
+
+async def rebuild_engine() -> None:
+    """Drop the cached engine so the next request re-resolves the backend."""
+    from app.db import session as db_session
+
+    await db_session.dispose_engine()
+    try:
+        await db_session.get_engine_and_sessionmaker()
+    except Exception:  # pragma: no cover - the next request will retry
+        logger.warning("Could not reopen the database engine after the switch", exc_info=True)
+    await db_session.refresh_schema_state()

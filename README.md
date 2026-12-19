@@ -19,10 +19,11 @@
 
   <p>
     <a href="#quick-start">Quick start</a> ·
+    <a href="#first-run-and-administration">First run</a> ·
     <a href="#github-app-setup">GitHub App setup</a> ·
     <a href="#ai-providers--models">AI providers</a> ·
     <a href="#architecture">Architecture</a> ·
-    <a href="docs/">Docs</a>
+    <a href="docs/README.md">Docs</a>
   </p>
 </div>
 
@@ -35,8 +36,10 @@
 - [Architecture](#architecture)
 - [Technology stack](#technology-stack)
 - [Quick start](#quick-start)
+- [First run and administration](#first-run-and-administration)
 - [GitHub App setup](#github-app-setup)
 - [Configuration](#configuration)
+- [Storage and migrations](#storage-and-migrations)
 - [AI providers & models](#ai-providers--models)
 - [Chat](#chat)
 - [Review lifecycle & history](#review-lifecycle--history)
@@ -90,8 +93,8 @@ there is no Revora-hosted quota and no silent model switching.
 
 ### 🛠 Platform
 
-- **Review lifecycle** — cancel running reviews; rerun, retry or restart completed ones; inspect per-review history and stage timelines.
-- **Admin console** (`/admin`) — users, repositories, reviews, providers, keys, models, kLLM, kLLM Cloud, chat modes, installations, maintenance, usage analytics, announcements and an audit log.
+- **Review lifecycle** — cancel running reviews; rerun, retry or restart completed ones; inspect per-review history and stage timelines. One review row per pull request, one execution row per run.
+- **Admin console** (`/admin`) — users, repositories, reviews, providers, keys, models, kLLM, kLLM Cloud, chat modes, installations, maintenance, usage analytics, announcements, environment editor and an audit log.
 - **Feature flags** — live toggles for Chat, Reviews, usage/analytics, guide and more; flips apply immediately with no redeploy and never delete stored data.
 - **Unified repository sources** — GitHub App repositories and host-local filesystem checkouts share one repository model, owner scoping, and review history. Local access is opt-in, path-confined, read-only, and disabled in Cloud.
 - **OpenAI-compatible endpoints** — BYOK credentials can target a custom `base_url` (LAN Ollama, a gateway, or another OpenAI-compatible server) with deployment-aware SSRF and private-network policy.
@@ -155,9 +158,11 @@ atomic job claiming, so multiple backend processes are safe.
 
 ## Quick start
 
-**Prerequisites:** Python 3.11+ · Node.js 22.18+ (24 recommended) · Docker & Docker Compose · a [GitHub App](#github-app-setup) (~10 min). AI provider keys are added in the app after launch (Settings → Providers and API keys); you do not need to prepare them before starting.
-
-### Setup guides
+**Prerequisites:** Python 3.11+ · Node.js 22.18+ (24 recommended) · git. Docker is only needed
+for the Compose path; PostgreSQL and Redis are optional. A GitHub App is only needed for
+automated PR reviews — local-only mode works without one. AI provider keys are added in the app
+after launch (**Settings → Providers** and **Settings → API keys**); you do not need to prepare
+them before starting.
 
 Two short animated walkthroughs, one per way of running Revora:
 
@@ -174,7 +179,8 @@ reviewing.
 Revora has two supported setup paths. They read **different** env files on purpose:
 
 - **Docker Compose** reads the project-root `.env` (for `${VAR}` interpolation and container env).
-- **No-Docker launchers** (`run.sh`, `run.ps1`, `run.bat`) read `backend/.env`; the launcher creates it from `backend/.env.example` on first run.
+- **No-Docker launchers** (`run.sh`, `run.ps1`, `run.bat`, `run.command`) read `backend/.env`; the
+  launcher creates it from `backend/.env.example` on first run.
 
 ### Option A — Docker Compose
 
@@ -185,7 +191,7 @@ cd revora
 # 1. Compose environment: database password, signing/encryption secrets, GitHub App
 cp compose.env.example .env
 
-# 2. Frontend config (OAuth Client ID and public URLs)
+# 2. Frontend config (server-only backend origin and public URLs)
 cp frontend/.env.example frontend/.env.local
 
 # 3. Edit .env and fill POSTGRES_PASSWORD, SECRET_KEY, JWT_SECRET_KEY,
@@ -207,37 +213,11 @@ cd revora
 # .\run.bat or .\run.ps1  on Windows
 ```
 
-The launcher creates `backend/.env` from `backend/.env.example` when missing, installs
-`backend/venv` and `frontend/node_modules` only if absent, runs migrations, and starts the backend
-on port `8000` and the UI on port `3000` (storage defaults to local SQLite/JSON).
-
-AI provider keys are added once the app is running (**Settings → Providers** and
-**Settings → API keys**) — they are not part of the pre-launch setup above, and no provider key is
-required to start either path.
-
-Then open `http://localhost:3000`, sign in with GitHub, install the app on a repository, and open
-a pull request — the first review lands as PR comments plus live progress in the dashboard.
-Auto-generated API docs live at `http://localhost:8000/docs` (development only).
-
-### One-command local stack (no Docker)
-
-No Docker, no database server, no manual steps: one launcher starts everything on
-**`http://localhost:3000`**, streams every stage as it happens, and stops both services
-cleanly on `Ctrl+C` (no orphaned processes, no locked ports).
-
-```bash
-# Linux / macOS
-./run.sh                # preflight + migrations + backend + frontend
-./run.sh --check        # steps 1-3 only: preflight and migrations, then exit
-./run.sh --no-browser   # do not open the web UI automatically
-```
-
-```powershell
-# Windows
-.\run.bat
-.\run.ps1 -Check
-.\run.ps1 -NoBrowser -Reload
-```
+The launcher is a supervisor, not an installer script. It creates `backend/.env` and
+`frontend/.env.local` from their templates when missing, generates the mandatory internal keys
+once, installs `backend/venv` and `frontend/node_modules` only if absent, prepares storage, and
+starts the backend on port `8000` and the UI on port `3000`. Storage defaults to local
+SQLite/JSON, so no database server is required.
 
 Per-OS prerequisites and start commands:
 
@@ -250,19 +230,44 @@ Per-OS prerequisites and start commands:
 If the shell refuses to run the script: `chmod +x run.sh run.command` (Linux/macOS) or
 `Set-ExecutionPolicy -Scope Process Bypass` for the current PowerShell window (Windows).
 
+Useful launcher flags:
+
+```bash
+./run.sh --check        # steps 1-3 only: preflight, storage and migrations, then exit
+./run.sh --no-browser   # do not open the web UI automatically
+./run.sh --no-anim      # skip the logo animation
+```
+
+```powershell
+.\run.ps1 -Check
+.\run.ps1 -NoBrowser -Reload
+.\run.ps1 -NoAnim
+```
+
 The launcher reports six steps as it runs: environment and runtimes, local workspace and
 storage, database migrations, background workers, the backend API on port `8000`, and the
 web UI on port `3000`. It then prints a ready summary with the web URL, the API docs URL and
-the local workspace path.
+the local workspace path. `run.sh --help` / `.\run.ps1 -Help` is authoritative; the full flag
+list is in [the CLI reference](docs/reference/cli.md).
 
 * **Zero-config storage** — with `DATABASE_URL` empty, data lives in
   `~/.revora/local-workspace` (override with `REVORA_LOCAL_DATA_DIR`) on the local filesystem
   plus an embedded SQLite database. Set `DATABASE_URL` in `backend/.env` to use PostgreSQL.
-* **Self-bootstrapping** — the launcher creates `backend/.env` from `backend/.env.example`
-  and installs `backend/venv` / `frontend/node_modules` only when they are missing.
+* **Self-bootstrapping** — the launcher creates `backend/.env` and `frontend/.env.local` from
+  their templates, appends template variables that a newer release added (existing values,
+  comments and custom variables are preserved), and installs `backend/venv` /
+  `frontend/node_modules` only when missing. On a genuinely fresh install it generates
+  `SECRET_KEY`, `JWT_SECRET_KEY` and `ENCRYPTION_KEY` once. If a key is missing on an existing
+  install it opens terminal-only recovery instead: the original `ENCRYPTION_KEY` is proven
+  against stored ciphertext (local SQLite or read-only PostgreSQL) before it is saved, and
+  replacing `JWT_SECRET_KEY` / `SECRET_KEY` requires explicit, default-No confirmation.
+* **Managed restart** — while the launcher supervises the stack, **System → Environment** in the
+  Admin Portal can restart it (stop → start → health check → report). The backend never restarts
+  itself, and an in-app restart never claims to control Docker containers: Compose reads the root
+  `.env`, so a change there needs `docker compose up -d --build`.
 * **Ports** — backend `8000`, frontend `3000` (`-BackendPort` / `-FrontendPort`, or
-  `REVORA_BACKEND_PORT` / `REVORA_FRONTEND_PORT`). An occupied port is reported with the
-  owning process instead of being silently reused; add `--force` (`-Force`) to stop it.
+  `REVORA_BACKEND_PORT` / `REVORA_FRONTEND_PORT`). A port left occupied by a previous run is
+  cleared before starting; the launcher never kills an unrelated process it did not start.
 * **Bind address** — `REVORA_BIND_HOST` (default `0.0.0.0`). Use `127.0.0.1` to keep the API
   reachable only from this machine.
 * **Logs** — `~/.revora/logs` (Windows: `%LOCALAPPDATA%\Revora\logs`), also streamed live
@@ -271,66 +276,45 @@ the local workspace path.
   output is piped or `NO_COLOR` is set; pass `--no-anim` (`-NoAnim`) to skip it on a terminal.
   `REVORA_COLOR_MODE` (`truecolor` / `256` / `16` / `none`) overrides colour detection.
 
-#### Where is my data stored?
+## First run and administration
 
-Revora starts with **no database server**. With `DATABASE_URL` empty it is local-first:
+A brand-new installation has **no account**. Until an administrator exists, the edge proxy sends
+every page route to `/setup`, where you choose a username, password, and confirmation. The account
+is created through the normal admin auth pipeline and signed in with the usual HttpOnly admin
+session cookie; the browser lands on **System → Environment**.
 
-| | Local-first (default) | PostgreSQL |
-|---|---|---|
-| Location | `REVORA_LOCAL_DATA_DIR` (default `~/.revora/local-workspace`; Windows `C:\Users\<you>\.revora\local-workspace`) | `DATABASE_URL` |
-| Records | Embedded SQLite database plus JSON documents (`repositories.json`, `reviews.json`, `users.json`, `settings.json`, `providers_and_keys.json`, `usage_events.json`) | Same records in PostgreSQL |
-| State | `storage_state.json` records the active backend | `storage_state.json` records the active backend |
-| Backups | `backups/` before every storage migration | `backups/` before every storage migration |
+- Setup is decided by the **database**, not by a file: no `admin_users` row means `required`; at
+  least one row means `complete` and the form is never rendered again. A stale completion marker
+  without an account reopens setup instead of locking you out.
+- The setup endpoint answers `409` once an administrator exists. It never recreates, resets, or
+  overwrites an account.
+- Administrators sign in at **`/admin/login`** — separate from end-user GitHub OAuth sign-in.
+- Local-first installs need no GitHub OAuth, GitHub App, AI provider key, kLLM credential,
+  PostgreSQL, or Redis to reach this point.
 
-Flow: the backend and worker write through one storage layer, so a review, its
-execution and its findings are persisted regardless of the backend. Setting
-`DATABASE_URL` later copies the local records into PostgreSQL (backup first);
-removing it makes the launcher ask for the previous URL instead of silently
-starting on empty data. See **Switching storage backends** below for the migration flow.
+If the password is lost, recovery is terminal-first. On the machine running Revora:
 
-The local workspace also holds the connected-checkout mirror, the usage log and
-`storage_state.json`. Never commit it.
-
-> [!TIP]
-> The launchers run without Docker, so PostgreSQL 15 + Redis 7 (and `docker-compose.prod.yml`
-> for production) remain optional. Both paths use the same backend and the same migrations.
-
-### Switching storage backends (JSON ⇄ PostgreSQL)
-
-Revora starts with **no database at all** and can move to PostgreSQL (or back) without losing
-data. Which backend is active lives in `~/.revora/local-workspace/storage_state.json`
-(`REVORA_LOCAL_DATA_DIR` overrides the directory) — it records the backend name and a
-**non-secret** fingerprint (`sha256(host:port/database)`), never a connection string.
-
-| Situation | What happens |
-|---|---|
-| No `DATABASE_URL`, never used PostgreSQL | Runs on local storage: JSON documents in `~/.revora/local-workspace` plus the embedded SQLite database. Nothing to install. |
-| `DATABASE_URL` added later | On the next start the launcher reports a pending upgrade, a backup is written to `backups/pre-pg-<timestamp>/`, and every local record (checkouts, model assignments, analysis runs, usage events, provider snapshot, users, repositories, reviews) is copied into PostgreSQL by id. Re-running is safe: writes are upserts. |
-| `DATABASE_URL` removed after using PostgreSQL | **The launcher stops at step 2**, before either server starts, and asks for the previous URL in the terminal (masked input). `/login`, `/local-repositories` and the dashboard show the same prompt if you get past it another way. |
-| Previous URL supplied | A read-only connection exports users, repositories, pull requests, reviews, comments, analysis runs, usage events and settings into local JSON, validates counts and referential integrity, writes `backups/pre-json-<timestamp>/`, then switches the state to `json`. The source database is never written to. |
-| Migration interrupted | Progress is in `migration_checkpoint.json`; re-running resumes from the last completed table with no duplicates. |
-
-**In the terminal** (`run.bat`, `run.ps1`, `./run.sh`, `run.command`) the sequence is:
-
-```
-   Revora will not start: your PostgreSQL data has not been exported yet
-   ...
-   Paste the previous PostgreSQL connection URL (input is hidden).
-   postgresql://user:password@host:5432/db >
+```bash
+cd backend
+python scripts/admin_cli.py recovery-token <username>
 ```
 
-Input is masked, the URL is piped to the migration CLI on **stdin** (never argv, never a
-log), and progress streams as each table is exported. `run.sh`/`run.ps1` stop with
-instructions instead of hanging when there is no terminal — under `--check`, in CI, or with
-piped stdin — unless `REVORA_STORAGE_URL` or `--storage-url-file PATH` supplies the URL.
-Run the migration by hand with
-`python -m app.storage.cli migrate-from-postgres --stdin`.
+The code is printed **once**, expires in 15 minutes, is stored only as a SHA-256 hash, and is
+consumed by **`/recover`** together with a new password. A successful recovery replaces the
+password hash, clears the lockout, deletes the code, and revokes every existing admin session.
+The recovery endpoint issues no cookie — sign in at `/admin/login` afterwards.
 
-Endpoints: `GET /api/v1/storage/status`, `POST /api/v1/storage/migrate-from-postgres`,
-`POST /api/v1/storage/migrate-to-postgres`. While a migration is outstanding every data route
-returns `503 MIGRATION_REQUIRED` (health, liveness and the storage routes stay reachable).
-Errors are sanitized: a driver message that quotes the DSN never reaches the browser, the logs
-or `storage_state.json`.
+Optional automation can seed the first administrator with `ADMIN_BOOTSTRAP_USERNAME` plus
+`ADMIN_BOOTSTRAP_PASSWORD` or `ADMIN_BOOTSTRAP_PASSWORD_HASH`; an existing account is never
+overwritten. The in-app form is preferred because it never puts a plaintext password in a file.
+
+Details: [first-run setup](docs/getting-started/first-run-setup.md) and
+[administrator recovery](docs/operations/admin-recovery.md).
+
+Open `http://localhost:3000`. For automated PR reviews, sign in with GitHub (optional; local mode
+needs no sign-in), install the app on a repository, and open a pull request — the first review
+lands as PR comments plus live progress in the dashboard. Auto-generated API docs live at
+`http://localhost:8000/docs` (development only).
 
 ## GitHub App setup
 
@@ -349,7 +333,7 @@ login uses the app's OAuth credentials.
    # then use: https://<ngrok-host>/api/v1/webhooks/github
    ```
 5. Install the app on the repositories you want reviewed.
-6. Copy the credentials into `backend/.env` (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`) and the Client ID into `frontend/.env.local` (`NEXT_PUBLIC_GITHUB_CLIENT_ID`), then restart.
+6. Put the credentials in `backend/.env` (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`), then restart. The frontend derives the OAuth callback from its own origin; it does not need the Client ID in `frontend/.env.local`.
 
 ## Configuration
 
@@ -365,9 +349,9 @@ required part of it: add them in the running app under **Settings → Providers*
 | `DATABASE_URL` | No | PostgreSQL URL. **Empty = local-first SQLite/JSON** under `REVORA_LOCAL_DATA_DIR`; under Compose it is overridden to the `db` service |
 | `REVORA_LOCAL_DATA_DIR` | No | Local workspace directory (default `~/.revora/local-workspace`) |
 | `POSTGRES_PASSWORD` | Compose | Project-root `.env` (see `compose.env.example`); must match the Compose `DATABASE_URL` credentials |
-| `SECRET_KEY`, `JWT_SECRET_KEY`, `ENCRYPTION_KEY` | Yes | Sessions, JWTs, and Fernet encryption of stored provider keys |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Yes | GitHub OAuth login |
-| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | Yes | Repo access, clone auth, webhook signature verification |
+| `SECRET_KEY`, `JWT_SECRET_KEY`, `ENCRYPTION_KEY` | Yes | Sessions, JWTs, and Fernet encryption of stored provider keys. Generated once on a genuinely fresh install; a missing key on an existing install requires terminal recovery (`python scripts/bootstrap_env.py --repair`), never silent replacement. `SECRET_KEY` is currently reserved: required by `Settings` but unused at runtime. Read-only in the Admin Portal (`backend/scripts/env_manager.py` rotates them) |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Only for GitHub login | GitHub OAuth login; local mode and the first-run admin setup do not need it |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | Only for GitHub reviews | Repo access, clone auth, webhook signature verification |
 | `CORS_ORIGINS` | Production | Explicit frontend origins (localhost ports are allowed automatically in development) |
 | `DEPLOYMENT_MODE` | No | `cloud`, `self_hosted` (default), or `local`; gates deployment-dependent capabilities |
 | `ALLOW_LOCAL_REPOSITORIES`, `LOCAL_REPO_ROOTS` | No | Opt in to host-local checkouts and confine them to comma-separated absolute roots |
@@ -382,7 +366,18 @@ Optional, off by default — enable only what you use:
 | kLLM (local inference) | `KLLM_ENABLED`, `KLLM_SERVER_URL`, `KLLM_GATEWAY_API_KEY` | [kLLM](https://github.com/d-kavinraja/kllm) runs on your machine (default `http://127.0.0.1:8080`); needs the flag **and** an admin enabling the seeded `kllm` provider. Loopback needs no gateway key. |
 | kLLM Cloud (managed relay) | `KLLM_CLOUD_ENABLED`, `KLLM_CLOUD_BASE_URL`, `KLLM_CLOUD_API_KEY`, cost/timeout tuning | Optional Revora-managed relay in front of a pool of kLLM backends; HTTPS-only base URL; models are administrator-approved, deny-by-default. Not required for local kLLM. |
 
-`backend/.env.example` is the source of truth for the full list (timeouts, concurrency, rate limits).
+`backend/.env.example` documents the keys a normal installation needs;
+`backend/app/core/config.py` is the authoritative list of every accepted name and
+default, including the advanced pool, worker, retention, and rate-limit settings
+the Admin Portal groups under **Advanced**. The complete reference is
+[docs/reference/environment-variables.md](docs/reference/environment-variables.md).
+
+Both files can be edited from **Admin Portal → System → Environment** instead of by hand: the
+page validates the whole file, keeps a timestamped backup, preserves comments, ordering and custom
+variables, masks secrets, and reports exactly what has to restart (or be rebuilt) before a change
+is live. Secret values are never sent back to the browser. The write path, the restart protocol and
+the operator CLI are documented in
+[docs/operations/environment-manager.md](docs/operations/environment-manager.md).
 
 Deployment modes, capability gates, local repository ownership, model endpoint
 rules, and review workspace behavior are documented in
@@ -392,10 +387,73 @@ rules, and review workspace behavior are documented in
 
 | Variable | Purpose |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | Backend base URL (`http://localhost:8000/api/v1` locally) |
-| `NEXT_PUBLIC_USE_API_PROXY` / `BACKEND_ORIGIN` | Same-origin `/api/v1` proxy (**default**; `BACKEND_ORIGIN` is server-only). Set `NEXT_PUBLIC_USE_API_PROXY=false` to opt into direct mode |
-| `NEXT_PUBLIC_GITHUB_CLIENT_ID` | Same OAuth Client ID as the backend setting |
+| `BACKEND_ORIGIN` | Server-only backend origin used by the Next rewrite and BFF routes (`http://127.0.0.1:8000` locally); never reaches browser JavaScript |
+| `NEXT_PUBLIC_USE_API_PROXY` | Same-origin `/api/v1` proxy (**default `true`**). Set `false` to opt into direct mode |
+| `NEXT_PUBLIC_API_URL` | Backend base URL used only when the proxy is disabled (`http://localhost:8000/api/v1` locally) |
 | `NEXT_PUBLIC_SITE_URL` | Public origin for canonical URLs / sitemap |
+| `NEXT_PUBLIC_DOCS_URL` | Where documentation links point (default `/docs`, the bundled in-app docs) |
+
+`NEXT_PUBLIC_*` values are inlined at build time: a development server picks them up on restart,
+but a production build needs `npm run build` again.
+
+## Storage and migrations
+
+Revora starts with **no database server**. With `DATABASE_URL` empty it is local-first; adding a
+PostgreSQL URL later moves the same records into PostgreSQL, and removing it moves them back.
+
+| | Local-first (default) | PostgreSQL |
+|---|---|---|
+| Location | `REVORA_LOCAL_DATA_DIR` (default `~/.revora/local-workspace`; Windows `C:\Users\<you>\.revora\local-workspace`) | `DATABASE_URL` |
+| Records | Embedded SQLite database plus JSON documents (`repositories.json`, `reviews.json`, `users.json`, `settings.json`, `providers_and_keys.json`, `usage_events.json`) | The same records in PostgreSQL tables |
+| Required services | None | PostgreSQL 15+ |
+| Redis | Optional | Optional |
+
+`storage_state.json` in the local workspace records the active backend (plus a non-secret
+`sha256(host:port/database)` fingerprint, never a connection string). The backend and worker write
+through one storage layer, so a review, its execution and its findings are persisted regardless of
+the backend. Backups are taken before every transition, and the local workspace must never be
+committed.
+
+| Situation | What happens |
+|---|---|
+| No `DATABASE_URL`, never used PostgreSQL | Runs on local storage: embedded SQLite plus the JSON mirror under `~/.revora/local-workspace`. Nothing to install. |
+| `DATABASE_URL` added later | On the next start the launcher backs up the local workspace (SQLite file, JSON documents, analysis runs, checksums), snapshots a non-empty PostgreSQL destination, then copies every relational table into PostgreSQL by primary key and verifies every row. Existing destination rows are **reconciled by `updated_at`, not blindly overwritten**; a differing row with no ordering timestamp stops the copy with `migration-conflicts.json` unless `--allow-unresolved` is passed. Only then is PostgreSQL recorded as the active backend. |
+| `DATABASE_URL` removed after using PostgreSQL | **The launcher stops at step 2**, before either server starts, and asks for the previous URL in the terminal (masked input). `/login`, `/local-repositories` and the dashboard show the same prompt if you get past it another way. |
+| Previous URL supplied | A read-only connection exports the JSON mirror **and restores every relational table** (users, administrators and the setup marker, repositories, pull requests, reviews, comments, chats, settings, analysis runs, usage, ...) into the same SQLite database the backend opens. Every row is verified before the state switches to `json`. The source database is never written to. |
+| Migration interrupted | Progress is in `migration_checkpoint.json`; re-running resumes from the last completed table with no duplicates. The pre-migration backup is kept. |
+
+Both directions keep primary keys, foreign keys, ownership, timestamps, JSON payloads and encrypted
+values. The `ENCRYPTION_KEY` in `backend/.env` must stay the same across a transition: the migration
+verifies that copied ciphertext can still be decrypted and refuses to switch backends otherwise.
+
+**In the terminal** (`run.bat`, `run.ps1`, `./run.sh`, `run.command`) the sequence is:
+
+```
+   Revora will not start: your PostgreSQL data has not been exported yet
+   ...
+   Paste the previous PostgreSQL connection URL (input is hidden).
+   postgresql://user:password@host:5432/db >
+```
+
+Input is masked, the URL is piped to the migration CLI on **stdin** (never argv, never a
+log), and progress streams as each table is exported. `postgresql://`, `postgres://` and
+`postgresql+asyncpg://` are all accepted and normalized to the asyncpg driver.
+`run.sh`/`run.ps1` stop with instructions instead of hanging when there is no terminal
+— under `--check`, in CI, or with piped stdin — unless `REVORA_STORAGE_URL` or
+`--storage-url-file PATH` supplies the URL. An explicit `--stdin`/`--storage-url-file`
+value always wins over `REVORA_STORAGE_URL`. Run the migration by hand with
+`python -m app.storage.cli migrate-from-postgres --stdin` (or
+`migrate-to-postgres` for the reverse direction). Inspect the result with
+`python -m app.storage.cli status` and `python -m app.storage.cli schema`.
+
+Endpoints: `GET /api/v1/storage/status`, `POST /api/v1/storage/migrate-from-postgres`,
+`POST /api/v1/storage/migrate-to-postgres`. While a migration is outstanding every data route
+returns `503 MIGRATION_REQUIRED` (health, liveness and the storage routes stay reachable).
+Errors are sanitized: a driver message that quotes the DSN never reaches the browser, the logs
+or `storage_state.json`. The operator procedure, backup names and conflict policies are in
+[docs/operations/storage-transition-runbook.md](docs/operations/storage-transition-runbook.md)
+and the design in
+[docs/architecture/storage-and-database.md](docs/architecture/storage-and-database.md).
 
 ## AI providers & models
 
@@ -445,21 +503,30 @@ kLLM is an independent project: **https://github.com/d-kavinraja/kllm**.
 
 ## Review lifecycle & history
 
+- **One review row per pull request (or local change set), one execution row per run.** Rerun,
+  retry, and restart reuse the existing review row and append a new execution; the row is never
+  duplicated for the same PR.
 - **Review history** with per-review detail: findings, verification results, provider/model used, token usage and cost.
-- **Execution snapshots** — each run records its immutable execution context (provider, model, key source) and stage-by-stage timeline.
-- **Actions** — cancel a running review; **rerun** / **retry** / **restart** a past one. Every action creates a new review record with a fresh execution context; existing reviews remain immutable.
+- **Execution snapshots** — each run records its immutable execution context (provider, model, key source), the reviewed diff snapshot, and a stage-by-stage timeline.
+- **Actions** — cancel a `queued`/`pending`/`running` review; **rerun** a `completed` one; **retry** a `failed`/`timed_out` one; **restart** a `stopped`/`cancelled` one. An action outside its allowed status answers `400`; a rerun while a newer review for the same PR is active answers `409`. Cancel is `POST /api/v1/reviews/{id}/cancel`.
 - **PR hygiene** — reruns edit the existing summary comment and PR review in place, so a PR never accumulates duplicate Revora comments.
+
+Full semantics: [docs/features/review-lifecycle.md](docs/features/review-lifecycle.md).
 
 ## Platform administration
 
 The admin console at `/admin` (separate admin sign-in) manages:
 
+- **First-run setup** — a brand-new install shows one form (admin username, password, confirmation) and signs you in; no public registration is added, and an existing administrator is never recreated. Password recovery uses a terminal-issued, single-use code at `/recover`.
+- **Environment** — the supported `backend/.env` / `frontend/.env.local` variables, with validation, backups, secret masking, template sync and a managed restart where the launcher supports it.
 - **Users & installations** — accounts (including disable/enable), GitHub installations.
 - **Repositories & reviews** — sync runs, per-repo review configuration, review oversight.
 - **Providers, keys & models** — provider registry (enable/disable, model sync), key management, model approvals and availability overrides.
 - **kLLM / kLLM Cloud** — lifecycle, readiness and per-surface gating of managed inference.
 - **Feature flags** — canonical flags (`chat`, `reviews`, `review_initiation`, `api_keys_add`, `routing_mapping`, `usage`, `analytics`, `guide`, `kllm_page`, `kllm_cloud_page`) with live status/messages; a missing flag row means *enabled*.
 - **Operations** — maintenance mode (admin routes stay operable), announcements (draft/published, scheduled), usage analytics, and an audit log of admin actions.
+
+Details: [docs/features/admin-platform.md](docs/features/admin-platform.md).
 
 ## Deployment
 
@@ -478,9 +545,13 @@ Docker Hub before the first production deploy):
 - **Production stack:** PostgreSQL 15, Redis 7, PgBouncer, backend (FastAPI, non-root user, embedded review worker), and the Next.js production build. There is no separate `worker` service; the API process runs the worker.
 - **Health checks** gate dependent services (`pg_isready`, `redis-cli ping`, `curl /readyz`).
 - **Frontend networking:** the browser calls same-origin `/api/v1`; the Next.js server reaches the backend over the Docker network — internal hostnames are never exposed to the browser.
-- **Resource limits** are set per service (512 MB–1 GB) and `start.sh` is tuned for small hosts.
+- **Resource limits** are set per service (512 MB–1 GB) and `backend/start.sh` (the container entrypoint) is tuned for small hosts.
 
-**Verification after deploy:** open `http://<host>:3000`, sign in with GitHub, confirm `/readyz` returns 200, install the GitHub App on a test repo and open a PR. Common issues: webhook URL not reachable from GitHub (use a tunnel for local trials), `GITHUB_WEBHOOK_SECRET` mismatch, missing `ENCRYPTION_KEY`/`JWT_SECRET_KEY` in production, or `CORS_ORIGINS` not listing the frontend origin.
+**Verification after deploy:** open `http://<host>:3000`, create or sign in to the administrator
+account, confirm `/readyz` returns 200, install the GitHub App on a test repo and open a PR.
+Common issues: webhook URL not reachable from GitHub (use a tunnel for local trials),
+`GITHUB_WEBHOOK_SECRET` mismatch, missing `ENCRYPTION_KEY`/`JWT_SECRET_KEY` in production, or
+`CORS_ORIGINS` not listing the frontend origin.
 
 ## Development
 
@@ -499,11 +570,15 @@ revora/
 │   │   ├── queue/        # review job queue + embedded worker
 │   │   ├── services/     # routing, keys, platform settings, managed providers…
 │   │   └── github/ github_review/ prompt_engine/ knowledge/ sse/ security/ …
-│   ├── alembic/          # migrations (run automatically on container start)
+│   ├── alembic/          # migrations (PostgreSQL; run on container start)
 │   └── tests/            # pytest (SQLite, asyncio-mode=auto)
 ├── frontend/             # Next.js app (Node 22.18+)
-│   └── src/app/          # (home), (auth), (dashboard), admin console, auth/callback
-├── docs/                 # as-built docs: architecture/, features/, providers/, operations/, development/, reference/, archive/ (index in docs/README.md)
+│   ├── scripts/          # build-docs-content.mjs (in-app docs generator)
+│   └── src/
+│       ├── app/          # (home), (auth), (dashboard), admin console, auth/callback
+│       ├── content/docs/ # in-app docs source (frontmatter → generated registry)
+│       └── lib/          # API transport, state, colocated *.test.mjs
+├── docs/                 # as-built docs: getting-started/, architecture/, features/, providers/, operations/, development/, reference/, archive/ (index in docs/README.md)
 ├── tests/e2e/            # end-to-end scenario tests
 ├── scripts/              # dev helpers (migrations, backend, frontend)
 └── docker-compose[.prod].yml
@@ -511,17 +586,18 @@ revora/
 
 **Workflow** (see [CONTRIBUTING.md](CONTRIBUTING.md) for the full conventions):
 
-- Backend: `pytest` green before pushing.
-- Frontend: `tsc --noEmit` clean, `eslint` clean, `next build` succeeds; unit tests run with `npm test` (node's test runner, Node 22.18+).
+- Backend: `pytest` green before pushing; `python scripts/check_ruff_baseline.py` must stay at baseline.
+- Frontend: `npx tsc --noEmit` clean, `npm run lint` clean, `npm test` green, `npm run build` succeeds.
+- In-app docs: edit `frontend/src/content/docs/*.md`, then `npm run docs:build`; `npm run docs:check` verifies the generated registry is current.
 - Conventional Commits; keep PRs scoped.
 
-**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [architecture overview](docs/architecture/overview.md) · [review engine](docs/architecture/review-engine.md) · [context engine](docs/architecture/context-engine.md) · [storage & database](docs/architecture/storage-and-database.md) · [providers & routing](docs/architecture/providers-and-routing.md) · [auth & security](docs/architecture/auth-and-security.md) · [deployment modes](docs/architecture/unified-deployment.md) · [chat](docs/features/chat.md) · [Local Review](docs/features/local-review.md) · [admin platform](docs/features/admin-platform.md) · [worker concurrency](docs/operations/WORKER_CONCURRENCY.md) · [troubleshooting](docs/operations/troubleshooting.md) · [testing](docs/development/testing.md) · [backend reference](docs/reference/backend.md) · [frontend guide](frontend/README.md)
+**Docs deep dives** (full index in [docs/README.md](docs/README.md)): [installation](docs/getting-started/installation.md) · [first-run setup](docs/getting-started/first-run-setup.md) · [architecture overview](docs/architecture/overview.md) · [review engine](docs/architecture/review-engine.md) · [context engine](docs/architecture/context-engine.md) · [storage & database](docs/architecture/storage-and-database.md) · [providers & routing](docs/architecture/providers-and-routing.md) · [auth & security](docs/architecture/auth-and-security.md) · [deployment modes](docs/architecture/unified-deployment.md) · [chat](docs/features/chat.md) · [Local Review](docs/features/local-review.md) · [review lifecycle](docs/features/review-lifecycle.md) · [admin platform](docs/features/admin-platform.md) · [environment manager](docs/operations/environment-manager.md) · [admin recovery](docs/operations/admin-recovery.md) · [review worker](docs/operations/review-worker.md) · [troubleshooting](docs/operations/troubleshooting.md) · [testing](docs/development/testing.md) · [backend reference](docs/reference/backend.md) · [environment variables](docs/reference/environment-variables.md) · [CLI reference](docs/reference/cli.md) · [frontend guide](frontend/README.md)
 
 ## Security & privacy
 
 - **Credential handling** — provider API keys are encrypted at rest (Fernet, `ENCRYPTION_KEY`) and never returned by any API; managed-service URLs/tokens (`KLLM_*`, `REVORA_*`) stay server-side.
 - **Webhook authenticity** — every GitHub webhook is HMAC-verified against `GITHUB_WEBHOOK_SECRET` (mandatory in non-development environments).
-- **Auth** — GitHub OAuth uses a single-use login-CSRF state minted through the same-origin BFF; sessions are HttpOnly cookies; sensitive endpoints are rate-limited.
+- **Auth** — GitHub OAuth uses a single-use login-CSRF state minted through the same-origin BFF; sessions are HttpOnly cookies; sensitive endpoints are rate-limited. Administrator recovery codes are single-use, 15-minute, stored only as a SHA-256 hash, and revoke every admin session on use.
 - **Least privilege** — containers run as non-root with dropped capabilities; only the services the app needs publish ports.
 - **AI data flow** — review/chat content goes to the provider that executes the request (your BYOK provider, your kLLM host, or an enabled managed relay). No blanket privacy or zero-retention claims are made on behalf of upstream providers.
 - **Reporting** — please use [private vulnerability reporting](SECURITY.md); do not open public issues for security-sensitive findings.
@@ -535,8 +611,9 @@ what is complete today versus emerging:
 |---|---|
 | Review pipeline, verification, PR publishing, lifecycle | ✅ Implemented |
 | Chat (temporary + persistent), BYOK providers, admin console | ✅ Implemented |
+| First-run setup, environment manager, managed restart, admin recovery | ✅ Implemented |
 | kLLM local inference | ✅ Implemented (disabled by default; enable the flag and the seeded provider) |
-| kLLM Cloud relay | 🧪 Implemented behind flags; pool-wide readiness and per-model approval. Automatic Review routing is documented in [docs/features/kllm-cloud-review-routing.md](docs/features/kllm-cloud-review-routing.md) pending a product decision |
+| kLLM Cloud relay | 🧪 Implemented behind flags; pool-wide readiness and per-model approval. See [providers & routing](docs/architecture/providers-and-routing.md) for the current routing behaviour |
 | Tree-Sitter semantic indexing | 🚧 In development (current indexing is regex-based; the module ships with placeholder graphs) |
 
 ---

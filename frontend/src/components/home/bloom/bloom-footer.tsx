@@ -33,6 +33,7 @@ const FOOTER_LINKS = [
   { label: 'Dashboard', href: '/dashboard', external: false },
   { label: 'Getting started', href: `${REVORA.github.repo}#quick-start`, external: true },
   { label: 'Docs', href: DOCS_URL, external: DOCS_EXTERNAL },
+  { label: 'Desktop app', href: '/desktop', external: false },
   {
     label: 'Architecture',
     href: `${REVORA.github.blob}/docs/architecture/overview.md`,
