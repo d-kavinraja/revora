@@ -32,7 +32,8 @@ def test_custom_period_accepts_equal_dates():
 
 
 def test_custom_period_mixed_naive_and_aware_dates():
-    naive_late = datetime(2026, 12, 10)
+    # Deliberately naive: this is the mixed naive/aware case under test.
+    naive_late = datetime(2026, 12, 10)  # noqa: DTZ001
     with pytest.raises(HTTPException) as exc_info:
         _parse_period("custom", naive_late, EARLY)
     assert exc_info.value.status_code == 400
