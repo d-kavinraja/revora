@@ -174,6 +174,10 @@ STRICTNESS = ["lenient", "standard", "strict"]
 PERSONA_IDS = {item["id"] for item in PERSONAS}
 AGENT_IDS = {item["id"] for item in AGENTS}
 SKILL_IDS = {item["id"] for item in SKILLS}
+# Sentinel stored in ``enabled_skills`` when a repository turns off context
+# recommendations without pinning any skill. An empty list is the database
+# default and means "no explicit skill choice", so context skills still apply.
+SKILL_OPT_OUT = "__no_skills__"
 SKILL_LABELS = {item["id"]: item["label"] for item in SKILLS}
 CATEGORY_SET = set(CATEGORIES)
 
@@ -282,17 +286,29 @@ def _entry_name(entry: Any) -> str:
 def _explicit_policy_skills(
     policy: RepositoryReviewPolicy | None,
 ) -> list[str] | None:
+    """Pinned skills from a repository policy, or None for "no opinion".
+
+    ``enabled_skills`` defaults to an empty list, so an empty list means the
+    repository never chose skills and context recommendations may apply. The
+    ``SKILL_OPT_OUT`` sentinel records a deliberate opt-out; pinned skills plus
+    the sentinel keep the pinned skills and skip context recommendations.
+    """
     if policy is None:
         return None
     raw_skills = getattr(policy, "enabled_skills", None)
     if not isinstance(raw_skills, (list, tuple, set)):
         return None
     cleaned: list[str] = []
+    opt_out = False
     for value in raw_skills:
         item = str(value or "").strip()
-        if item in SKILL_IDS and item not in cleaned:
+        if item == SKILL_OPT_OUT:
+            opt_out = True
+        elif item in SKILL_IDS and item not in cleaned:
             cleaned.append(item)
-    return cleaned
+    if cleaned:
+        return cleaned
+    return [] if opt_out else None
 
 
 def _recommend_from_intelligence(
@@ -439,9 +455,10 @@ def select_skills_for_context(
 ) -> SkillSelection:
     """Select review skills from repo context while respecting explicit overrides.
 
-    When a repository policy explicitly sets ``enabled_skills`` (including an
-    empty list), those choices win and context-recommended skills are not
-    silently enabled.
+    Pinned ``enabled_skills`` always win over context recommendations. An
+    empty list is the database default (the repository never chose skills), so
+    recommendations apply; a ``SKILL_OPT_OUT`` entry records a deliberate
+    opt-out instead of relying on an empty list.
     """
     recommended_reasons: dict[str, list[str]] = {}
     if isinstance(intelligence_data, dict):
@@ -588,12 +605,30 @@ def normalize_policy_values(payload: dict[str, Any]) -> dict[str, Any]:
     categories = _clean_ids(
         payload.get("enabled_categories"), CATEGORY_SET, "category"
     )
+    # ``SKILL_OPT_OUT`` is not a catalogue entry but must survive normalization
+    # so an explicit opt-out is persisted verbatim.
+    raw_skills = payload.get("enabled_skills")
+    has_opt_out = isinstance(raw_skills, (list, tuple, set)) and any(
+        str(item or "").strip() == SKILL_OPT_OUT for item in raw_skills
+    )
+    pinned = (
+        [
+            item
+            for item in raw_skills
+            if str(item or "").strip() != SKILL_OPT_OUT
+        ]
+        if isinstance(raw_skills, (list, tuple, set))
+        else raw_skills
+    )
+    skills = _clean_ids(pinned, SKILL_IDS, "skill")
+    if has_opt_out:
+        skills = [*skills, SKILL_OPT_OUT]
     return {
         "persona": persona,
         "strictness": strictness,
         "custom_instructions": instructions,
         "enabled_agents": _clean_ids(payload.get("enabled_agents"), AGENT_IDS, "agent"),
-        "enabled_skills": _clean_ids(payload.get("enabled_skills"), SKILL_IDS, "skill"),
+        "enabled_skills": skills,
         "enabled_categories": categories,
         "ignore_patterns": _clean_patterns(payload.get("ignore_patterns")),
     }

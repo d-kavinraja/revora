@@ -154,16 +154,37 @@ def test_explicit_policy_override_wins_over_context():
     assert "React / Next.js / TypeScript" not in joined
 
 
-def test_explicit_empty_policy_does_not_silently_enable_skills():
-    policy = SimpleNamespace(
+def _policy_with_skills(skills):
+    return SimpleNamespace(
         persona="balanced",
         strictness="standard",
         custom_instructions=None,
         enabled_agents=[],
-        enabled_skills=[],
+        enabled_skills=skills,
         enabled_categories=[],
         ignore_patterns=[],
     )
+
+
+def test_empty_skill_policy_keeps_context_recommendations():
+    """``enabled_skills`` defaults to [] in the database, so [] is no opinion."""
+    policy = _policy_with_skills([])
+    selection = review_policy_service.select_skills_for_context(
+        intelligence_data={"frameworks": [{"name": "FastAPI"}]},
+        policy=policy,
+    )
+
+    assert selection.override_applied is False
+    assert "fastapi_python" in selection.selected_skills
+
+    rules = review_policy_service.build_policy_rules(
+        policy, skill_selection=selection
+    )
+    assert any("Apply review skills:" in rule for rule in rules)
+
+
+def test_skill_opt_out_sentinel_disables_context_skills():
+    policy = _policy_with_skills([review_policy_service.SKILL_OPT_OUT])
     selection = review_policy_service.select_skills_for_context(
         intelligence_data={"frameworks": [{"name": "FastAPI"}]},
         policy=policy,
@@ -181,6 +202,46 @@ def test_explicit_empty_policy_does_not_silently_enable_skills():
         "explicit repository policy"
         in review_policy_service.format_skill_selection_message(selection)
     )
+
+
+def test_pinned_skills_survive_an_opt_out_sentinel():
+    policy = _policy_with_skills(
+        ["security_audit", review_policy_service.SKILL_OPT_OUT]
+    )
+    selection = review_policy_service.select_skills_for_context(
+        intelligence_data={"frameworks": [{"name": "FastAPI"}]},
+        policy=policy,
+    )
+
+    assert selection.override_applied is True
+    assert selection.selected_skills == ["security_audit"]
+    rules = review_policy_service.build_policy_rules(
+        policy, skill_selection=selection
+    )
+    joined = "\n".join(rules)
+    assert "Apply review skills: Security audit." in joined
+    assert "FastAPI / Python" not in joined
+
+
+def test_normalize_policy_preserves_skill_opt_out():
+    sentinel = review_policy_service.SKILL_OPT_OUT
+    values = review_policy_service.normalize_policy_values(
+        {
+            "persona": "balanced",
+            "strictness": "standard",
+            "enabled_skills": [sentinel],
+        }
+    )
+    assert values["enabled_skills"] == [sentinel]
+
+    mixed = review_policy_service.normalize_policy_values(
+        {
+            "persona": "balanced",
+            "strictness": "standard",
+            "enabled_skills": ["security_audit", sentinel],
+        }
+    )
+    assert mixed["enabled_skills"] == ["security_audit", sentinel]
 
 
 def test_build_policy_rules_without_policy_includes_selected_skills():
