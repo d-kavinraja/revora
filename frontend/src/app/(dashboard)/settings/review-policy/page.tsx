@@ -29,11 +29,17 @@ import { useToast } from '@/components/ui/toaster';
 const inputClass =
   'w-full rounded-lg border border-border bg-surface-2/60 px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40';
 
+// Persisted marker for "apply only the skills chosen here". An empty
+// `enabled_skills` list is the database default (no explicit choice), so
+// context recommendations stay on until this marker is saved.
+const NO_CONTEXT_SKILLS = '__no_skills__';
+
 type PolicyDraft = {
   persona: string;
   strictness: string;
   agents: string[];
   skills: string[];
+  contextSkills: boolean;
   categories: string[];
   ignorePatterns: string;
   instructions: string;
@@ -44,7 +50,10 @@ function draftFromPolicy(policy: ReviewPolicy): PolicyDraft {
     persona: policy.persona || 'balanced',
     strictness: policy.strictness || 'standard',
     agents: [...(policy.enabled_agents ?? [])],
-    skills: [...(policy.enabled_skills ?? [])],
+    skills: (policy.enabled_skills ?? []).filter(
+      (skill) => skill !== NO_CONTEXT_SKILLS,
+    ),
+    contextSkills: !(policy.enabled_skills ?? []).includes(NO_CONTEXT_SKILLS),
     categories: [...(policy.enabled_categories ?? [])],
     ignorePatterns: (policy.ignore_patterns ?? []).join('\n'),
     instructions: policy.custom_instructions ?? '',
@@ -127,7 +136,10 @@ function PolicyForm({
         persona: draft.persona,
         strictness: draft.strictness,
         enabled_agents: draft.agents,
-        enabled_skills: draft.skills,
+        enabled_skills: [
+          ...draft.skills,
+          ...(draft.contextSkills ? [] : [NO_CONTEXT_SKILLS]),
+        ],
         enabled_categories: draft.categories,
         ignore_patterns: draft.ignorePatterns
           .split('\n')
@@ -247,6 +259,21 @@ function PolicyForm({
                 />
               ))}
             </div>
+            <label className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-3.5 w-3.5 accent-brand"
+                checked={draft.contextSkills}
+                onChange={(event) =>
+                  update('contextSkills', event.target.checked)
+                }
+              />
+              <span>
+                Also apply skills recommended from this repository&apos;s stack
+                and changed files. Turn this off to apply only the skills
+                chosen above.
+              </span>
+            </label>
           </PolicySection>
 
           <PolicySection

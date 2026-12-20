@@ -11,6 +11,7 @@ BYOK Architecture:
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -40,7 +41,9 @@ from app.services.analytics_shared import SURFACE_REVIEW
 from app.services.platform_settings import platform_settings_service
 from app.services.review_policy_service import (
     build_policy_rules,
+    format_skill_selection_message,
     get_policy,
+    select_skills_for_context,
 )
 from app.services.review_selection import KLLM_READINESS_KEY
 from app.services.usage_recorder import (
@@ -298,6 +301,18 @@ class ReviewPipeline:
             # (Removed early cleanup so Verification Engine can access the files)
             # Cleanup will be handled in the finally block.
 
+            # Derive changed files once so knowledge skill selection and
+            # context retrieval share the same view of the change set.
+            effective_changed_files = (
+                list(changed_files)
+                if changed_files
+                else list(
+                    dict.fromkeys(
+                        re.findall(r"diff --git a/(.*?) b/", diff_content or "")
+                    )
+                )
+            )
+
             # Stage 5: Knowledge retrieval
             conventions, rules, repo_id = await self._stage_knowledge(
                 emitter,
@@ -306,6 +321,9 @@ class ReviewPipeline:
                 repository_id=repository_id,
                 repo_path=repo_path,
                 repository_full_name=repository_full_name,
+                intelligence_data=intelligence_data,
+                changed_files=effective_changed_files,
+                review_metrics=metrics,
             )
 
             # Stage 6: Context retrieval (reads the same workspace as indexing)
@@ -633,8 +651,11 @@ class ReviewPipeline:
         repository_id=None,
         repo_path=None,
         repository_full_name=None,
+        intelligence_data=None,
+        changed_files=None,
+        review_metrics=None,
     ):
-        """Stage: Knowledge retrieval."""
+        """Stage: Knowledge retrieval and context-aware review skill selection."""
         await emitter.emit(
             "retrieving_repository_knowledge", "running", EventType.STAGE_START
         )
@@ -642,6 +663,7 @@ class ReviewPipeline:
         conventions = ""
         rules = []
         repo = None
+        skill_selection = None
         # Knowledge and review policy are read from the workspace being
         # reviewed, which is the clone for GitHub PRs and the developer's
         # checkout for Local Reviews.
@@ -657,6 +679,7 @@ class ReviewPipeline:
                         select(Repository).where(Repository.full_name == full_name)
                     )
                     repo = repo_result.scalars().first()
+                policy_rules: list[str] = []
                 if repo:
                     conventions = await knowledge_store.load_or_generate_conventions(
                         repo.id, knowledge_path
@@ -664,16 +687,53 @@ class ReviewPipeline:
                     rules = await knowledge_store.load_rules(repo.id)
                     try:
                         policy = await get_policy(db, repo.id)
-                        rules = list(rules or []) + build_policy_rules(policy)
+                        skill_selection = select_skills_for_context(
+                            intelligence_data=intelligence_data,
+                            changed_files=changed_files,
+                            policy=policy,
+                        )
+                        policy_rules = build_policy_rules(
+                            policy, skill_selection=skill_selection
+                        )
                     except Exception as policy_exc:
+                        skill_selection = None
                         logger.warning(
                             f"Review policy could not be applied for repo {repo.id}: {policy_exc}"
                         )
+                if skill_selection is None:
+                    skill_selection = select_skills_for_context(
+                        intelligence_data=intelligence_data,
+                        changed_files=changed_files,
+                        policy=None,
+                    )
+                    policy_rules = build_policy_rules(
+                        None, skill_selection=skill_selection
+                    )
+                rules = list(rules or []) + policy_rules
 
+            selection_payload = skill_selection.to_dict()
+            if review_metrics is not None:
+                review_metrics["review_skills"] = selection_payload
             await emitter.emit("retrieving_repository_knowledge", "completed")
-            await emitter.emit("loading_repository_rules", "completed")
+            await emitter.emit(
+                "loading_repository_rules",
+                "completed",
+                message=format_skill_selection_message(skill_selection),
+                metrics=selection_payload,
+            )
         except Exception as e:
             logger.warning(f"Knowledge retrieval failed: {e}")
+            if skill_selection is None:
+                skill_selection = select_skills_for_context(
+                    intelligence_data=intelligence_data,
+                    changed_files=changed_files,
+                    policy=None,
+                )
+                rules = list(rules or []) + build_policy_rules(
+                    None, skill_selection=skill_selection
+                )
+            if review_metrics is not None:
+                review_metrics["review_skills"] = skill_selection.to_dict()
             await emitter.emit(
                 "retrieving_repository_knowledge",
                 "failed",
