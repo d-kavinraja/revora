@@ -1,15 +1,19 @@
-"""Review workspace policy catalogue and prompt grounding.
+"""Review workspace policy catalogue, context skill selection, and prompt grounding.
 
-The catalogue is deliberately static: agents and skills are built-in review
-lenses, not a second execution runtime. Enabled choices become concise rules
-appended to the existing repository-rules prompt section.
+Built-in agents and skills are review lenses, not a second execution runtime.
+When a repository has no explicit skill policy override, context signals from
+repository intelligence and changed files recommend relevant skills. Active
+choices become concise rules appended to the repository-rules prompt section.
 """
 
 from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 from typing import Any
 
 from sqlalchemy import select
@@ -126,6 +130,30 @@ SKILLS: list[dict[str, Any]] = [
         "description": "Flag user-facing changes that leave docs stale.",
         "focus": ["DOCUMENTATION"],
     },
+    {
+        "id": "fastapi_python",
+        "label": "FastAPI / Python",
+        "description": "Check async correctness, Pydantic validation, dependency injection and status codes.",
+        "focus": ["API", "CORRECTNESS", "SECURITY"],
+    },
+    {
+        "id": "react_nextjs",
+        "label": "React / Next.js / TypeScript",
+        "description": "Check server/client boundaries, hooks rules, XSS sinks and type safety.",
+        "focus": ["CORRECTNESS", "SECURITY", "ACCESSIBILITY"],
+    },
+    {
+        "id": "sqlalchemy_postgres",
+        "label": "SQLAlchemy / PostgreSQL",
+        "description": "Check async session safety, N+1 queries, indexing, transactions and SQL injection.",
+        "focus": ["DATABASE", "PERFORMANCE", "SECURITY"],
+    },
+    {
+        "id": "docker_ci",
+        "label": "Docker / CI",
+        "description": "Check least-privilege containers, pinned images, secret hygiene and CI permissions.",
+        "focus": ["SECURITY", "RELIABILITY"],
+    },
 ]
 
 CATEGORIES = [
@@ -146,7 +174,327 @@ STRICTNESS = ["lenient", "standard", "strict"]
 PERSONA_IDS = {item["id"] for item in PERSONAS}
 AGENT_IDS = {item["id"] for item in AGENTS}
 SKILL_IDS = {item["id"] for item in SKILLS}
+SKILL_LABELS = {item["id"]: item["label"] for item in SKILLS}
 CATEGORY_SET = set(CATEGORIES)
+
+_FRAMEWORK_SKILL_MAP: dict[str, list[tuple[str, str]]] = {
+    "fastapi": [("fastapi_python", "framework"), ("api_contract", "API framework")],
+    "starlette": [("fastapi_python", "framework"), ("api_contract", "API framework")],
+    "react": [("react_nextjs", "framework"), ("accessibility", "UI framework")],
+    "next.js": [("react_nextjs", "framework"), ("accessibility", "UI framework")],
+    "nextjs": [("react_nextjs", "framework"), ("accessibility", "UI framework")],
+    "vue.js": [("accessibility", "UI framework")],
+    "vue": [("accessibility", "UI framework")],
+    "nuxt": [("accessibility", "UI framework")],
+    "svelte": [("accessibility", "UI framework")],
+    "angular": [("accessibility", "UI framework")],
+    "remix": [("accessibility", "UI framework")],
+    "django": [("api_contract", "API framework")],
+    "flask": [("api_contract", "API framework")],
+    "express.js": [("api_contract", "API framework")],
+    "express": [("api_contract", "API framework")],
+    "fastify": [("api_contract", "API framework")],
+    "nestjs": [("api_contract", "API framework")],
+    "gin": [("api_contract", "API framework")],
+    "echo": [("api_contract", "API framework")],
+    "fiber": [("api_contract", "API framework")],
+    "chi": [("api_contract", "API framework")],
+    "spring boot": [("api_contract", "API framework")],
+    "actix web": [("api_contract", "API framework")],
+    "axum": [("api_contract", "API framework")],
+    "rocket": [("api_contract", "API framework")],
+    "rails": [("api_contract", "API framework")],
+}
+
+_API_PATH_SEGMENTS = {"api", "endpoints", "routers", "routes", "schemas"}
+_SECURITY_PATH_SEGMENTS = {
+    "auth",
+    "security",
+    "oauth",
+    "jwt",
+    "webhook",
+    "webhooks",
+    "permission",
+    "permissions",
+    "middleware",
+}
+_CI_FILENAMES = {
+    ".gitlab-ci.yml",
+    ".travis.yml",
+    "jenkinsfile",
+    "azure-pipelines.yml",
+    "bitbucket-pipelines.yml",
+    ".drone.yml",
+}
+_DEPENDENCY_FILENAMES = {
+    "requirements.txt",
+    "requirements-dev.txt",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "pipfile",
+    "pipfile.lock",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "cargo.toml",
+    "cargo.lock",
+    "go.mod",
+    "go.sum",
+    "gemfile",
+    "gemfile.lock",
+}
+
+
+@dataclass(frozen=True)
+class SkillSelection:
+    """Result of resolving context-recommended skills against a repo policy."""
+
+    selected_skills: list[str]
+    recommended_skills: list[str]
+    reasons: dict[str, list[str]]
+    override_applied: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "selected_skills": list(self.selected_skills),
+            "recommended_skills": list(self.recommended_skills),
+            "reasons": {k: list(v) for k, v in self.reasons.items()},
+            "override_applied": self.override_applied,
+        }
+
+
+def _add_reason(reasons: dict[str, list[str]], skill_id: str, reason: str) -> None:
+    if skill_id not in SKILL_IDS:
+        return
+    bucket = reasons.setdefault(skill_id, [])
+    if reason not in bucket:
+        bucket.append(reason)
+
+
+def _entry_name(entry: Any) -> str:
+    if isinstance(entry, dict):
+        return str(entry.get("name") or "").strip()
+    return str(entry or "").strip()
+
+
+def _explicit_policy_skills(
+    policy: RepositoryReviewPolicy | None,
+) -> list[str] | None:
+    if policy is None:
+        return None
+    raw_skills = getattr(policy, "enabled_skills", None)
+    if not isinstance(raw_skills, (list, tuple, set)):
+        return None
+    cleaned: list[str] = []
+    for value in raw_skills:
+        item = str(value or "").strip()
+        if item in SKILL_IDS and item not in cleaned:
+            cleaned.append(item)
+    return cleaned
+
+
+def _recommend_from_intelligence(
+    intelligence_data: dict[str, Any], reasons: dict[str, list[str]]
+) -> None:
+    for entry in intelligence_data.get("frameworks") or []:
+        name = _entry_name(entry)
+        if not name:
+            continue
+        for skill_id, kind in _FRAMEWORK_SKILL_MAP.get(name.lower(), []):
+            _add_reason(reasons, skill_id, f"detected {kind}: {name}")
+
+    for entry in intelligence_data.get("languages") or []:
+        name = _entry_name(entry)
+        lowered = name.lower()
+        if lowered in {"typescript (react)", "javascript (react)"}:
+            _add_reason(reasons, "react_nextjs", f"detected language: {name}")
+            _add_reason(reasons, "accessibility", f"detected UI language: {name}")
+        elif lowered == "dockerfile":
+            _add_reason(reasons, "docker_ci", "detected language: Dockerfile")
+        elif lowered == "sql":
+            _add_reason(reasons, "sqlalchemy_postgres", "detected language: SQL")
+
+    db_info = intelligence_data.get("database")
+    db_types: list[str] = []
+    orms: list[str] = []
+    if isinstance(db_info, dict):
+        if db_info.get("type"):
+            db_types.append(str(db_info["type"]).strip().lower())
+        if db_info.get("orm"):
+            orms.append(str(db_info["orm"]).strip().lower())
+    db_types.extend(
+        str(item).strip().lower()
+        for item in (intelligence_data.get("databases") or [])
+        if item
+    )
+    orms.extend(
+        str(item).strip().lower()
+        for item in (intelligence_data.get("orms") or [])
+        if item
+    )
+    for db_type in db_types:
+        if db_type in {"postgresql", "postgres"}:
+            _add_reason(
+                reasons, "sqlalchemy_postgres", f"detected database: {db_type}"
+            )
+    for orm in orms:
+        if orm == "sqlalchemy":
+            _add_reason(reasons, "sqlalchemy_postgres", "detected ORM: sqlalchemy")
+        elif orm == "alembic":
+            _add_reason(reasons, "sqlalchemy_postgres", "detected ORM: alembic")
+            _add_reason(reasons, "migration_safety", "detected migration tool: alembic")
+
+    build_info = intelligence_data.get("build")
+    if isinstance(build_info, dict):
+        if build_info.get("dockerfile"):
+            _add_reason(reasons, "docker_ci", "detected Dockerfile")
+        if build_info.get("docker_compose"):
+            _add_reason(reasons, "docker_ci", "detected docker-compose")
+
+    ci_providers: list[str] = []
+    ci_info = intelligence_data.get("ci")
+    if isinstance(ci_info, dict) and ci_info.get("provider"):
+        ci_providers.append(str(ci_info["provider"]).strip())
+    ci_providers.extend(
+        str(item).strip()
+        for item in (intelligence_data.get("ci_providers") or [])
+        if item
+    )
+    for provider in ci_providers:
+        _add_reason(reasons, "docker_ci", f"detected CI provider: {provider}")
+
+    security_info = intelligence_data.get("security")
+    if isinstance(security_info, dict) and security_info.get("auth_patterns"):
+        _add_reason(reasons, "security_audit", "detected auth patterns")
+
+
+def _recommend_from_changed_files(
+    changed_files: Iterable[str], reasons: dict[str, list[str]]
+) -> None:
+    for raw_path in changed_files:
+        norm = str(raw_path or "").replace("\\", "/").strip().lower()
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if not norm:
+            continue
+        path = PurePosixPath(norm)
+        name = path.name
+        segments = set(path.parts[:-1])
+
+        if name.endswith((".tsx", ".jsx")):
+            _add_reason(reasons, "react_nextjs", "changed React component file")
+            _add_reason(reasons, "accessibility", "changed UI component file")
+
+        if name.endswith(".py") and (segments & _API_PATH_SEGMENTS):
+            _add_reason(reasons, "fastapi_python", "changed Python API file")
+            _add_reason(reasons, "api_contract", "changed API file")
+
+        if (
+            name == "dockerfile"
+            or name.startswith("dockerfile.")
+            or name.endswith(".dockerfile")
+            or (
+                name.startswith(("docker-compose", "compose."))
+                and name.endswith((".yml", ".yaml"))
+            )
+            or (
+                ".github/workflows/" in norm
+                and name.endswith((".yml", ".yaml"))
+            )
+            or norm.endswith(".circleci/config.yml")
+            or name in _CI_FILENAMES
+        ):
+            _add_reason(reasons, "docker_ci", "changed Docker/CI file")
+
+        is_migration = (
+            ("alembic/versions/" in norm or "/migrations/" in norm or norm.startswith("migrations/"))
+            and name.endswith((".py", ".sql"))
+        )
+        if is_migration:
+            _add_reason(reasons, "migration_safety", "changed migration file")
+            _add_reason(
+                reasons, "sqlalchemy_postgres", "changed database migration file"
+            )
+        elif name.endswith(".sql"):
+            _add_reason(reasons, "sqlalchemy_postgres", "changed SQL file")
+            _add_reason(reasons, "migration_safety", "changed SQL file")
+
+        if name in _DEPENDENCY_FILENAMES or (
+            name.startswith("requirements") and name.endswith(".txt")
+        ):
+            _add_reason(reasons, "dependency_review", "changed dependency manifest")
+
+        if (segments & _SECURITY_PATH_SEGMENTS) or name.startswith(
+            ("auth.", "auth_", "security.", "security_")
+        ) or name.endswith(("_auth.py", "_auth.ts")):
+            _add_reason(reasons, "security_audit", "changed security-sensitive file")
+
+
+def select_skills_for_context(
+    intelligence_data: dict[str, Any] | None = None,
+    changed_files: Iterable[str] | None = None,
+    policy: RepositoryReviewPolicy | None = None,
+) -> SkillSelection:
+    """Select review skills from repo context while respecting explicit overrides.
+
+    When a repository policy explicitly sets ``enabled_skills`` (including an
+    empty list), those choices win and context-recommended skills are not
+    silently enabled.
+    """
+    recommended_reasons: dict[str, list[str]] = {}
+    if isinstance(intelligence_data, dict):
+        _recommend_from_intelligence(intelligence_data, recommended_reasons)
+    if changed_files:
+        _recommend_from_changed_files(changed_files, recommended_reasons)
+
+    recommended_skills = [
+        item["id"] for item in SKILLS if item["id"] in recommended_reasons
+    ]
+
+    explicit = _explicit_policy_skills(policy)
+    if explicit is not None:
+        reasons: dict[str, list[str]] = {}
+        for skill_id in explicit:
+            entry_reasons = ["explicit repository policy"]
+            entry_reasons.extend(recommended_reasons.get(skill_id, []))
+            reasons[skill_id] = entry_reasons
+        return SkillSelection(
+            selected_skills=explicit,
+            recommended_skills=recommended_skills,
+            reasons=reasons,
+            override_applied=True,
+        )
+
+    return SkillSelection(
+        selected_skills=recommended_skills,
+        recommended_skills=recommended_skills,
+        reasons={sid: list(recommended_reasons[sid]) for sid in recommended_skills},
+        override_applied=False,
+    )
+
+
+def format_skill_selection_message(selection: SkillSelection) -> str:
+    """Format a concise SSE/log summary of active review skills and reasons."""
+    if not selection.selected_skills:
+        if selection.override_applied:
+            return "No review skills enabled (explicit repository policy)."
+        return "No context-specific review skills selected."
+    parts: list[str] = []
+    for skill_id in selection.selected_skills:
+        label = SKILL_LABELS.get(skill_id, skill_id)
+        reason_list = selection.reasons.get(skill_id) or []
+        if reason_list:
+            parts.append(f"{label} ({'; '.join(reason_list)})")
+        else:
+            parts.append(label)
+    prefix = (
+        "Selected review skills (policy override): "
+        if selection.override_applied
+        else "Selected review skills: "
+    )
+    return prefix + ", ".join(parts)
 
 
 def _fmt_dt(dt: datetime | None) -> str | None:
@@ -282,43 +630,53 @@ async def upsert_policy(
     return policy
 
 
-def build_policy_rules(policy: RepositoryReviewPolicy | None) -> list[str]:
-    if not policy:
-        return []
+def build_policy_rules(
+    policy: RepositoryReviewPolicy | None,
+    *,
+    skill_selection: SkillSelection | None = None,
+) -> list[str]:
     rules: list[str] = []
-    persona = next((p for p in PERSONAS if p["id"] == policy.persona), None)
-    if persona:
-        rules.append(
-            f"Review persona: {persona['label']}. {persona['description']}"
-        )
-    strictness = policy.strictness or "standard"
-    if strictness == "strict":
-        rules.append(
-            "Strict review: report every verified correctness, security or data-integrity risk, even at low likelihood."
-        )
-    elif strictness == "lenient":
-        rules.append(
-            "Lenient review: report only high-confidence, material issues; omit stylistic nits."
-        )
-    else:
-        rules.append(
-            "Standard review: report material verified issues and omit speculative or purely stylistic nits."
-        )
+    if policy:
+        persona = next((p for p in PERSONAS if p["id"] == policy.persona), None)
+        if persona:
+            rules.append(
+                f"Review persona: {persona['label']}. {persona['description']}"
+            )
+        strictness = policy.strictness or "standard"
+        if strictness == "strict":
+            rules.append(
+                "Strict review: report every verified correctness, security or data-integrity risk, even at low likelihood."
+            )
+        elif strictness == "lenient":
+            rules.append(
+                "Lenient review: report only high-confidence, material issues; omit stylistic nits."
+            )
+        else:
+            rules.append(
+                "Standard review: report material verified issues and omit speculative or purely stylistic nits."
+            )
 
-    agent_labels = [
-        a["label"]
-        for a in AGENTS
-        if a["id"] in set(policy.enabled_agents or [])
-    ]
-    if agent_labels:
-        rules.append("Apply review agents: " + ", ".join(agent_labels) + ".")
-    skill_labels = [
-        s["label"]
-        for s in SKILLS
-        if s["id"] in set(policy.enabled_skills or [])
-    ]
+        agent_labels = [
+            a["label"]
+            for a in AGENTS
+            if a["id"] in set(policy.enabled_agents or [])
+        ]
+        if agent_labels:
+            rules.append("Apply review agents: " + ", ".join(agent_labels) + ".")
+
+    if skill_selection is not None:
+        active_skill_ids = set(skill_selection.selected_skills)
+    elif policy:
+        active_skill_ids = set(policy.enabled_skills or [])
+    else:
+        active_skill_ids = set()
+
+    skill_labels = [s["label"] for s in SKILLS if s["id"] in active_skill_ids]
     if skill_labels:
         rules.append("Apply review skills: " + ", ".join(skill_labels) + ".")
+
+    if not policy:
+        return rules
     if policy.enabled_categories:
         rules.append(
             "Report only these categories: "
