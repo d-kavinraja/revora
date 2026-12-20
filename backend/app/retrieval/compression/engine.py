@@ -58,9 +58,8 @@ class CompressionEngine:
 
         compressed: list = []
 
-        # One private scope per invocation: a strategy that needs per-call state
-        # (dedup) starts empty here and is discarded at the end of the call, so
-        # two retrievals can never deduplicate against each other.
+        # Each strategy's invocation scope spans its entire pass so files can
+        # share deduplication state without leaking it into other calls.
         with self._invocation_scope(dedup_strategies):
             for ctx in all_contexts:
                 current = ctx
@@ -75,13 +74,16 @@ class CompressionEngine:
         max_tokens_per_file = max(200, total_budget // max(len(compressed), 1))
 
         final: list = []
-        for ctx in compressed:
-            current = ctx
-            for strategy in other_strategies:
-                result_str = await strategy.safe_compress(current, max_tokens_per_file)
-                if result_str is not None:
-                    current = result_str
-            final.append(current)
+        with self._invocation_scope(other_strategies):
+            for ctx in compressed:
+                current = ctx
+                for strategy in other_strategies:
+                    result_str = await strategy.safe_compress(
+                        current, max_tokens_per_file
+                    )
+                    if result_str is not None:
+                        current = result_str
+                final.append(current)
 
         self._distribute_compressed(result, final)
 
