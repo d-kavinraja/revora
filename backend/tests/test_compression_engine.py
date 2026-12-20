@@ -1,8 +1,11 @@
+import asyncio
+
 import pytest
 
 from app.retrieval.compression.engine import CompressionEngine, compression_engine
 from app.retrieval.compression.strategies.dedup import DedupStrategy
 from app.retrieval.compression.strategies.import_prune import ImportPruneStrategy
+from app.retrieval.compression.strategies.symbol_merge import SymbolMergeStrategy
 from app.retrieval.compression.strategies.truncation import TruncationStrategy
 from app.retrieval.models import RetrievalResult, RetrievedContext
 from app.retrieval.token_budget_engine import token_budget_engine
@@ -24,6 +27,68 @@ def sample_contexts():
             source="import_graph",
         ),
     ]
+
+
+def _symbol_result(*names):
+    result = RetrievalResult()
+    result.changed_files = [
+        RetrievedContext(
+            file_path=f"{name}.py",
+            content=f"def shared():\n    return '{name}'\n",
+            relevance_score=1.0,
+            source="changed_file",
+        )
+        for name in names
+    ]
+    return result
+
+
+async def test_symbol_merge_sequential_isolation():
+    engine = CompressionEngine()
+    engine.register_strategy(SymbolMergeStrategy())
+    first = _symbol_result("a", "b")
+    second = _symbol_result("b")
+    await engine.compress(first, 10_000)
+    await engine.compress(second, 10_000)
+
+    assert first.changed_files[1].content == "    return 'b'\n"
+    assert second.changed_files[0].content == "def shared():\n    return 'b'\n"
+
+
+async def test_symbol_merge_overlapping_calls(monkeypatch):
+    strategy = SymbolMergeStrategy()
+    engine = CompressionEngine()
+    engine.register_strategy(strategy)
+    first = _symbol_result("a", "c")
+    second = _symbol_result("b")
+    after_a = asyncio.Event()
+    resume = asyncio.Event()
+    compress = strategy.compress
+
+    async def pause_after_a(context, max_tokens):
+        merged = await compress(context, max_tokens)
+        if context.file_path == "a.py":
+            after_a.set()
+            await resume.wait()
+        return merged
+
+    monkeypatch.setattr(strategy, "compress", pause_after_a)
+    task = asyncio.create_task(engine.compress(first, 10_000))
+    # Unblock the test if the first call exits before reaching A.
+    task.add_done_callback(lambda _: after_a.set())
+    try:
+        await after_a.wait()
+        assert not task.done()
+        await engine.compress(second, 10_000)
+    finally:
+        resume.set()
+        await task
+
+    assert [ctx.content for ctx in first.changed_files] == [
+        "def shared():\n    return 'a'\n",
+        "    return 'c'\n",
+    ]
+    assert second.changed_files[0].content == "def shared():\n    return 'b'\n"
 
 
 class TestCompressionEngine:

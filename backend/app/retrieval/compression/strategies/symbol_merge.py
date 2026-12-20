@@ -1,5 +1,8 @@
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from app.retrieval.compression.base_strategy import BaseCompressionStrategy
 from app.retrieval.models import RetrievedContext
@@ -8,12 +11,28 @@ logger = logging.getLogger(__name__)
 
 
 class SymbolMergeStrategy(BaseCompressionStrategy):
+    """Merge duplicate signatures across files in one invocation.
+
+    A ContextVar tracks seen symbols per invocation. reset() clears only
+    the current context's state.
+    """
+
     def __init__(self):
-        self._seen_symbols: dict[str, str] = {}
+        self._seen_symbols: ContextVar[dict[str, str] | None] = ContextVar(
+            f"symbol_merge_seen_{id(self)}", default=None
+        )
 
     @property
     def name(self) -> str:
         return "symbol_merge"
+
+    @contextmanager
+    def run(self) -> Iterator[None]:
+        token = self._seen_symbols.set({})
+        try:
+            yield
+        finally:
+            self._seen_symbols.reset(token)
 
     async def compress(
         self,
@@ -26,21 +45,21 @@ class SymbolMergeStrategy(BaseCompressionStrategy):
         if not symbols:
             return context
 
+        seen = self._seen_symbols.get()
+        seen = {} if seen is None else seen.copy()
         has_known_symbols = False
         dedup_lines: set[int] = set()
         lines = content.split("\n")
 
         for sym_name, sym_line in symbols.items():
-            if (
-                sym_name in self._seen_symbols
-                and self._seen_symbols[sym_name] != context.file_path
-            ):
+            if sym_name in seen and seen[sym_name] != context.file_path:
                 for line_num in sym_line:
                     dedup_lines.add(line_num)
                 has_known_symbols = True
             else:
-                self._seen_symbols[sym_name] = context.file_path
+                seen[sym_name] = context.file_path
 
+        self._seen_symbols.set(seen)
         if not has_known_symbols:
             return context
 
@@ -84,4 +103,4 @@ class SymbolMergeStrategy(BaseCompressionStrategy):
         return symbols
 
     def reset(self) -> None:
-        self._seen_symbols.clear()
+        self._seen_symbols.set(None)
