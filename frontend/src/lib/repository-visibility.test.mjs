@@ -156,7 +156,17 @@ test('changed surfaces use theme tokens only', () => {
     // themes: it pairs explicit values (white + slate-400 / zinc-900 + zinc-500)
     // because no single token expresses "high-contrast border in both modes".
     // Every other surface still has to resolve through theme tokens.
-    const source = rawSource.replace(/data-task-checkbox[\s\S]*?<\/span>/, '');
+    //
+    // The repository card controls (`CARD_SYNC_BUTTON` / `CARD_ICON_BUTTON` in
+    // repositories/page.tsx) are the second explicit exception. That card is
+    // pinned to the light palette in both themes by `.repo-card-light`, so its
+    // Sync/gear buttons state their resting, hover, pressed, focus and disabled
+    // colours literally. Semantic tokens are what went wrong there: `bg-surface-3`
+    // resolved to the dark value inside the white card and the label disappeared.
+    // The card-scope tokens still back every other child (borders, muted text).
+    const source = rawSource
+      .replace(/data-task-checkbox[\s\S]*?<\/span>/, '')
+      .replace(/const CARD_[A-Z_]+ =[\s\S]*?;\s*\n/g, '');
     for (const pattern of PALETTE_PATTERNS) {
       if (pattern.test(source)) problems.push(`${name}: ${pattern}`);
     }

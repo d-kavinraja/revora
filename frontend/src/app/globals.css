@@ -776,10 +776,15 @@ html.admin-dark body {
  * components are unaffected.
  */
 .repo-card-light {
+  --background: oklch(1 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --surface-1: oklch(0.98 0 0);
   --surface-2: oklch(0.96 0 0);
+  /* --surface-3 backs the hover/pressed fill of the card's Sync button.
+     Without it the dark value (oklch 0.19) lands on the white card while the
+     label keeps its light-theme colour, giving a dark unreadable pill. */
+  --surface-3: oklch(0.94 0 0);
   --foreground: oklch(0.145 0 0);
   --muted: oklch(0.96 0 0);
   --muted-foreground: oklch(0.5 0 0);

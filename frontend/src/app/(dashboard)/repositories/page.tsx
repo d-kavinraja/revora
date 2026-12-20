@@ -37,6 +37,41 @@ const LANG_COLORS: Record<string, string> = {
 
 type IconHandle = { startAnimation: () => void; stopAnimation: () => void };
 
+/*
+ * The repository card keeps a white surface in both themes, so its controls are
+ * pinned to explicit light-surface colours instead of theme tokens. A semantic
+ * token (`bg-surface-3`, `bg-accent`, `bg-foreground`) would resolve to its dark
+ * value under `.dark` and leave a dark pill with dark text inside the white
+ * card. Both themes therefore render the same resting, hover, pressed, focus and
+ * disabled states.
+ */
+const CARD_SYNC_BUTTON =
+  'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ' +
+  'bg-slate-50 border-slate-200 text-slate-700 cursor-pointer transition-colors ' +
+  'hover:bg-slate-100 hover:border-slate-300 hover:text-slate-900 ' +
+  'active:bg-slate-200 active:border-slate-300 active:text-slate-900 ' +
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ' +
+  'focus-visible:ring-offset-1 focus-visible:ring-offset-white ' +
+  'disabled:bg-blue-50 disabled:border-blue-200 disabled:text-blue-700 ' +
+  'disabled:opacity-100 disabled:cursor-default';
+
+const CARD_ICON_BUTTON =
+  'inline-flex items-center justify-center rounded-lg border p-1.5 cursor-pointer ' +
+  'bg-slate-50 border-slate-200 text-slate-500 transition-colors ' +
+  'hover:bg-slate-100 hover:border-slate-300 hover:text-slate-900 ' +
+  'active:bg-slate-200 active:border-slate-300 active:text-slate-900 ' +
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ' +
+  'focus-visible:ring-offset-1 focus-visible:ring-offset-white ' +
+  'disabled:bg-slate-50 disabled:border-slate-200 disabled:text-slate-400 ' +
+  'disabled:opacity-100 disabled:cursor-not-allowed';
+
+// Icon colours for the same controls, kept beside the class lists so the card's
+// light-surface exception covers every colour it renders.
+const CARD_ICON_MUTED = 'text-slate-500';
+const CARD_SYNC_IDLE_ICON = 'text-slate-500';
+const CARD_SYNC_BUSY_ICON = 'text-blue-600';
+const CARD_SYNC_BUSY_LABEL = 'text-blue-700';
+
 /** Completion notice for one background repository sync. `baseline` is the
  *  state object that produced it, used as the identity for one-shot effects. */
 type SyncNotice = {
@@ -363,11 +398,11 @@ function RepositoryCard({
             <button
               disabled={configuringRepoId === repo.id || syncingRepoId === repo.id || isReviewActive}
               onClick={() => onConfigure(repo)}
-              className={`p-1.5 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-brand/60 focus-visible:outline-offset-1 ${isReviewActive ? 'opacity-40 cursor-not-allowed text-muted-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-surface-2 cursor-pointer disabled:opacity-50'}`}
+              className={CARD_ICON_BUTTON}
               title={isReviewActive ? `Model configuration is locked while a review is ${repo.active_review_status} on this repository.` : 'Configure model'}
             >
               {configuringRepoId === repo.id ? (
-                <LoaderIcon size={14} className="text-muted-foreground" animate />
+                <LoaderIcon size={14} className={CARD_ICON_MUTED} animate />
               ) : (
                 <SettingsIcon ref={settingsRef} size={14} isAnimated={false} />
               )}
@@ -377,16 +412,16 @@ function RepositoryCard({
             <button
               disabled={syncingRepoId !== null}
               onClick={() => handleSync(repo.id)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-surface-2 hover:bg-surface-3 text-muted-foreground hover:text-foreground rounded-lg text-xs font-medium transition-colors cursor-pointer border border-border disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-brand/60 focus-visible:outline-offset-1"
+              className={CARD_SYNC_BUTTON}
             >
               {syncingRepoId === repo.id ? (
                 <>
-                  <LoaderIcon size={12} className="text-muted-foreground" animate />
-                  Syncing...
+                  <LoaderIcon size={12} className={CARD_SYNC_BUSY_ICON} animate />
+                  <span className={CARD_SYNC_BUSY_LABEL}>Syncing...</span>
                 </>
               ) : (
                 <>
-                  <RefreshCw size={12} className="text-muted-foreground" />
+                  <RefreshCw size={12} className={CARD_SYNC_IDLE_ICON} />
                   Sync
                 </>
               )}
