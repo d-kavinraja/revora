@@ -186,6 +186,7 @@ class LLMService:
         managed = await self._is_managed(provider)
         custom_base_url: str | None = None
         custom_api_key: str | None = None
+        resolved_key_id: uuid.UUID | None = None
         if provider == "openai_compatible":
             # Custom endpoints are user-owned: one endpoint per credential,
             # resolved exactly as configured. No environment fallback and no
@@ -209,6 +210,7 @@ class LLMService:
                     "Stored endpoint credential could not be decrypted."
                 ) from exc
             custom_base_url = api_key_record.base_url
+            resolved_key_id = api_key_record.id
         if managed and await self._is_cloud(provider):
             # kLLM Cloud is server-owned but has its own relay, catalog and
             # approval gate: it must never touch KLLM_SERVER_URL or a user key.
@@ -228,7 +230,15 @@ class LLMService:
             # still requires a value, so use a non-secret placeholder.
             api_key = custom_api_key or "sk-no-key"
         else:
-            api_key = await self._resolve_api_key(user_id, provider, api_key_id)
+            if (
+                type(self)._resolve_api_key is _DEFAULT_RESOLVE_API_KEY
+                and "_resolve_api_key" not in self.__dict__
+            ):
+                resolved_key_id, api_key = await self._resolve_api_key_with_id(
+                    user_id, provider, api_key_id
+                )
+            else:
+                api_key = await self._resolve_api_key(user_id, provider, api_key_id)
             if not api_key:
                 raise ValueError(
                     f"No valid API key found for provider '{provider}'. "
@@ -327,6 +337,8 @@ class LLMService:
                 except (AttributeError, IndexError, TypeError):
                     raw_reason = None
                 finish_reason = normalize_finish_reason(raw_reason)
+                if resolved_key_id is not None:
+                    await self._mark_api_key_used(resolved_key_id)
                 return content, input_tokens, output_tokens, finish_reason
             return None, 0, 0, ""
 
@@ -685,13 +697,24 @@ class LLMService:
                 return record
             return await api_key_service.get_usable_key(db, user_id, provider)
 
-    async def _resolve_api_key(
+    async def _mark_api_key_used(self, key_id: uuid.UUID) -> None:
+        try:
+            async with AsyncSessionLocal() as db:
+                await api_key_service.mark_last_used(db, key_id)
+        except Exception as exc:
+            logger.warning(
+                "Failed to update last_used_at for api_key_id=%s: %s",
+                key_id,
+                exc,
+            )
+
+    async def _resolve_api_key_with_id(
         self,
         user_id: uuid.UUID,
         provider: str,
         api_key_id: str | None = None,
-    ) -> str | None:
-        """Resolve API key from database only.
+    ) -> tuple[uuid.UUID | None, str | None]:
+        """Resolve API key and its database ID from the database only.
 
         When api_key_id is provided (MODE 1), ONLY that specific key is used.
         When api_key_id is None (MODE 2), the first valid key for the provider is used.
@@ -705,10 +728,14 @@ class LLMService:
                     from app.core.security import encryption_service
 
                     try:
-                        key_uuid = uuid.UUID(api_key_id)
-                    except ValueError:
+                        key_uuid = (
+                            api_key_id
+                            if isinstance(api_key_id, uuid.UUID)
+                            else uuid.UUID(api_key_id)
+                        )
+                    except (TypeError, ValueError):
                         logger.warning("Invalid API key ID format")
-                        return None
+                        return None, None
 
                     db_key = await api_key_service.get_by_id(db, key_uuid)
                     if (
@@ -722,9 +749,9 @@ class LLMService:
                             f"Resolved API key by id: {db_key.label} "
                             f"(provider={db_key.provider})"
                         )
-                        return decrypted
+                        return db_key.id, decrypted
                     logger.warning("API key not found or not valid for user")
-                    return None
+                    return None, None
                 else:
                     logger.info(
                         f"Resolving API key by provider={provider} for user={user_id}"
@@ -738,14 +765,32 @@ class LLMService:
                             f"Resolved API key: id={key_id} "
                             f"(provider={provider}, {len(all_keys)} total keys)"
                         )
-                        return key_value
+                        return key_id, key_value
                     logger.warning(
                         f"No API key found for provider={provider}, user={user_id}"
                     )
-                    return None
+                    return None, None
         except Exception as e:
             logger.warning(f"Failed to resolve API key from database: {e}")
-            return None
+            return None, None
+
+    async def _resolve_api_key(
+        self,
+        user_id: uuid.UUID,
+        provider: str,
+        api_key_id: str | None = None,
+    ) -> str | None:
+        """Resolve API key from database only.
+
+        When api_key_id is provided (MODE 1), ONLY that specific key is used.
+        When api_key_id is None (MODE 2), the first valid key for the provider is used.
+
+        No environment variable fallback — env keys are handled by resolve_provider_config().
+        """
+        _, key_value = await self._resolve_api_key_with_id(
+            user_id, provider, api_key_id
+        )
+        return key_value
 
     async def get_provider_keys_for_user(
         self,
@@ -817,4 +862,5 @@ class LLMService:
         return model, None
 
 
+_DEFAULT_RESOLVE_API_KEY = LLMService._resolve_api_key
 llm_service = LLMService()
