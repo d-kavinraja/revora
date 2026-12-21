@@ -4,6 +4,7 @@ import time
 import uuid
 
 from app.ai.llm import llm_service, normalize_completion_result
+from app.db.session import AsyncSessionLocal
 from app.orchestrator.models import LLMResponse
 from app.services.api_key_service import api_key_service
 from app.services.cost_estimator import cost_estimator
@@ -93,11 +94,19 @@ class RetryFailoverService:
 
                 if api_key_id:
                     try:
-                        await api_key_service.mark_last_used(
-                            None, uuid.UUID(api_key_id)
+                        key_uuid = (
+                            api_key_id
+                            if isinstance(api_key_id, uuid.UUID)
+                            else uuid.UUID(api_key_id)
                         )
-                    except Exception:
-                        pass
+                        async with AsyncSessionLocal() as db:
+                            await api_key_service.mark_last_used(db, key_uuid)
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to update last_used_at for api_key_id=%s: %s",
+                            api_key_id,
+                            exc,
+                        )
 
                 return LLMResponse(
                     content=response_text,
