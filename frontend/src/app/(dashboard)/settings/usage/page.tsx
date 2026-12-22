@@ -7,6 +7,7 @@ import { api, type UsageRecord, type UsageSummary } from '@/lib/api';
 import { usePlatformFeatures, featureState } from '@/lib/use-platform-features';
 import { useClientMounted } from '@/lib/use-client-mounted';
 import { FeatureUnavailable } from '@/components/shared/feature-unavailable';
+import { UsageBudgets } from '@/components/usage/usage-budgets';
 import { UsageChart } from '@/components/usage/usage-chart';
 import { KpiTile, RankedList, StatGroup } from '@/components/admin/metrics';
 import { AdminLoading, QueryError } from '@/components/admin/states';
@@ -147,6 +148,8 @@ export default function UsagePage() {
           <KpiTile label="Total cost" value={money(summary.total_cost_usd)} icon={<Coins size={16} />} tone="success" />
         </StatGroup>
       )}
+
+      {mounted && <UsageBudgets />}
 
       <UsageChart data={trend} isLoading={trendQuery.isPending} />
 
