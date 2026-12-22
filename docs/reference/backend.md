@@ -50,6 +50,19 @@ All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
 - `POST /api/v1/setup/recover` — consumes a terminal-issued recovery code and a new
   password; issues no cookie.
 
+### Cost budgets
+
+In **Settings → Usage**, choose **New budget**, select a daily or monthly UTC period and enter a positive USD limit. Leave both scope fields empty for all usage or enter exact provider and feature IDs. For example, a monthly limit of 25 with only the feature set to `review` covers that feature across providers. The chart range does not change the budget period.
+
+Under `/api/v1/platform-usage/budgets`, authenticated users can manage their own budgets.
+
+- `GET` lists budgets including paused ones. The UI compares `spent_usd` with `limit_usd` and shows any overage.
+- `POST` accepts `budget_type` (`daily` or `monthly`), `limit_usd` and optional `provider` and `feature`. Omit unused scopes.
+- `PUT /{id}` changes the limit or toggles `is_active`. Create a new budget to change scope or period.
+- `DELETE /{id}` removes the budget and returns 204. The UI asks for confirmation.
+
+These controls manage stored budgets. Spending reflects what the backend records and a configured limit does not guarantee that every request will be blocked.
+
 ## Health and readiness
 
 Health endpoints outside the API prefix:
