@@ -27,41 +27,60 @@ class EvidenceEngine:
     verification stays a separate, explicitly-scored layer.
     """
 
+    def __init__(self) -> None:
+        # repo real path -> {repository-relative path: real absolute path}
+        self._file_index: dict[str, dict[str, str]] = {}
+
+    def _index(self, repo_path: str) -> dict[str, str]:
+        """Map workspace-relative paths to real files, once per workspace.
+
+        The index comes from a trusted walk of the workspace: symlinked
+        directories are not descended, and any entry resolving outside the
+        workspace is dropped. A cited path can only *select* an entry here, so
+        user-provided text is never joined into a filesystem path.
+        """
+        base_dir = os.path.realpath(repo_path)
+        cached = self._file_index.get(base_dir)
+        if cached is not None:
+            return cached
+        files: dict[str, str] = {}
+        for root, dirs, names in os.walk(base_dir):
+            dirs[:] = [
+                name for name in dirs if not os.path.islink(os.path.join(root, name))
+            ]
+            for name in names:
+                candidate = os.path.realpath(os.path.join(root, name))
+                try:
+                    if os.path.commonpath((base_dir, candidate)) != base_dir:
+                        continue
+                except ValueError:
+                    continue
+                relative = os.path.relpath(candidate, base_dir).replace(os.sep, "/")
+                files.setdefault(relative, candidate)
+        self._file_index[base_dir] = files
+        return files
+
     def _resolve_file(self, repo_path: str, file_path: str) -> str | None:
         if not isinstance(file_path, str) or not file_path:
             return None
-
-        base_dir = os.path.realpath(repo_path)
         target = file_path.replace("\\", "/").strip("/")
         target = posixpath.normpath(target)
         if target in ("", ".", "..") or target.startswith("../"):
             return None
 
-        def _contained(candidate: str) -> bool:
-            try:
-                return os.path.commonpath((base_dir, candidate)) == base_dir
-            except ValueError:
-                return False
+        files = self._index(repo_path)
 
         # 1. Exact repository-relative path.
-        exact = os.path.realpath(os.path.join(base_dir, target))
-        if _contained(exact) and os.path.isfile(exact):
+        exact = files.get(target)
+        if exact is not None:
             return exact
 
         # 2. Unique suffix match (handles a leading directory component the
         #    model omitted). Ambiguous basenames are rejected, never guessed.
-        matches: list[str] = []
-        for root, dirs, files in os.walk(base_dir):
-            dirs[:] = [
-                name for name in dirs if not os.path.islink(os.path.join(root, name))
-            ]
-            for name in files:
-                candidate = os.path.realpath(os.path.join(root, name))
-                if not _contained(candidate):
-                    continue
-                relative = os.path.relpath(candidate, base_dir).replace(os.sep, "/")
-                if relative == target or relative.endswith("/" + target):
-                    matches.append(candidate)
+        suffix = "/" + target
+        matches = [
+            path for relative, path in files.items() if relative.endswith(suffix)
+        ]
         if len(matches) == 1:
             return matches[0]
         return None

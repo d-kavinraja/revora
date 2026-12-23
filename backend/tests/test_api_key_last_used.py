@@ -259,7 +259,15 @@ async def test_retry_failover_logs_warning_when_mark_last_used_fails(
         )
 
     assert result.content == "done"
-    assert any(
-        "Failed to update last_used_at" in rec.message and str(key_id) in rec.message
+    warnings = [
+        rec.message
         for rec in caplog.records
-    )
+        if "Failed to update last_used_at" in rec.message
+    ]
+    assert warnings
+    # The failure is reported by class only: neither the key identifier nor
+    # the exception text may reach the logs.
+    for message in warnings:
+        assert "RuntimeError" in message
+        assert str(key_id) not in message
+        assert "db unavailable" not in message

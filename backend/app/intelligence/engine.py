@@ -75,7 +75,8 @@ class IntelligenceEngine:
             IntelligenceResult with data from all successful detectors.
         """
         start = time.time()
-        logger.info(f"Starting repository intelligence analysis for: {repo_path}")
+        # The workspace path is host filesystem detail; never log it.
+        logger.info("Starting repository intelligence analysis")
 
         # Initialize walker if not provided
         if walker is None:

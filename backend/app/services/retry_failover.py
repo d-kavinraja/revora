@@ -102,10 +102,11 @@ class RetryFailoverService:
                         async with AsyncSessionLocal() as db:
                             await api_key_service.mark_last_used(db, key_uuid)
                     except Exception as exc:
+                        # Best-effort bookkeeping: never log the key identifier
+                        # or the exception text, only the failure class.
                         logger.warning(
-                            "Failed to update last_used_at for api_key_id=%s: %s",
-                            api_key_id,
-                            exc,
+                            "Failed to update last_used_at (%s)",
+                            type(exc).__name__,
                         )
 
                 return LLMResponse(

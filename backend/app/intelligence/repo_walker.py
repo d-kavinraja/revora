@@ -66,7 +66,8 @@ class RepoWalker:
             return
 
         if not os.path.isdir(self.repo_path):
-            logger.warning(f"Repository path does not exist: {self.repo_path}")
+            # Never log the workspace path itself: it is host filesystem detail.
+            logger.warning("Repository path does not exist; skipping walk")
             self._file_paths = []
             self._extensions = {}
             self._walked = True
@@ -109,14 +110,14 @@ class RepoWalker:
                 # Skip symlinked files and anything resolving outside the
                 # checkout root.
                 if os.path.islink(full_path):
-                    logger.warning(f"Skipping symlinked file: {full_path}")
+                    logger.debug("Skipping symlinked file")
                     continue
                 real_path = os.path.realpath(full_path)
                 if (
                     real_path != self._real_root
                     and not real_path.startswith(self._real_root + os.sep)
                 ):
-                    logger.warning(f"Skipping path escaping checkout: {full_path}")
+                    logger.warning("Skipping path escaping checkout")
                     continue
                 rel_path = os.path.relpath(full_path, self.repo_path)
 
@@ -128,9 +129,9 @@ class RepoWalker:
         self._walked = True
 
         logger.info(
-            f"RepoWalker: indexed {len(file_paths)} files "
-            f"with {len(extensions)} unique extensions "
-            f"in {self.repo_path}"
+            "RepoWalker: indexed %d files with %d unique extensions",
+            len(file_paths),
+            len(extensions),
         )
 
     @property

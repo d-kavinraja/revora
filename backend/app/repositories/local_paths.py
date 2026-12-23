@@ -225,22 +225,39 @@ def resolve_local_repository(
             code="outside_allowed_roots",
         )
 
+    # Rebuild the path from the validated root and its relative part so every
+    # later filesystem access uses a path proven to live under that root; the
+    # raw user string is never used again after validation.
+    try:
+        safe_path = resolved.relative_to(chosen_root)
+        safe_path = chosen_root.joinpath(safe_path).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise LocalRepositoryError(
+            "Local repository path could not be confined to its allowed root.",
+            code="outside_allowed_roots",
+        ) from exc
+    if not _is_within(safe_path, chosen_root):
+        raise LocalRepositoryError(
+            "Local repository resolves outside every allowed root.",
+            code="outside_allowed_roots",
+        )
+
     files, total = _scan_limits(
-        resolved,
+        safe_path,
         max_files if max_files is not None else settings.LOCAL_REPO_MAX_FILES,
         max_bytes if max_bytes is not None else settings.LOCAL_REPO_MAX_BYTES,
         max_depth if max_depth is not None else settings.LOCAL_REPO_MAX_PATH_DEPTH,
     )
     if files == 0:
         raise LocalRepositoryError("Local repository contains no analysable files.", code="empty_repository")
-    path_hash = hashlib.sha256(_normalized(resolved).encode("utf-8")).hexdigest()
+    path_hash = hashlib.sha256(_normalized(safe_path).encode("utf-8")).hexdigest()
     return ResolvedLocalRepository(
-        path=resolved,
+        path=safe_path,
         root=chosen_root,
         root_label=(chosen_root.name or str(chosen_root))[:100],
         path_hash=path_hash,
-        display_name=(resolved.name or chosen_root.name or "local-repo")[:255],
-        is_git=(resolved / ".git").exists(),
+        display_name=(safe_path.name or chosen_root.name or "local-repo")[:255],
+        is_git=(safe_path / ".git").exists(),
         file_count=files,
         total_bytes=total,
     )

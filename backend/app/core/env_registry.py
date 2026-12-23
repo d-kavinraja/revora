@@ -699,7 +699,12 @@ def _check_range(spec: EnvSpec, number: float) -> None:
 
 #: An environment-variable reference that survived expansion (``$VAR``,
 #: ``${VAR}`` or ``%VAR%``) means the named variable is not defined.
-_UNRESOLVED_VAR_RE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|%[A-Za-z_][A-Za-z0-9_]*%")
+# Every alternative is a fixed-shape variable reference, so matching is linear
+# in the input length: the braced form accepts only an identifier (an earlier
+# `[^}]+` backtracked polynomially on inputs like '${{' repeated many times).
+_UNRESOLVED_VAR_RE = re.compile(
+    r"\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|%[A-Za-z_][A-Za-z0-9_]*%"
+)
 
 
 def _expand_configured_path(item: str) -> str:
