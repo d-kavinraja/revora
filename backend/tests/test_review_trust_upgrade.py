@@ -214,7 +214,7 @@ def test_optimizer_middle_truncation_keeps_head_and_tail():
 
 @pytest.mark.asyncio
 async def test_pr_diff_is_pinned_to_queued_snapshot(monkeypatch):
-    import app.github.webhooks as webhooks
+    from app.github import webhooks
 
     calls: list[tuple[str, dict]] = []
 
