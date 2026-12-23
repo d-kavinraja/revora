@@ -7,6 +7,7 @@ answer from one an output limit cut short.
 """
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 
 from app.ai import llm as llm_mod
@@ -64,7 +65,7 @@ def test_get_completion_reports_the_reason_for_a_generic_provider(monkeypatch):
     monkeypatch.setattr(type(llm_mod.llm_service), "_resolve_api_key", _no_key)
     text, tin, tout, reason = _run(
         llm_mod.llm_service.get_completion(
-            user_id="u",
+            user_id=uuid.uuid4(),
             provider="ollama",
             messages=[{"role": "user", "content": "x"}],
             model="llama",

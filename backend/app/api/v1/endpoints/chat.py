@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.llm import llm_service
+from app.ai.llm import BudgetExceededError, llm_service
 from app.api.v1.endpoints.chat_stream_response import LeaseStreamingResponse
 from app.core.config import settings
 from app.core.deps import get_current_user, get_current_user_for_stream
@@ -485,6 +485,8 @@ async def create_chat_completion(
                     return llm_service.stream_cloud_completion(
                         cloud_model,
                         messages,
+                        user_id=current_user.id,
+                        feature="chat",
                         max_tokens=max_tokens,
                         temperature=request.temperature,
                         request_id=request_id,
@@ -543,6 +545,7 @@ async def create_chat_completion(
                     ),
                     usage=usage_snapshot,
                     request_id=request_id,
+                    feature="chat",
                 ),
                 on_close=_close_stream,
                 media_type="text/event-stream; charset=utf-8",
@@ -556,6 +559,8 @@ async def create_chat_completion(
                 await llm_service.complete_cloud(
                     cloud_model,
                     messages,
+                    user_id=current_user.id,
+                    feature="chat",
                     max_tokens=max_tokens,
                     temperature=request.temperature,
                     timeout=FIRST_TOKEN_TIMEOUT_SECONDS,
@@ -566,6 +571,8 @@ async def create_chat_completion(
                 await llm_service.complete_managed(
                     model,
                     messages,
+                    user_id=current_user.id,
+                    feature="chat",
                     max_tokens=max_tokens,
                     temperature=request.temperature,
                     reasoning_effort=reasoning_effort,
@@ -622,6 +629,11 @@ async def create_chat_completion(
         ) from exc
     except HTTPException:
         raise
+    except BudgetExceededError as exc:
+        raise HTTPException(
+            status_code=402,
+            detail={"code": exc.reason_code, "message": str(exc)},
+        ) from exc
     except KllmCloudError as exc:
         raise HTTPException(
             status_code=exc.status_code,

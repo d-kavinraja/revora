@@ -3,7 +3,10 @@ import logging
 import time
 import uuid
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.ai.llm import (
+    BudgetExceededError,
     ManagedModelError,
     ProviderCallTimeoutError,
     llm_service,
@@ -98,6 +101,7 @@ class LLMOrchestrator:
         fallback_routes: list[FallbackRoute] | None = None,
         cancel_check=None,
         max_output_tokens: int | None = None,
+        feature: str | None = None,
     ) -> LLMResponse:
         """Execute an LLM call, trying the primary then eligible fallbacks.
 
@@ -120,6 +124,7 @@ class LLMOrchestrator:
             max_output_tokens: Output ceiling the caller reserved. When given it
                 is sent to the provider, so an answer is not silently cut off
                 at a provider default the caller never chose.
+            feature: Usage feature label, so feature-scoped budgets apply.
 
         Returns:
             LLMResponse with content and usage stats, plus the provider's own
@@ -127,6 +132,7 @@ class LLMOrchestrator:
 
         Raises:
             RuntimeError: With the exact error message from the provider.
+            BudgetExceededError: If a matching cost budget is already spent.
             ValueError: If no valid API key is found.
             asyncio.CancelledError: If cancelled before an attempt.
         """
@@ -153,6 +159,7 @@ class LLMOrchestrator:
             chain.append((route.provider, route.model, route.api_key_id, True))
 
         is_explicit = config_source == CONFIG_SOURCE_REPO
+        feature_kwargs = {"feature": feature} if feature else {}
         last_error: Exception | None = None
         # Preserve the first authoritative managed-model error across generic
         # fallback failures; a later generic exception must not erase it.
@@ -211,6 +218,7 @@ class LLMOrchestrator:
                                 api_key_id=key_id,
                                 cancel_check=cancel_check,
                                 max_output_tokens=max_output_tokens,
+                                **feature_kwargs,
                             )
                         )
 
@@ -280,6 +288,13 @@ class LLMOrchestrator:
                     # A bounded call that hit the configured time budget is
                     # never retried and never falls back: the operator asked
                     # for one bounded call, not for a slower stall (Batch 9).
+                    raise
+
+                except (BudgetExceededError, SQLAlchemyError):
+                    # A spent budget stops the review instead of moving the cost
+                    # to a fallback provider. A database error can come from
+                    # recording a call that was already paid for, so another
+                    # attempt could pay for it twice.
                     raise
 
                 except Exception as e:

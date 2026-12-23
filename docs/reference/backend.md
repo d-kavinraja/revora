@@ -52,7 +52,7 @@ All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
 
 ### Cost budgets
 
-In **Settings → Usage**, choose **New budget**, select a daily or monthly UTC period and enter a positive USD limit. Leave both scope fields empty for all usage or enter exact provider and feature IDs. For example, a monthly limit of 25 with only the feature set to `review` covers that feature across providers. The chart range does not change the budget period.
+In **Settings → Usage**, choose **New budget**, select a daily or monthly UTC period and enter a positive USD limit. Leave both scope fields empty for all usage or enter exact provider and feature IDs. For example, a monthly limit of 25 with only the feature set to `code_review` covers that feature across providers. The feature IDs in use are `chat`, `persistent_chat` and `code_review`. The chart range does not change the budget period.
 
 Under `/api/v1/platform-usage/budgets`, authenticated users can manage their own budgets.
 
@@ -61,7 +61,13 @@ Under `/api/v1/platform-usage/budgets`, authenticated users can manage their own
 - `PUT /{id}` changes the limit or toggles `is_active`. Create a new budget to change scope or period.
 - `DELETE /{id}` removes the budget and returns 204. The UI asks for confirmation.
 
-These controls manage stored budgets. Spending reflects what the backend records and a configured limit does not guarantee that every request will be blocked.
+Active budgets are enforced in `app/ai/llm.py`, which every provider call goes through:
+
+- Before a call, `CostEstimator.check_budget` looks for a matching budget with `spent_usd >= limit_usd`. If there is one the provider is not contacted and `BudgetExceededError` (`reason_code` `budget_exceeded`) is raised. Chat returns it as HTTP 402, or as an SSE `error` event when streaming. A review fails without a retry or a fallback provider.
+- After a call, `CostEstimator.record_spend` adds the estimated cost to every matching budget. This does not depend on the usage analytics settings.
+- An unscoped budget covers every provider, so once it is spent it also stops providers without a token cost, such as Ollama and local kLLM.
+
+The limit is not a hard cap. Calls already in flight when a budget runs out still finish and are charged, costs are estimates from the provider rate table, and failed calls are not charged. A new budget starts at zero and does not count earlier usage in the period.
 
 ## Health and readiness
 

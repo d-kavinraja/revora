@@ -889,6 +889,7 @@ class ReviewPipeline:
                 callback=emitter.emit,
                 fallback_routes=fallback_routes,
                 cancel_check=cancel_check,
+                feature="code_review",
             )
             await emitter.emit(
                 "receiving_ai_response",

@@ -217,7 +217,8 @@ async def _generate(
             if is_cloud:
                 cloud_model = kllm_cloud_service.model_id_from_key(model)
                 stream_factory = lambda: llm_service.stream_cloud_completion(
-                    cloud_model, messages, max_tokens=max_tokens,
+                    cloud_model, messages, user_id=user_id,
+                    feature="persistent_chat", max_tokens=max_tokens,
                     temperature=temperature,
                     request_id=usage_snapshot.request_id,
                 )
@@ -230,6 +231,7 @@ async def _generate(
                     first_token_timeout=first_token_timeout,
                     usage=usage_snapshot,
                     request_id=usage_snapshot.request_id,
+                    feature="persistent_chat",
                 ):
                     still_current = await claim_is_current(
                         db, user_id, conversation_id, claim_id
@@ -336,12 +338,14 @@ async def _generate(
         if kllm_cloud_service.is_cloud_key(model):
             result = await llm_service.complete_cloud(
                 kllm_cloud_service.model_id_from_key(model), messages,
+                user_id=user_id, feature="persistent_chat",
                 max_tokens=max_tokens, temperature=temperature,
                 timeout=FIRST_TOKEN_TIMEOUT_SECONDS,
             )
         else:
             result = await llm_service.complete_managed(
-                model, messages, max_tokens=max_tokens, temperature=temperature,
+                model, messages, user_id=user_id, feature="persistent_chat",
+                max_tokens=max_tokens, temperature=temperature,
                 reasoning_effort=reasoning_effort,
                 timeout=FIRST_TOKEN_TIMEOUT_SECONDS,
             )
