@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -20,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.workspace import RepositoryReviewPolicy
+from app.services.review_skill_registry import SKILL_DEFINITIONS, load_skills
 
 PERSONAS: list[dict[str, Any]] = [
     {
@@ -87,75 +89,6 @@ AGENTS: list[dict[str, Any]] = [
     },
 ]
 
-SKILLS: list[dict[str, Any]] = [
-    {
-        "id": "security_audit",
-        "label": "Security audit",
-        "description": "Trace untrusted input to sinks and flag missing controls.",
-        "focus": ["SECURITY"],
-    },
-    {
-        "id": "dependency_review",
-        "label": "Dependency review",
-        "description": "Review new or changed dependencies for supply-chain risk.",
-        "focus": ["SECURITY", "MAINTAINABILITY"],
-    },
-    {
-        "id": "api_contract",
-        "label": "API contract",
-        "description": "Detect breaking response, parameter and schema changes.",
-        "focus": ["API"],
-    },
-    {
-        "id": "migration_safety",
-        "label": "Migration safety",
-        "description": "Check reversibility, locking and data-loss risks.",
-        "focus": ["DATABASE"],
-    },
-    {
-        "id": "test_coverage",
-        "label": "Test coverage",
-        "description": "Require tests for new branches and regression paths.",
-        "focus": ["TESTING"],
-    },
-    {
-        "id": "accessibility",
-        "label": "Accessibility",
-        "description": "Check keyboard, label, contrast and focus regressions.",
-        "focus": ["ACCESSIBILITY"],
-    },
-    {
-        "id": "docs_sync",
-        "label": "Docs sync",
-        "description": "Flag user-facing changes that leave docs stale.",
-        "focus": ["DOCUMENTATION"],
-    },
-    {
-        "id": "fastapi_python",
-        "label": "FastAPI / Python",
-        "description": "Check async correctness, Pydantic validation, dependency injection and status codes.",
-        "focus": ["API", "CORRECTNESS", "SECURITY"],
-    },
-    {
-        "id": "react_nextjs",
-        "label": "React / Next.js / TypeScript",
-        "description": "Check server/client boundaries, hooks rules, XSS sinks and type safety.",
-        "focus": ["CORRECTNESS", "SECURITY", "ACCESSIBILITY"],
-    },
-    {
-        "id": "sqlalchemy_postgres",
-        "label": "SQLAlchemy / PostgreSQL",
-        "description": "Check async session safety, N+1 queries, indexing, transactions and SQL injection.",
-        "focus": ["DATABASE", "PERFORMANCE", "SECURITY"],
-    },
-    {
-        "id": "docker_ci",
-        "label": "Docker / CI",
-        "description": "Check least-privilege containers, pinned images, secret hygiene and CI permissions.",
-        "focus": ["SECURITY", "RELIABILITY"],
-    },
-]
-
 CATEGORIES = [
     "SECURITY",
     "PERFORMANCE",
@@ -173,6 +106,7 @@ CATEGORIES = [
 STRICTNESS = ["lenient", "standard", "strict"]
 PERSONA_IDS = {item["id"] for item in PERSONAS}
 AGENT_IDS = {item["id"] for item in AGENTS}
+SKILLS = load_skills(SKILL_DEFINITIONS, set(CATEGORIES))
 SKILL_IDS = {item["id"] for item in SKILLS}
 # Sentinel stored in ``enabled_skills`` when a repository turns off context
 # recommendations without pinning any skill. An empty list is the database
@@ -263,6 +197,11 @@ class SkillSelection:
     def to_dict(self) -> dict[str, Any]:
         return {
             "selected_skills": list(self.selected_skills),
+            "skill_versions": {
+                skill["id"]: skill["version"]
+                for skill in SKILLS
+                if skill["id"] in self.selected_skills
+            },
             "recommended_skills": list(self.recommended_skills),
             "reasons": {k: list(v) for k, v in self.reasons.items()},
             "override_applied": self.override_applied,
@@ -395,6 +334,11 @@ def _recommend_from_changed_files(
             norm = norm[2:]
         if not norm:
             continue
+        for skill in SKILLS:
+            if skill["id"] not in reasons and any(
+                fnmatchcase(norm, pattern.lower()) for pattern in skill["globs"]
+            ):
+                _add_reason(reasons, skill["id"], "matched skill path pattern")
         path = PurePosixPath(norm)
         name = path.name
         segments = set(path.parts[:-1])
@@ -706,9 +650,13 @@ def build_policy_rules(
     else:
         active_skill_ids = set()
 
-    skill_labels = [s["label"] for s in SKILLS if s["id"] in active_skill_ids]
+    active = [s for s in SKILLS if s["id"] in active_skill_ids]
+    skill_labels = [s["label"] for s in active]
     if skill_labels:
         rules.append("Apply review skills: " + ", ".join(skill_labels) + ".")
+        for skill in active:
+            checklist = " ".join(skill["criteria"])
+            rules.append(f"Review skill {skill['id']}@{skill['version']}: {checklist}")
 
     if not policy:
         return rules

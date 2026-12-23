@@ -33,10 +33,15 @@ deterministic and does not run repository tests or install dependencies.
 ## Review policy
 
 Repository policy is stored in `repository_review_policies` and exposed via
-`GET/PUT /api/v1/repositories/{id}/review-policy`. The static catalog is
+`GET/PUT /api/v1/repositories/{id}/review-policy`. The startup catalog is
 available at `GET /api/v1/repositories/review-policy/catalog`. Policy rules
 are appended to the existing prompt builder's repository rules. Personas,
 agents, and skills are prompt lenses, not a separate agent runtime.
+
+Selected skills add versioned criteria to the repository rules. The
+`loading_repository_rules` event includes `skill_versions`, and completed
+execution stats store the same map under `review_skills`. Only selected
+skills appear there. See [Review skills and detectors](../development/review-skills.md).
 
 ## Related
 

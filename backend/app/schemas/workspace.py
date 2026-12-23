@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 FeedbackVerdict = Literal["acknowledged", "false_positive", "resolved"]
 
@@ -79,9 +79,27 @@ class CatalogEntry(BaseModel):
     focus: list[str] = Field(default_factory=list)
 
 
+_Criterion = Annotated[str, StringConstraints(min_length=1, max_length=240)]
+_Glob = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+
+
+class ReviewSkill(CatalogEntry):
+    """Trusted, declarative review guidance. Skills cannot execute callbacks."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$", max_length=32)
+    label: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=400)
+    focus: list[str] = Field(min_length=1, max_length=12)
+    criteria: list[_Criterion] = Field(min_length=1, max_length=4)
+    globs: list[_Glob] = Field(default_factory=list, max_length=8)
+
+
 class ReviewPolicyCatalog(BaseModel):
     personas: list[CatalogEntry]
     agents: list[CatalogEntry]
-    skills: list[CatalogEntry]
+    skills: list[ReviewSkill]
     categories: list[str]
     strictness_levels: list[str]
