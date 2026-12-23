@@ -13,6 +13,7 @@ class VerifiedFinding:
     suggestion: list[str] = field(default_factory=list)
     confidence: float = 0.0
     is_verified: bool = False
+    introduced_by_pr: bool | None = None
     checks_passed: list[str] = field(default_factory=list)
     checks_failed: list[str] = field(default_factory=list)
     rejection_reason: str | None = None
@@ -27,6 +28,15 @@ class VerificationResult:
     avg_confidence: float = 0.0
     hallucination_reports: list[dict] = field(default_factory=list)
     false_positive_reports: list[dict] = field(default_factory=list)
+    # Fail-closed publication metadata: these flags distinguish a genuine
+    # "no issues" answer from an unparseable/truncated/errored review.
+    parse_ok: bool = True
+    llm_truncated: bool = False
+    verification_error: str | None = None
+    # True when the untrusted PR text/diff contained instruction-like content.
+    # Approval is withheld in that case even if the model reported no findings:
+    # a successful injection must not be able to manufacture an APPROVE.
+    untrusted_instruction_detected: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -42,6 +52,7 @@ class VerificationResult:
                     "suggestion": f.suggestion,
                     "confidence": f.confidence,
                     "is_verified": f.is_verified,
+                    "introduced_by_pr": f.introduced_by_pr,
                     "checks_passed": f.checks_passed,
                     "checks_failed": f.checks_failed,
                     "rejection_reason": f.rejection_reason,
@@ -54,4 +65,8 @@ class VerificationResult:
             "avg_confidence": self.avg_confidence,
             "hallucination_reports": self.hallucination_reports,
             "false_positive_reports": self.false_positive_reports,
+            "parse_ok": self.parse_ok,
+            "llm_truncated": self.llm_truncated,
+            "verification_error": self.verification_error,
+            "untrusted_instruction_detected": self.untrusted_instruction_detected,
         }

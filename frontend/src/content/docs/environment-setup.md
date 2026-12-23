@@ -61,6 +61,7 @@ Optional backend settings:
 | Variable | Purpose |
 |---|---|
 | `REVIEW_WORKER_CONCURRENCY` | Review workers in-process (default 5, max 5) |
+| `REVIEW_PROMPT_TOKEN_BUDGET` | Prompt/context budget for PR reviews in tokens (default 16000, 4000–64000) |
 | `REDIS_URL` | Shared cache/queue instead of the in-process ones |
 | `CORS_ORIGINS` | Explicit frontend origins in production |
 | `DEPLOYMENT_MODE` | `cloud`, `self_hosted` (default) or `local` |

@@ -589,6 +589,7 @@ async def process_job(job_row) -> bool:
         pr_title = pull_request.get("title", "Pull Request")
         pr_body = pull_request.get("body", "") or ""
         head_sha = pull_request.get("head", {}).get("sha", job_row[3])
+        base_sha = (pull_request.get("base") or {}).get("sha")
 
         if not installation_id:
             raise ValueError(f"Missing installation_id in payload for job {job_id}")
@@ -626,8 +627,15 @@ async def process_job(job_row) -> bool:
                     f"GitHub installation {installation_id} authentication failed: {exc.category}"
                 ) from exc
 
-            # Get diff content
-            diff_content = await get_pr_diff(owner, repo_name, pr_number, token)
+            # Get diff content, pinned/verified against the queued head SHA.
+            diff_content = await get_pr_diff(
+                owner,
+                repo_name,
+                pr_number,
+                token,
+                expected_head_sha=head_sha,
+                base_sha=base_sha,
+            )
 
         # Re-check job status: the user may have cancelled this job while the
         # diff was being fetched (the claim → execution window spans seconds).
@@ -866,6 +874,7 @@ async def process_job(job_row) -> bool:
             user_id=user_id,
             provider=provider,
             model=model,
+            base_sha=base_sha,
             clone_url=clone_url,
             token=token,
             api_key_id=api_key_id,

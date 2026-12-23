@@ -22,6 +22,7 @@ from app.models.verification import (
 from app.security.error_sanitizer import sanitize_error_message
 from app.utils.security import safe_join
 from app.verification.cache import verification_cache
+from app.verification.diff_scope import parse_diff_scope, resolve_scope_path
 from app.verification.models import VerificationResult, VerifiedFinding
 from app.verification.pipeline import pipeline
 
@@ -102,10 +103,64 @@ class VerificationEngine:
         context["changed_files"] = changed_files or []
 
         # Populate dependencies for HallucinationDetector
-        context["dependencies"] = await self._parse_dependencies(repo_path)
+        dependencies = await self._parse_dependencies(repo_path)
+        context["dependencies"] = dependencies
+        # Resolve the repository's database usage so the SQL-injection check is
+        # reachable. Only a positive signal is recorded: dependency manifests
+        # are not exhaustive (Go/Java/Ruby, psycopg2-binary, ...), so an
+        # unknown repository must stay permissive rather than reject a genuine
+        # SQL finding as a hallucination.
+        _DB_DEPS = (
+            "sqlalchemy",
+            "psycopg",
+            "asyncpg",
+            "mysql",
+            "pymysql",
+            "pg",
+            "sqlite",
+            "prisma",
+            "sequelize",
+            "typeorm",
+            "django",
+            "knex",
+            "mongoose",
+            "jdbc",
+            "activerecord",
+            "gorm",
+            "hibernate",
+        )
 
-        # Extract findings
-        raw_findings = self._parse_findings(ai_response)
+        def _is_db_dependency(dep: object) -> bool:
+            name = (
+                str(dep)
+                .lower()
+                .split("=")[0]
+                .split("<")[0]
+                .split(">")[0]
+                .split("~")[0]
+                .split("!")[0]
+                .strip()
+            )
+            return any(name == marker or name.startswith(marker) for marker in _DB_DEPS)
+
+        context["is_database_repo"] = (
+            True if any(_is_db_dependency(dep) for dep in dependencies) else None
+        )
+
+        # Extract findings. parse_ok distinguishes a valid "no findings"
+        # structured answer from an unparseable/empty model response so the
+        # publisher can fail closed instead of approving blindly.
+        raw_findings, parse_ok = self._parse_findings_checked(ai_response)
+
+        # Annotate findings with diff scope (introduced vs context line).
+        diff_text = context.get("diff_content") if isinstance(context, dict) else None
+        scope = parse_diff_scope(diff_text if isinstance(diff_text, str) else None)
+        if diff_text:
+            for finding in raw_findings:
+                finding["introduced_by_pr"] = scope.is_introduced(
+                    resolve_scope_path(scope, finding.get("file_path", "")),
+                    finding.get("line_number"),
+                )
 
         # Run pipeline
         verified_raw, metrics = await pipeline.process(raw_findings, repo_path, context)
@@ -129,11 +184,26 @@ class VerificationEngine:
                     ),
                     confidence=finding.get("confidence", 0.0),
                     is_verified=finding.get("verified", False),
+                    introduced_by_pr=finding.get("introduced_by_pr"),
                     checks_passed=[],
                     checks_failed=[],
                     rejection_reason=None,
                 )
             )
+
+        # An untrusted-content injection attempt is recorded so the publisher
+        # can withhold APPROVE: a successful injection must never look like a
+        # clean review. This is structural (independent of prompt wording).
+        from app.security.content_guard import detect_injection
+
+        diff_for_scan = context.get("diff_content")
+        injection_detected = bool(
+            context.get("untrusted_instruction_detected")
+            or (
+                isinstance(diff_for_scan, str)
+                and detect_injection(diff_for_scan)[0]
+            )
+        )
 
         result = VerificationResult(
             findings=verified_findings,
@@ -143,6 +213,10 @@ class VerificationEngine:
             avg_confidence=metrics.get("avg_confidence", 0.0),
             hallucination_reports=metrics.get("hallucination_reports", []),
             false_positive_reports=metrics.get("false_positive_reports", []),
+            parse_ok=parse_ok,
+            llm_truncated=bool(context.get("llm_truncated", False)),
+            verification_error=context.get("verification_error"),
+            untrusted_instruction_detected=injection_detected,
         )
 
         review_id = context.get("review_id")
@@ -493,24 +567,47 @@ class VerificationEngine:
             )
             db.add(db_metric)
 
+            from app.services.analytics_shared import (
+                finding_fingerprint,
+                normalize_repo_path,
+            )
+
+            def _identity(file_path: str, category: str, description: str):
+                normalized = normalize_repo_path(file_path)
+                fingerprint = (
+                    finding_fingerprint(file_path, category, description)
+                    if (description or "").strip()
+                    else None
+                )
+                return normalized, fingerprint
+
             # Save verified findings
             for finding in verified_findings:
+                file_path = finding.get("file_path", "")
+                category = finding.get("category", "IMPROVEMENT")
+                description = finding.get("description", "")
+                normalized_path, fingerprint = _identity(
+                    file_path, category, description
+                )
                 db_finding = VerificationResultModel(
                     review_id=review_id,
                     execution_id=execution_id,
                     finding_id=finding.get("id", str(uuid.uuid4())),
                     title=finding.get("title", ""),
-                    file_path=finding.get("file_path", ""),
+                    file_path=file_path,
+                    normalized_path=normalized_path,
+                    fingerprint=fingerprint,
                     line_number=finding.get("line_number"),
-                    category=finding.get("category", "IMPROVEMENT"),
+                    category=category,
                     severity=finding.get("severity", "MEDIUM"),
-                    description=finding.get("description", ""),
+                    description=description,
                     suggested_fix=(
                         finding.get("suggested_fix")
                         if finding.get("suggested_fix")
                         else None
                     ),
                     is_verified=True,
+                    introduced_by_pr=finding.get("introduced_by_pr"),
                     confidence_score=finding.get("confidence", 0.0),
                 )
                 db.add(db_finding)
@@ -530,16 +627,25 @@ class VerificationEngine:
             for h in metrics.get("hallucination_reports", []):
                 raw = h.get("finding", {})
                 # Create a rejected finding record first
+                file_path = raw.get("file_path", "unknown")
+                category = raw.get("category", "UNKNOWN")
+                description = raw.get("description") or "Rejected finding"
+                normalized_path, fingerprint = _identity(
+                    file_path, category, description
+                )
                 db_finding = VerificationResultModel(
                     review_id=review_id,
                     execution_id=execution_id,
                     finding_id=h.get("finding_id", str(uuid.uuid4())),
-                    file_path=raw.get("file_path", "unknown"),
+                    file_path=file_path,
+                    normalized_path=normalized_path,
+                    fingerprint=fingerprint,
                     line_number=raw.get("line_number"),
-                    category=raw.get("category", "UNKNOWN"),
+                    category=category,
                     severity=raw.get("severity", "UNKNOWN"),
-                    description=raw.get("description", "Rejected finding"),
+                    description=description,
                     is_verified=False,
+                    introduced_by_pr=raw.get("introduced_by_pr"),
                     rejection_reason="Hallucination",
                 )
                 db.add(db_finding)
@@ -554,16 +660,25 @@ class VerificationEngine:
             # Save false positives
             for fp in metrics.get("false_positive_reports", []):
                 raw = fp.get("finding", {})
+                file_path = raw.get("file_path", "unknown")
+                category = raw.get("category", "UNKNOWN")
+                description = raw.get("description") or "Rejected finding"
+                normalized_path, fingerprint = _identity(
+                    file_path, category, description
+                )
                 db_finding = VerificationResultModel(
                     review_id=review_id,
                     execution_id=execution_id,
                     finding_id=fp.get("finding_id", str(uuid.uuid4())),
-                    file_path=raw.get("file_path", "unknown"),
+                    file_path=file_path,
+                    normalized_path=normalized_path,
+                    fingerprint=fingerprint,
                     line_number=raw.get("line_number"),
-                    category=raw.get("category", "UNKNOWN"),
+                    category=category,
                     severity=raw.get("severity", "UNKNOWN"),
-                    description=raw.get("description", "Rejected finding"),
+                    description=description,
                     is_verified=False,
+                    introduced_by_pr=raw.get("introduced_by_pr"),
                     rejection_reason="False Positive",
                 )
                 db.add(db_finding)
@@ -718,6 +833,139 @@ class VerificationEngine:
             if start < end and end - start <= 10:
                 return int(block[start:end])
 
+    @staticmethod
+    def _coerce_line_number(value: Any) -> int | None:
+        """Normalise a model-supplied line number to a positive int or None.
+
+        A malformed line number must never crash the review: non-numeric
+        strings, booleans, negative/zero values and non-integral floats all
+        degrade to ``None`` (no inline anchor) instead of raising downstream.
+        """
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, float):
+            return int(value) if value.is_integer() and value > 0 else None
+        if isinstance(value, str):
+            text = value.strip()
+            if re.fullmatch(r"\d{1,9}", text):
+                number = int(text)
+                return number if number > 0 else None
+        return None
+
+    def _parse_findings_checked(
+        self, response: str
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Parse model output and report whether parsing succeeded.
+
+        ``parse_ok`` is True only for a valid findings contract (a JSON object
+        with a ``findings`` list, or a JSON array), or when the documented
+        Markdown fallback extracted at least one finding. An empty/unparseable
+        response returns ``([], False)`` so it can never be approved.
+
+        Documented policy for partially-valid payloads: a *non-empty* finding
+        list is only treated as a successful parse when at least one entry is a
+        usable finding object. A payload such as ``{"findings": [1, 2, 3]}``
+        therefore returns ``([], False)`` (incomplete review, never APPROVE)
+        instead of silently becoming a valid empty review. When some entries
+        are usable and others are not, the usable findings are returned with
+        ``parse_ok=True`` and the dropped entries are logged - rejecting the
+        whole response would suppress genuine findings because of one junk
+        item.
+        """
+        raw = str(response or "").strip()
+        if not raw:
+            return [], False
+        candidate = raw
+        first_curly = raw.find("{")
+        last_curly = raw.rfind("}")
+        first_square = raw.find("[")
+        last_square = raw.rfind("]")
+        if first_curly != -1 and last_curly != -1 and first_square != -1 and last_square != -1:
+            candidate = (
+                raw[first_curly : last_curly + 1]
+                if first_curly < first_square and last_curly > last_square
+                else raw[first_square : last_square + 1]
+            )
+        elif first_curly != -1 and last_curly != -1:
+            candidate = raw[first_curly : last_curly + 1]
+        elif first_square != -1 and last_square != -1:
+            candidate = raw[first_square : last_square + 1]
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            # Unstructured output: accept the documented Markdown fallback only
+            # when it yields actionable findings that cite a file. Prose such
+            # as a refusal must not turn into a "finding".
+            if self._looks_like_refusal(raw) and "###" not in raw:
+                return [], False
+            findings = self._parse_findings(raw)
+            actionable = [
+                f for f in findings if str(f.get("file_path") or "").strip()
+            ]
+            return actionable, bool(actionable)
+        if isinstance(data, dict):
+            if not isinstance(data.get("findings"), list):
+                # A JSON object without the contract is not a valid empty review.
+                return [], False
+            items = data["findings"]
+            if not items and any(
+                str(data.get(key) or "").strip()
+                for key in ("error", "refusal", "note")
+            ):
+                # An error/refusal envelope is not a clean empty review.
+                return [], False
+        elif isinstance(data, list):
+            items = data
+        else:
+            return [], False
+        if not items:
+            return [], True
+        findings = self._normalise_json_items(items)
+        if len(findings) < len(items):
+            logger.warning(
+                "Dropped %s unusable finding entr(y/ies) from the model response",
+                len(items) - len(findings),
+            )
+        # Non-empty but nothing usable => incomplete review, never APPROVE.
+        return findings, bool(findings)
+
+    @staticmethod
+    def _looks_like_refusal(text: str) -> bool:
+        """Whether unstructured model text is a refusal, not a review."""
+        return bool(
+            re.search(
+                r"\b("
+                r"unable to|cannot (review|analy[sz]e|access)|can'?t (review|see)|"
+                r"could not (review|parse|read)|no (code|diff|changes)\b|"
+                r"empty diff|nothing to review|i apologi[sz]e"
+                r")\b",
+                text or "",
+                re.IGNORECASE,
+            )
+        )
+
+    def _normalise_json_items(self, items: list[Any]) -> list[dict[str, Any]]:
+        """Normalise structured finding entries; non-objects are dropped."""
+        findings: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            findings.append(
+                {
+                    "id": str(uuid.uuid4())[:8],
+                    "title": str(item.get("title") or ""),
+                    "file_path": str(item.get("file_path") or ""),
+                    "line_number": self._coerce_line_number(item.get("line_number")),
+                    "category": str(item.get("category") or "IMPROVEMENT").upper(),
+                    "severity": str(item.get("severity") or "MEDIUM").upper(),
+                    "description": str(item.get("description") or ""),
+                    "suggested_fix": str(item.get("suggested_fix") or ""),
+                }
+            )
+        return findings
+
     def _parse_findings(self, response: str) -> list[dict[str, Any]]:
         """
         Robust implementation of the Review Parser.
@@ -766,13 +1014,15 @@ class VerificationEngine:
                 findings.append(
                     {
                         "id": str(uuid.uuid4())[:8],
-                        "title": item.get("title", ""),
-                        "file_path": item.get("file_path", ""),
-                        "line_number": item.get("line_number"),
-                        "category": item.get("category", "IMPROVEMENT").upper(),
-                        "severity": item.get("severity", "MEDIUM").upper(),
-                        "description": item.get("description", ""),
-                        "suggested_fix": item.get("suggested_fix", ""),
+                        "title": str(item.get("title") or ""),
+                        "file_path": str(item.get("file_path") or ""),
+                        "line_number": self._coerce_line_number(
+                            item.get("line_number")
+                        ),
+                        "category": str(item.get("category") or "IMPROVEMENT").upper(),
+                        "severity": str(item.get("severity") or "MEDIUM").upper(),
+                        "description": str(item.get("description") or ""),
+                        "suggested_fix": str(item.get("suggested_fix") or ""),
                     }
                 )
 

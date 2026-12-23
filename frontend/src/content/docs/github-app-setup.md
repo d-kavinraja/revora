@@ -80,8 +80,11 @@ account that installed it.
 Open a PR in an installed repository. The webhook is HMAC-verified, a review job
 is queued, and progress streams to the dashboard over SSE. Revora creates one
 summary comment per PR and **edits** it on reruns instead of duplicating it;
-inline findings arrive as PR review comments with an `APPROVE`,
-`REQUEST_CHANGES` or `COMMENT` event.
+inline findings arrive as PR review comments pinned to the reviewed commit with
+an `APPROVE`, `REQUEST_CHANGES` or `COMMENT` event. `APPROVE` is only issued for
+a valid, complete review with no findings; an incomplete review is reported as
+incomplete (check run `neutral`) instead. A finding already reported on the PR
+is not posted again on a later run.
 
 ## 5. Configure the review
 

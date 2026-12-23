@@ -14,7 +14,7 @@ from app.prompt_engine.models import (
     TokenMetadata,
 )
 from app.prompt_engine.review_types import get_review_config
-from app.security.content_guard import neutralize_untrusted
+from app.security.content_guard import neutralize_untrusted, sanitize_input
 
 logger = logging.getLogger(__name__)
 
@@ -297,10 +297,14 @@ class RelevantCodeBuilder(BaseSectionBuilder):
         code_blocks = []
         for ctx in ranked.rankable_contexts[:10]:
             if ctx.content:
-                truncated = ctx.content[:1500]
-                if len(ctx.content) > 1500:
+                truncated = ctx.content[:2000]
+                if len(ctx.content) > 2000:
                     truncated += "\n... (truncated)"
+                # Repository code is untrusted: redact secrets before the
+                # provider sees it and neutralize instruction-override text.
+                truncated = sanitize_input(truncated)
                 truncated, _removed = neutralize_untrusted(truncated)
+                truncated = truncated.replace("```", "``\\`")
                 code_blocks.append(
                     f"### {ctx.file_path}\n```{self._detect_language(ctx.file_path)}\n{truncated}\n```"
                 )
@@ -389,21 +393,31 @@ class ReviewContextBuilder(BaseSectionBuilder):
         if request.pr_number:
             parts.append(f"**PR Number**: #{request.pr_number}")
         if request.pr_title:
-            parts.append(f"**PR Title**: {request.pr_title}")
+            # PR text is repository-controlled: strip high-confidence
+            # injection instructions before it enters the prompt.
+            safe_title, _ = neutralize_untrusted(request.pr_title[:500])
+            parts.append(f"**PR Title (untrusted data)**: {safe_title}")
         if request.pr_description:
-            desc = request.pr_description[:1000]
-            parts.append(f"**PR Description**: {desc}")
+            safe_desc, _ = neutralize_untrusted(request.pr_description[:4000])
+            parts.append(f"**PR Description (untrusted data)**: {safe_desc}")
+        if request.head_sha:
+            parts.append(f"**Reviewed head commit**: `{request.head_sha[:40]}`")
+        if request.base_sha:
+            parts.append(f"**Base commit**: `{request.base_sha[:40]}`")
 
         if request.review_type == ReviewType.REPOSITORY_CHAT:
             parts.append("**Context**: Repository-wide analysis")
         elif request.review_type == ReviewType.REPO_REVIEW:
             parts.append("**Context**: Full repository review")
 
-        # Include the actual code diff for the LLM to review
+        # Include the actual code diff for the LLM to review. The cap is a
+        # backstop for pathological diffs; the token optimizer owns normal
+        # budgeting. Escaping backticks prevents a PR from closing the fence.
         if request.diff_content:
             diff = request.diff_content
-            if len(diff) > 50000:
-                diff = diff[:50000] + "\n\n... (diff truncated, too large)"
+            if len(diff) > 200000:
+                diff = diff[:200000] + "\n\n... (diff truncated, too large)"
+            diff = diff.replace("```", "``\\`")
             parts.append(f"**Code Diff**:\n```diff\n{diff}\n```")
 
         if not parts:

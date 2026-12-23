@@ -107,6 +107,7 @@ async def list_findings(
                 "description": row.description,
                 "suggested_fix": row.suggested_fix,
                 "is_verified": row.is_verified,
+                "introduced_by_pr": row.introduced_by_pr,
                 "confidence": row.confidence_score,
                 "rejection_reason": row.rejection_reason,
                 "evidence": evidence_by_result.get(row.id, []),

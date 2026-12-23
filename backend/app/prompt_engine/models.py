@@ -109,6 +109,8 @@ class PromptBuildRequest:
     pr_title: str = ""
     pr_description: str = ""
     issue_context: str = ""
+    base_sha: str = ""
+    head_sha: str = ""
     organization_rules: list[str] = field(default_factory=list)
     enable_caching: bool = True
     enable_compression: bool = True

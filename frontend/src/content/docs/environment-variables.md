@@ -139,6 +139,7 @@ confirmation. `python scripts/env_manager.py rotate-key` is the supported path.
 | Variable | Default | Purpose |
 |---|---|---|
 | `REVIEW_WORKER_CONCURRENCY` | `5` | In-process review workers (maximum 5) |
+| `REVIEW_PROMPT_TOKEN_BUDGET` | `16000` | Prompt/context budget for PR reviews, clamped to 4000–64000. Read directly by the review pipeline, not a `Settings` field |
 
 Additional pool, retention, sync, chat-limit, and worker settings are accepted
 from `backend/.env`, grouped under **Advanced** in the portal, and keep their

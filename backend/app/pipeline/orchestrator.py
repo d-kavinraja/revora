@@ -11,6 +11,7 @@ BYOK Architecture:
 
 import asyncio
 import logging
+import os
 import re
 import time
 import uuid
@@ -31,7 +32,7 @@ from app.models.review import Review
 from app.orchestrator.models import CONFIG_SOURCE_REPO, CONFIG_SOURCE_ROUTING
 from app.orchestrator.orchestrator import llm_orchestrator
 from app.prompt_engine.builder import prompt_builder
-from app.prompt_engine.models import ReviewType
+from app.prompt_engine.models import RepositorySize, ReviewType
 from app.retrieval.engine import retrieval_engine
 from app.retrieval.init import initialize_retrieval_engine
 from app.retrieval.models import RetrievalConfig
@@ -55,6 +56,7 @@ from app.services.usage_recorder import (
 )
 from app.sse.emitter import SSEEmitter
 from app.sse.events import EventType
+from app.verification.diff_scope import filter_anchorable_comments
 from app.verification.engine import verification_engine
 
 logger = logging.getLogger(__name__)
@@ -76,6 +78,19 @@ _AUTHORITATIVE_KLLM_REASONS = {
 
 # Initialize the retrieval engine with all retrievers, scorers, and strategies
 initialize_retrieval_engine()
+
+# In-process serialisation of publication per pull request. The dispatcher
+# already supersedes in-flight runs for a PR; this closes the smaller window
+# where two tasks in one process could race between reconciliation and posting.
+_PUBLISH_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _publish_lock(key: str) -> asyncio.Lock:
+    lock = _PUBLISH_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PUBLISH_LOCKS[key] = lock
+    return lock
 
 
 class ReviewPipeline:
@@ -108,6 +123,7 @@ class ReviewPipeline:
         *,
         workspace_path: str | None = None,
         changed_files: list[str] | None = None,
+        base_sha: str | None = None,
         review_source: str = "github",
         repository_id: uuid.UUID | None = None,
         repository_full_name: str | None = None,
@@ -285,7 +301,12 @@ class ReviewPipeline:
                 )
             else:
                 repo_path = await self._stage_clone(
-                    emitter, clone_url, token, head_sha, pr_number=pr_number
+                    emitter,
+                    clone_url,
+                    token,
+                    head_sha,
+                    pr_number=pr_number,
+                    base_sha=base_sha,
                 )
                 cloned_repo = bool(repo_path)
 
@@ -346,6 +367,11 @@ class ReviewPipeline:
                 retrieval_result,
                 provider,
                 repo_path=repo_path,
+                pr_number=pr_number or 0,
+                pr_title=pr_title or "",
+                pr_description=pr_description or "",
+                base_sha=base_sha or "",
+                head_sha=head_sha or "",
                 diff_label=(
                     "local_diff" if review_source != "github" else "pull_request_diff"
                 ),
@@ -393,6 +419,11 @@ class ReviewPipeline:
             )
 
             # Stage 9: Verification
+            from app.security.content_guard import detect_injection
+
+            untrusted_injection = detect_injection(
+                f"{pr_title or ''}\n{pr_description or ''}\n{diff_content or ''}"
+            )[0]
             verified = await self._stage_verification(
                 emitter,
                 llm_response.content,
@@ -400,25 +431,60 @@ class ReviewPipeline:
                 diff_content,
                 str(review_id),
                 changed_files=changed_files,
+                llm_truncated=bool(getattr(llm_response, "truncated", False)),
+                base_sha=base_sha,
+                untrusted_instruction_detected=untrusted_injection,
+            )
+            metrics.update(
+                {
+                    "verification_parse_ok": bool(getattr(verified, "parse_ok", True)),
+                    "llm_truncated": bool(getattr(verified, "llm_truncated", False)),
+                    "verification_error": getattr(
+                        verified, "verification_error", None
+                    ),
+                    "introduced_findings": sum(
+                        1
+                        for f in getattr(verified, "findings", [])
+                        if getattr(f, "introduced_by_pr", None) is True
+                    ),
+                    "preexisting_findings": sum(
+                        1
+                        for f in getattr(verified, "findings", [])
+                        if getattr(f, "introduced_by_pr", None) is False
+                    ),
+                }
             )
 
             # Stage 10: Generate and publish review.
             # The publish stage records its own timeline entry (completed or
             # failed) based on the actual GitHub publish result.
-            review_summary_body = await self._stage_publish(
-                emitter,
-                verified,
-                pr_title,
-                installation_id,
-                owner,
-                repo_name,
-                pr_number,
-                intelligence_data,
-                llm_response,
-                start,
-                review_id=review_id,
-                cancel_check=cancel_check,
-                publish=review_source == "github" and installation_id is not None,
+            publish_state: dict = {}
+            # Serialise publication per PR so two runs in this process cannot
+            # both decide a finding is new and post it twice. Across processes
+            # the dispatcher guarantees one active run per PR.
+            async with _publish_lock(f"{owner}/{repo_name}#{pr_number}"):
+                review_summary_body = await self._stage_publish(
+                    emitter,
+                    verified,
+                    pr_title,
+                    installation_id,
+                    owner,
+                    repo_name,
+                    pr_number,
+                    intelligence_data,
+                    llm_response,
+                    start,
+                    review_id=review_id,
+                    cancel_check=cancel_check,
+                    publish=review_source == "github" and installation_id is not None,
+                    head_sha=head_sha,
+                    base_sha=base_sha,
+                    diff_content=diff_content,
+                    publish_state=publish_state,
+                )
+            metrics["publish_ok"] = bool(publish_state.get("ok", True))
+            metrics["inline_comments_skipped"] = int(
+                publish_state.get("inline_skipped", 0)
             )
 
             # Save to DB
@@ -455,6 +521,33 @@ class ReviewPipeline:
                 try:
                     from app.github.client import GitHubClient
 
+                    incomplete = (
+                        not getattr(verified, "parse_ok", True)
+                        or bool(getattr(verified, "llm_truncated", False))
+                        or bool(getattr(verified, "verification_error", None))
+                    )
+                    publish_ok = bool(publish_state.get("ok", True))
+                    if not publish_ok:
+                        conclusion = "failure"
+                        title = "Revora Review Publish Failed"
+                        summary = (
+                            f"Review completed in {duration_ms/1000:.1f}s, but publishing "
+                            f"to GitHub failed: {publish_state.get('error') or 'unknown error'}"
+                        )
+                    elif incomplete:
+                        conclusion = "neutral"
+                        title = "Revora Review Incomplete"
+                        summary = (
+                            f"Review ran in {duration_ms/1000:.1f}s but verification did not "
+                            "complete; no approval was issued."
+                        )
+                    else:
+                        conclusion = "success"
+                        title = "Revora Review Complete"
+                        summary = (
+                            f"Review completed in {duration_ms/1000:.1f}s. "
+                            f"{verified.verified_count} findings verified."
+                        )
                     await GitHubClient().update_check_run(
                         installation_id=installation_id,
                         owner=owner,
@@ -462,9 +555,9 @@ class ReviewPipeline:
                         check_run_id=check_run_id,
                         status="completed",
                         output={
-                            "title": "Revora Review Complete",
-                            "summary": f"Review completed in {duration_ms/1000:.1f}s. {verified.verified_count} findings verified.",
-                            "conclusion": "success",
+                            "title": title,
+                            "summary": summary,
+                            "conclusion": conclusion,
                         },
                     )
                 except Exception as e:
@@ -516,7 +609,9 @@ class ReviewPipeline:
                 except Exception as e:
                     logger.warning(f"Failed to cleanup repo: {e}")
 
-    async def _stage_clone(self, emitter, clone_url, token, head_sha=None, *, pr_number=None):
+    async def _stage_clone(
+        self, emitter, clone_url, token, head_sha=None, *, pr_number=None, base_sha=None
+    ):
         """Stage: Clone repository."""
         await emitter.emit("cloning_repository", "running", EventType.STAGE_START)
 
@@ -531,7 +626,7 @@ class ReviewPipeline:
 
         try:
             repo_path = await GitService.clone_repository(
-                clone_url, token, head_sha, pr_number=pr_number
+                clone_url, token, head_sha, pr_number=pr_number, base_sha=base_sha
             )
             await emitter.emit(
                 "cloning_repository", "completed", EventType.STAGE_COMPLETE
@@ -813,6 +908,11 @@ class ReviewPipeline:
         provider="gemini",
         *,
         repo_path=None,
+        pr_number=0,
+        pr_title="",
+        pr_description="",
+        base_sha="",
+        head_sha="",
         diff_label="pull_request_diff",
     ):
         """Stage: Prompt building."""
@@ -837,6 +937,12 @@ class ReviewPipeline:
                 if diff_label == "local_diff"
                 else "untrusted_pull_request_diff"
             )
+            # A PR can contain the literal closing tag or code fences; strip
+            # them so repository text cannot break out of the untrusted block.
+            safe_diff = safe_diff.replace(f"</{safe_label}>", "[closing-tag-removed]")
+            safe_diff = safe_diff.replace("<" + safe_label, "[opening-tag-removed]")
+            repo_size = self._prompt_repo_size(intelligence_data or {})
+            token_budget = self._prompt_token_budget()
             prompt = await prompt_builder.compile(
                 review_type=ReviewType.PR_REVIEW,
                 repo_path=repo_path or ".",
@@ -850,6 +956,13 @@ class ReviewPipeline:
                 conventions=conventions or "",
                 rules=rules or [],
                 provider=provider,
+                pr_number=pr_number or 0,
+                pr_title=pr_title or "",
+                pr_description=pr_description or "",
+                base_sha=base_sha or "",
+                head_sha=head_sha or "",
+                repo_size=repo_size,
+                token_budget=token_budget,
             )
 
             await emitter.emit(
@@ -910,6 +1023,32 @@ class ReviewPipeline:
             )
             raise  # This is critical - cannot proceed without LLM response
 
+    @staticmethod
+    def _prompt_repo_size(intelligence_data: dict) -> RepositorySize:
+        try:
+            files = int(intelligence_data.get("file_count") or 0)
+            lines = int(intelligence_data.get("total_lines") or 0)
+        except (TypeError, ValueError):
+            files = lines = 0
+        if files >= 5000 or lines >= 500_000:
+            return RepositorySize.ENTERPRISE
+        if files >= 1500 or lines >= 150_000:
+            return RepositorySize.MONOREPO
+        if files >= 400 or lines >= 40_000:
+            return RepositorySize.LARGE
+        if files and files < 80 and lines < 5_000:
+            return RepositorySize.SMALL
+        return RepositorySize.MEDIUM
+
+    @staticmethod
+    def _prompt_token_budget() -> int:
+        raw = os.environ.get("REVIEW_PROMPT_TOKEN_BUDGET", "16000")
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            value = 16000
+        return max(4000, min(64000, value))
+
     async def _stage_verification(
         self,
         emitter,
@@ -919,6 +1058,9 @@ class ReviewPipeline:
         review_id=None,
         *,
         changed_files=None,
+        llm_truncated=False,
+        base_sha=None,
+        untrusted_instruction_detected=False,
     ):
         """Stage: Verification."""
         await emitter.emit(
@@ -955,7 +1097,16 @@ class ReviewPipeline:
                 ai_response,
                 repo_path,
                 list(changed_files),
-                context={"review_id": review_id, "execution_id": execution_id},
+                context={
+                    "review_id": review_id,
+                    "execution_id": execution_id,
+                    "diff_content": diff_content,
+                    "llm_truncated": bool(llm_truncated),
+                    "base_sha": base_sha,
+                    "untrusted_instruction_detected": bool(
+                        untrusted_instruction_detected
+                    ),
+                },
             )
             await emitter.emit("removing_hallucinations", "completed")
             await emitter.emit("deduplicating_findings", "completed")
@@ -972,18 +1123,39 @@ class ReviewPipeline:
                 EventType.STAGE_FAILED,
                 message=str(e),
             )
-            # Return a minimal verification result
+            # Fail closed: an exception here is NOT an empty clean review.
             from app.verification.models import VerificationResult
 
-            return VerificationResult(findings=[], verified_count=0, rejected_count=0)
+            return VerificationResult(
+                findings=[],
+                verified_count=0,
+                rejected_count=0,
+                parse_ok=False,
+                llm_truncated=bool(llm_truncated),
+                verification_error=sanitize_error_message(e),
+                untrusted_instruction_detected=bool(
+                    untrusted_instruction_detected
+                ),
+            )
 
     async def _publish_or_update_pr_review(
-        self, installation_id, owner, repo, pr_number, body, event, comments=None
+        self,
+        installation_id,
+        owner,
+        repo,
+        pr_number,
+        body,
+        event,
+        comments=None,
+        commit_id=None,
     ):
-        """PATCH the previous Revora PR review if present, otherwise create one.
+        """Publish this review for the reviewed commit.
 
-        GitHub should only ever contain the newest Revora review: reruns edit
-        the previous review object in place instead of stacking new ones.
+        GitHub does not allow adding inline comments to an existing review via
+        PATCH, so when there are inline comments a new commit-pinned review is
+        created (the editable summary lives in the single top-level issue
+        comment). With no inline comments the previous review body is updated
+        in place as before to avoid stacking empty reviews.
         """
         previous_review_id = None
         try:
@@ -1006,7 +1178,7 @@ class ReviewPipeline:
             logger.warning(f"Failed to list previous PR reviews: {e}")
             raise
 
-        if previous_review_id:
+        if previous_review_id and not comments:
             import httpx
 
             try:
@@ -1040,15 +1212,18 @@ class ReviewPipeline:
                     )
                     raise
 
-        created = await github_client.create_pr_review(
-            installation_id=installation_id,
-            owner=owner,
-            repo=repo,
-            pull_number=pr_number,
-            body=body,
-            event=event,
-            comments=comments,
-        )
+        create_kwargs = {
+            "installation_id": installation_id,
+            "owner": owner,
+            "repo": repo,
+            "pull_number": pr_number,
+            "body": body,
+            "event": event,
+            "comments": comments,
+        }
+        if commit_id:
+            create_kwargs["commit_id"] = commit_id
+        created = await github_client.create_pr_review(**create_kwargs)
         return created.get("id")
 
     async def _stage_publish(
@@ -1066,6 +1241,10 @@ class ReviewPipeline:
         review_id=None,
         cancel_check=None,
         publish=True,
+        head_sha=None,
+        base_sha=None,
+        diff_content=None,
+        publish_state=None,
     ):
         """Stage: Generate and publish review.
 
@@ -1089,6 +1268,7 @@ class ReviewPipeline:
                 repo_summary=str(intelligence_data),
                 usage_stats=usage_stats,
                 duration_ms=(time.time() - start) * 1000,
+                reviewed_commit=head_sha,
             )
             await emitter.emit("generating_review_summary", "completed")
             await emitter.emit("formatting_github_review", "completed")
@@ -1104,6 +1284,8 @@ class ReviewPipeline:
 
         body = review_summary.body
 
+        if publish_state is not None:
+            publish_state.update({"ok": True, "inline_skipped": 0, "error": None})
         if not publish:
             # Local Review: the summary is still generated and persisted on the
             # execution, but nothing is published to GitHub.
@@ -1118,11 +1300,98 @@ class ReviewPipeline:
             )
             return body
 
+        # Anchor inline comments to lines that actually exist on the RIGHT
+        # side of the reviewed diff. Invalid anchors are skipped individually
+        # instead of failing the whole review publication.
+        from app.services.analytics_shared import finding_fingerprint
+
+        candidates = []
+        findings_for_comments = list(getattr(verified, "findings", []))
+        comments = list(review_summary.comments)
+        if len(comments) != len(findings_for_comments):
+            # The generator emits one comment per finding. If that ever stops
+            # being true, do not pair comments with the wrong findings: fall
+            # back to no fingerprints (no cross-run suppression) for the tail.
+            logger.warning(
+                "Comment/finding count mismatch (%s vs %s); fingerprints limited to the paired prefix",
+                len(comments),
+                len(findings_for_comments),
+            )
+        for index, c in enumerate(comments):
+            finding = (
+                findings_for_comments[index]
+                if index < len(findings_for_comments)
+                else None
+            )
+            candidates.append(
+                {
+                    "path": c.path,
+                    "body": c.body,
+                    "line": c.line,
+                    "side": getattr(c, "side", "RIGHT") or "RIGHT",
+                    "_fingerprint": (
+                        finding_fingerprint(
+                            c.path, finding.issue_type, finding.description
+                        )
+                        if finding is not None
+                        else ""
+                    ),
+                }
+            )
+        kept, inline_skipped = filter_anchorable_comments(candidates, diff_content)
         github_comments = [
-            {"path": c.path, "body": c.body, "line": c.line}
-            for c in review_summary.comments
-            if c.line
+            {k: v for k, v in comment.items() if k != "_fingerprint"}
+            for comment in kept
         ]
+        comment_fingerprints = [comment["_fingerprint"] for comment in kept]
+        if publish_state is not None:
+            publish_state["inline_skipped"] = inline_skipped
+
+        # Cross-run reconciliation: never re-post a finding the PR already
+        # carries from its most recent previous run, and report findings that
+        # disappeared since then. Best-effort by design - a reconciliation
+        # failure must not block publication or corrupt local state.
+        resolved_note = ""
+        if github_comments and review_id is not None:
+            try:
+                reconciliation = await self._reconcile_publish_candidates(
+                    review_id, comment_fingerprints
+                )
+                if reconciliation.suppressed:
+                    kept_comments = []
+                    kept_fingerprints = []
+                    for comment, fingerprint in zip(
+                        github_comments, comment_fingerprints
+                    ):
+                        if reconciliation.suppress(fingerprint):
+                            continue
+                        kept_comments.append(comment)
+                        kept_fingerprints.append(fingerprint)
+                    suppressed = len(github_comments) - len(kept_comments)
+                    github_comments = kept_comments
+                    comment_fingerprints = kept_fingerprints
+                    if publish_state is not None:
+                        publish_state["inline_duplicates_suppressed"] = suppressed
+                if reconciliation.resolved:
+                    lines = [
+                        "### Resolved Since Previous Review\n",
+                        (
+                            "These findings were reported in the previous run and "
+                            "were not reported now (fixed, or no longer detected):\n"
+                        ),
+                    ]
+                    for item in reconciliation.resolved[:10]:
+                        lines.append(
+                            f"- `{item['file_path']}` - {item['severity'].upper()}: "
+                            f"{item['title'] or item['description'][:120]}"
+                        )
+                    resolved_note = "\n".join(lines)
+            except Exception as exc:
+                logger.warning(
+                    f"Cross-run reconciliation skipped for review {review_id}: {exc}"
+                )
+        if resolved_note:
+            body = f"{body}\n\n{resolved_note}"
 
         # Publish to GitHub
         # Cancellation checkpoint before publishing begins.
@@ -1176,6 +1445,7 @@ class ReviewPipeline:
                     body=review_body,
                     event=review_summary.event,
                     comments=github_comments or None,
+                    commit_id=head_sha,
                 )
             except Exception as e:
                 logger.error(f"Failed to publish inline comments to GitHub: {e}")
@@ -1195,9 +1465,12 @@ class ReviewPipeline:
                             body=review_body,
                             event=review_summary.event,
                             comments=None,
+                            commit_id=head_sha,
                         )
                         publish_ok = True
                         publish_error = ""
+                        if publish_state is not None:
+                            publish_state["inline_skipped"] = len(github_comments)
                     except Exception as fallback_e:
                         logger.error(f"Fallback publish also failed: {fallback_e}")
                         publish_ok = False
@@ -1205,6 +1478,9 @@ class ReviewPipeline:
                 else:
                     publish_ok = False
 
+            if publish_state is not None:
+                publish_state["ok"] = publish_ok
+                publish_state["error"] = publish_error or None
             await emitter.emit(
                 "publishing_review",
                 "completed" if publish_ok else "failed",
@@ -1217,6 +1493,9 @@ class ReviewPipeline:
                 message=publish_error or None,
             )
         except Exception as e:
+            if publish_state is not None:
+                publish_state["ok"] = False
+                publish_state["error"] = str(e)
             logger.error(f"Failed to publish review to GitHub: {e}")
             await emitter.emit(
                 "publishing_review", "failed", EventType.STAGE_FAILED, message=str(e)
@@ -1224,6 +1503,17 @@ class ReviewPipeline:
             await self._record_publish_timeline(review_id, "failed", message=str(e))
 
         return body
+
+    async def _reconcile_publish_candidates(self, review_id, fingerprints):
+        """Compare this run's findings with the PR's previous run.
+
+        Isolated in its own session so the publish path stays testable and a
+        reconciliation failure can never block publication.
+        """
+        from app.verification.reconciliation import reconcile_previous_findings
+
+        async with AsyncSessionLocal() as db:
+            return await reconcile_previous_findings(db, review_id, fingerprints)
 
     async def _record_publish_timeline(self, review_id, status, message=None):
         """Record the publishing_review stage in the review timeline.

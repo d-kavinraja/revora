@@ -37,6 +37,7 @@ class ReviewFindingRead(BaseModel):
     description: str
     suggested_fix: str | None = None
     is_verified: bool
+    introduced_by_pr: bool | None = None
     confidence: float
     rejection_reason: str | None = None
     evidence: list[FindingEvidenceRead] = Field(default_factory=list)

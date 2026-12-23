@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -461,14 +462,95 @@ async def handle_installation_suspend(
         print(f"Installation {inst_id} suspended_at={db_inst.suspended_at}")
 
 
-async def get_pr_diff(owner: str, repo: str, pr_number: int, token: str) -> str:
-    url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_number}"
-    headers = {
+class PRSnapshotMismatchError(RuntimeError):
+    """Raised when the live PR head no longer matches the queued snapshot."""
+
+
+_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
+def _validate_sha(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not _SHA_PATTERN.match(text):
+        raise ValueError(f"Invalid {label}: expected a 7-40 character hex SHA")
+    return text
+
+
+async def get_pr_diff(
+    owner: str,
+    repo: str,
+    pr_number: int,
+    token: str,
+    expected_head_sha: str | None = None,
+    base_sha: str | None = None,
+) -> str:
+    """Fetch the PR diff, pinned to the queued head commit when possible.
+
+    The webhook payload carries the head SHA that was queued. If the PR has
+    moved, reviewing the live diff would mix commit A's code with commit B's
+    changes, so we first try a SHA-pinned compare (base...expected_head) and
+    otherwise fail closed with PRSnapshotMismatchError.
+    """
+    expected_head_sha = _validate_sha(expected_head_sha, "expected_head_sha")
+    base_sha = _validate_sha(base_sha, "base_sha")
+    json_headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+    }
+    diff_headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github.v3.diff",
     }
+    base_url = f"https://api.github.com/repos/{owner}/{repo}"
     async with httpx.AsyncClient() as client:
-        res = await client.get(url, headers=headers)
+        if expected_head_sha:
+            meta = await client.get(
+                f"{base_url}/pulls/{pr_number}", headers=json_headers
+            )
+            meta.raise_for_status()
+            try:
+                meta_json = meta.json()
+            except Exception:
+                meta_json = {}
+            actual_head = ((meta_json or {}).get("head") or {}).get("sha")
+            if not actual_head:
+                # The queued SHA is known but the live head could not be read:
+                # reviewing the live diff would be unpinned, so fail closed.
+                raise PRSnapshotMismatchError(
+                    f"PR #{pr_number} head could not be read; refusing to review "
+                    "an unpinned diff."
+                )
+            if actual_head != expected_head_sha:
+                logger.warning(
+                    "PR #%s head moved from %s to %s while queued; "
+                    "attempting SHA-pinned compare",
+                    pr_number,
+                    str(expected_head_sha)[:12],
+                    str(actual_head)[:12],
+                )
+                if not base_sha:
+                    raise PRSnapshotMismatchError(
+                        f"PR #{pr_number} head moved from {expected_head_sha[:12]} "
+                        f"to {actual_head[:12]} and no base SHA is available for a pinned diff."
+                    )
+                try:
+                    compare = await client.get(
+                        f"{base_url}/compare/{base_sha}...{expected_head_sha}",
+                        headers=diff_headers,
+                    )
+                    compare.raise_for_status()
+                    return compare.text
+                except Exception as exc:
+                    raise PRSnapshotMismatchError(
+                        f"PR #{pr_number} head moved from {expected_head_sha[:12]} "
+                        f"to {actual_head[:12]} and the pinned diff could not be "
+                        f"fetched ({type(exc).__name__})."
+                    ) from exc
+        res = await client.get(
+            f"{base_url}/pulls/{pr_number}", headers=diff_headers
+        )
         res.raise_for_status()
         return res.text
 

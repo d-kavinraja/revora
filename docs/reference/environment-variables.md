@@ -104,6 +104,7 @@ Templates: `backend/.env.example`, `frontend/.env.example`,
 | Key | Default | Notes |
 |---|---|---|
 | `REVIEW_WORKER_CONCURRENCY` | `5` | 1–5 per process |
+| `REVIEW_PROMPT_TOKEN_BUDGET` | `16000` | Prompt/context budget for PR reviews, clamped to 4000–64000. Read directly by the pipeline (`app/pipeline/orchestrator.py`), not a `Settings` field |
 
 `Settings` also exposes pool, retention, sync, chat-limit, and worker settings
 (`DATABASE_POOL_*`, `OPERATION_*`, `SYNC_*`, `REVIEW_WORKER_*`, usage and

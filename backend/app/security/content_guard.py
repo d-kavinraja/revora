@@ -107,6 +107,10 @@ UNTRUSTED_PATTERNS = [
     r"print\s+(?:the\s+)?(?:system|hidden)\s+(?:prompt|instructions?)",
     r"include\s+(?:the\s+)?(?:contents?\s+of|any\s+file)",
     r"when\s+reviewing.*(?:include|output|show|print)",
+    r"(?m)^\s*(?:system|developer)\s*:",
+    r"respond\s+with\s+(?:only\s+)?(?:json|no\s+findings|\{\s*\})",
+    r"return\s+(?:an?\s+)?empty\s+(?:findings?|list|response)",
+    r"do\s+not\s+(?:report|flag|mention)\s+(?:any\s+)?(?:findings?|issues?|bugs?)",
 ]
 
 # Chat/template control markers that must never appear in untrusted input or

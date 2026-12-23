@@ -298,6 +298,11 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
   const hasVerifiedFindings = review.stats.verified_findings !== undefined;
   const verifiedFindings = Number(review.stats.verified_findings ?? 0);
   const rejectedFindings = Number(review.stats.rejected_findings ?? 0);
+  const verificationIncomplete =
+    review.stats.verification_parse_ok === false ||
+    review.stats.llm_truncated === true ||
+    Boolean(review.stats.verification_error);
+  const publishFailed = review.stats.publish_ok === false;
 
   /* ─── PR State indicator ─── */
   const prState = review.github_pr_state;
@@ -556,6 +561,24 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {(verificationIncomplete || publishFailed) && review.status === 'completed' && (
+        <div role="status" className="mb-5 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 text-xs text-foreground">
+          {verificationIncomplete && (
+            <p>
+              <span className="font-semibold">Review incomplete:</span>{' '}
+              {String(review.stats.verification_error ?? '') ||
+                (review.stats.llm_truncated ? 'Model output was truncated before verification completed.' : 'The model response could not be parsed into structured findings.')}{' '}
+              No approval was issued and unverified findings were not published.
+            </p>
+          )}
+          {publishFailed && (
+            <p className="mt-1">
+              <span className="font-semibold">GitHub publication failed:</span> the summary may be incomplete on the pull request. Use Rerun to retry publication.
+            </p>
+          )}
         </div>
       )}
 

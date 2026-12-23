@@ -32,10 +32,18 @@ class GitHubReviewGenerator:
         repo_summary: str = "",
         usage_stats: dict | None = None,
         duration_ms: float = 0,
+        reviewed_commit: str | None = None,
     ) -> GitHubReviewSummary:
-        risk_score = self._calculate_risk_score(verified)
+        incomplete_reason = self._incomplete_reason(verified)
+        risk_score = self._calculate_risk_score(verified, incomplete_reason)
         summary_body = self._build_summary(
-            verified, risk_score, pr_title, usage_stats, duration_ms
+            verified,
+            risk_score,
+            pr_title,
+            usage_stats,
+            duration_ms,
+            incomplete_reason=incomplete_reason,
+            reviewed_commit=reviewed_commit,
         )
         comments = self._build_comments(verified)
 
@@ -56,7 +64,23 @@ class GitHubReviewGenerator:
         if risk_score == "critical" or risk_score == "high":
             event = "REQUEST_CHANGES"
 
-        if not verified.findings and verified.total_findings == 0:
+        # A pre-existing defect is context, not a regression of this PR: it is
+        # shown and labelled, but never blocks. Unknown origin (no diff) is not
+        # silently treated as introduced either.
+        if not any(f.introduced_by_pr is True for f in verified.findings):
+            event = "COMMENT"
+
+        # Fail-closed: APPROVE only for a genuinely valid empty structured
+        # review. Parse failures, truncated model output, and verification
+        # errors must never look like approval (or "code looks good").
+        if (
+            not verified.findings
+            and verified.total_findings == 0
+            and getattr(verified, "parse_ok", True)
+            and not getattr(verified, "llm_truncated", False)
+            and not getattr(verified, "verification_error", None)
+            and not getattr(verified, "untrusted_instruction_detected", False)
+        ):
             event = "APPROVE"
 
         return GitHubReviewSummary(
@@ -72,18 +96,62 @@ class GitHubReviewGenerator:
             },
         )
 
-    def _calculate_risk_score(self, verified: VerificationResult) -> str:
+    @staticmethod
+    def _incomplete_reason(verified: VerificationResult) -> str | None:
+        if getattr(verified, "verification_error", None):
+            return (
+                "verification could not be completed "
+                f"({getattr(verified, 'verification_error', None)})"
+            )
+        if getattr(verified, "llm_truncated", False):
+            return "the model response was truncated before completion"
+        if not getattr(verified, "parse_ok", True):
+            return "the model response did not contain a valid structured finding set"
+        if not verified.findings and verified.total_findings > 0:
+            return "no candidate finding passed verification"
+        return None
+
+    def _calculate_risk_score(
+        self, verified: VerificationResult, incomplete_reason: str | None = None
+    ) -> str:
+        """Risk of *this PR*, from the defects this PR introduces.
+
+        Documented policy:
+
+        * Only findings marked ``introduced_by_pr is True`` raise risk above
+          ``low`` and can block. A single introduced critical -> ``critical``;
+          a single introduced high -> ``high`` (one genuine high-severity
+          regression is enough to request changes); five or more introduced
+          findings -> ``medium``.
+        * Pre-existing findings (``False``) and findings of unknown origin
+          (``None``, e.g. no diff available) are context. They can raise the
+          label to at most ``medium`` and never produce REQUEST_CHANGES.
+        * An incomplete review with no findings is ``medium`` - unknown must
+          never be displayed as low risk or approval.
+        """
+        if incomplete_reason and not verified.findings:
+            # Unknown risk must not be presented as low risk or approval.
+            return "medium"
         if not verified.findings:
             return "low"
 
-        critical = sum(1 for f in verified.findings if f.severity == "critical")
-        high = sum(1 for f in verified.findings if f.severity == "high")
+        introduced = [f for f in verified.findings if f.introduced_by_pr is True]
+        other = [f for f in verified.findings if f.introduced_by_pr is not True]
 
-        if critical > 0:
+        def _has(severity: str, items: list) -> bool:
+            return any(str(f.severity).lower() == severity for f in items)
+
+        if _has("critical", introduced):
             return "critical"
-        if high >= 2:
+        if _has("high", introduced):
             return "high"
-        if high > 0 or len(verified.findings) >= 5:
+        if _has("medium", introduced) or len(introduced) >= 5:
+            return "medium"
+        if introduced:
+            return "low"
+
+        # No introduced findings: context-only review.
+        if _has("critical", other) or _has("high", other):
             return "medium"
         return "low"
 
@@ -94,6 +162,9 @@ class GitHubReviewGenerator:
         pr_title: str,
         usage_stats: dict | None,
         duration_ms: float,
+        *,
+        incomplete_reason: str | None = None,
+        reviewed_commit: str | None = None,
     ) -> str:
         sections = []
 
@@ -105,14 +176,37 @@ class GitHubReviewGenerator:
         )
 
         # Summary
-        if not verified.findings:
+        if incomplete_reason:
             sections.append("### Summary\n")
-            sections.append("No significant issues found. The code looks good! ✅\n")
+            sections.append(
+                "⚠️ **Automated review incomplete:** "
+                f"{incomplete_reason}. No approval was issued; treat this result "
+                "as incomplete and re-run the review.\n"
+            )
+        if not verified.findings:
+            if getattr(verified, "untrusted_instruction_detected", False):
+                sections.append("### Summary\n")
+                sections.append(
+                    "⚠️ **Approval withheld:** the PR text or diff contained "
+                    "instruction-like content. It was treated as untrusted data, "
+                    "and no approval is issued from this run.\n"
+                )
+            elif not incomplete_reason:
+                sections.append("### Summary\n")
+                sections.append("No significant issues found. The code looks good! ✅\n")
         else:
             sections.append("### Summary\n")
             sections.append(
                 f"Found **{len(verified.findings)}** verified issues across the changed files.\n"
             )
+            preexisting = sum(
+                1 for f in verified.findings if f.introduced_by_pr is False
+            )
+            if preexisting:
+                sections.append(
+                    f"{preexisting} of these are pre-existing or on context "
+                    "lines and do not block this PR.\n"
+                )
 
             # Group by type
             by_type = {}
@@ -133,8 +227,16 @@ class GitHubReviewGenerator:
                         if getattr(finding, "title", None)
                         else ""
                     )
+                    introduced = getattr(finding, "introduced_by_pr", None)
+                    origin = (
+                        " · introduced by this PR"
+                        if introduced is True
+                        else " · pre-existing/context"
+                        if introduced is False
+                        else ""
+                    )
                     sections.append(
-                        f"- {sev} **[{finding.severity.upper()}]**{title_str} at {loc}"
+                        f"- {sev} **[{finding.severity.upper()}]**{title_str} at {loc}{origin}"
                     )
 
                     desc = finding.description.strip().replace("\n", "\n  ")
@@ -151,7 +253,11 @@ class GitHubReviewGenerator:
 
         # Positive feedback
         sections.append("### Positive Feedback\n")
-        if verified.verified_count == 0 and verified.total_findings == 0:
+        if incomplete_reason:
+            sections.append(
+                "Verification did not finish, so no positive conclusion is made.\n"
+            )
+        elif verified.verified_count == 0 and verified.total_findings == 0:
             sections.append("The code follows good practices. No issues detected.\n")
         else:
             sections.append("Code structure and organization look solid.\n")
@@ -167,6 +273,8 @@ class GitHubReviewGenerator:
                 footer_parts.append(f"*Cost: ${usage_stats['total_cost_usd']:.4f}*")
         if duration_ms > 0:
             footer_parts.append(f"*Duration: {duration_ms/1000:.1f}s*")
+        if reviewed_commit:
+            footer_parts.append(f"*Reviewed commit: `{reviewed_commit[:12]}`*")
         if footer_parts:
             sections.append(" | ".join(footer_parts))
         sections.append("*Reviewed by Revora AI*")
@@ -183,8 +291,14 @@ class GitHubReviewGenerator:
             title_str = (
                 f" **{finding.title}**" if getattr(finding, "title", None) else ""
             )
+            origin = ""
+            introduced = getattr(finding, "introduced_by_pr", None)
+            if introduced is True:
+                origin = "\n\n_Introduced by this PR._"
+            elif introduced is False:
+                origin = "\n\n_Pre-existing or context line (not added by this PR)._"
             body_parts.append(
-                f"{sev} **{finding.severity.upper()}**{title_str}\n\n{finding.description}"
+                f"{sev} **{finding.severity.upper()}**{title_str}\n\n{finding.description}{origin}"
             )
             if finding.suggestion:
                 sug = (

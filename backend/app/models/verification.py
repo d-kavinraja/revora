@@ -55,6 +55,9 @@ class VerificationResultModel(Base):
     suggested_fix: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # True when the finding line is an added line in the reviewed diff, False
+    # when it sits on an unchanged/context line, None when no diff was parsed.
+    introduced_by_pr: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     confidence_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 

@@ -42,6 +42,8 @@ def _declaration(line: str, limit: int = 300) -> str:
 def build_call_graph(repo_path: str) -> CodeGraph:
     graph = CodeGraph()
     defined_functions: dict[str, str] = {}
+    file_functions: dict[str, dict[str, str]] = {}
+    call_units: list[tuple[str, str, list[str]]] = []
 
     for root, dirs, files in os.walk(repo_path):
         dirs[:] = filter_skip_dirs(dirs)
@@ -72,7 +74,11 @@ def build_call_graph(repo_path: str) -> CodeGraph:
                     m = re.match(r"^(\s*)def\s+(\w+)\s*\(", line)
                     if m:
                         func_id = f"func:{rel_path}:{m.group(2)}"
-                        defined_functions[m.group(2)] = func_id
+                        # Keep the first global definition and the exact same-file
+                        # definition so common names in later files do not hijack
+                        # every call edge to the last parsed file.
+                        defined_functions.setdefault(m.group(2), func_id)
+                        file_functions.setdefault(rel_path, {})[m.group(2)] = func_id
                         graph.nodes.append(
                             GraphNode(
                                 id=func_id,
@@ -115,7 +121,8 @@ def build_call_graph(repo_path: str) -> CodeGraph:
                     )
                     if m:
                         func_id = f"func:{rel_path}:{m.group(1)}"
-                        defined_functions[m.group(1)] = func_id
+                        defined_functions.setdefault(m.group(1), func_id)
+                        file_functions.setdefault(rel_path, {})[m.group(1)] = func_id
                         graph.nodes.append(
                             GraphNode(
                                 id=func_id,
@@ -152,21 +159,24 @@ def build_call_graph(repo_path: str) -> CodeGraph:
                             GraphEdge(source=file_id, target=class_id, type="defines")
                         )
 
-            # Find function calls
-            for i, line in enumerate(lines, 1):
-                for match in re.finditer(r"\b(\w+)\s*\(", line):
-                    func_name = match.group(1)
-                    caller_id = file_id
-                    if (
-                        func_name in defined_functions
-                        and defined_functions[func_name] != caller_id
-                    ):
-                        graph.edges.append(
-                            GraphEdge(
-                                source=caller_id,
-                                target=defined_functions[func_name],
-                                type="calls",
-                            )
+            call_units.append((file_id, rel_path, lines))
+
+    # Resolve call sites only after every file's definitions are known so
+    # cross-file edges do not depend on filesystem walk order.
+    for file_id, rel_path, lines in call_units:
+        for line in lines:
+            for match in re.finditer(r"\b(\w+)\s*\(", line):
+                func_name = match.group(1)
+                target_id = file_functions.get(rel_path, {}).get(
+                    func_name
+                ) or defined_functions.get(func_name)
+                if target_id:
+                    graph.edges.append(
+                        GraphEdge(
+                            source=file_id,
+                            target=target_id,
+                            type="calls",
                         )
+                    )
 
     return graph

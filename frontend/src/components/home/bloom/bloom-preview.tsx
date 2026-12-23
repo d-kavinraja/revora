@@ -23,20 +23,20 @@ const FINDINGS = [
   {
     id: 'f2',
     severity: 'Medium',
-    title: 'Unverified findings are kept when validation is inconclusive',
-    path: 'backend/app/verification/engine.py',
-    line: 123,
+    title: 'Inline comments are limited to lines in the reviewed diff',
+    path: 'backend/app/verification/diff_scope.py',
+    line: 132,
     detail:
-      'When the validator cannot locate a line, the finding is still attached to the review. Confidence is downgraded, but the comment is posted.',
+      'Comments are only anchored to RIGHT-side lines of the pinned diff. Findings that cannot be anchored are skipped and counted, instead of breaking the whole review publication.',
   },
   {
     id: 'f3',
     severity: 'Low',
-    title: 'Duplicate webhook deliveries are not de-duplicated',
-    path: 'backend/app/github/webhooks.py',
-    line: 460,
+    title: 'Pre-existing findings are labelled, not treated as regressions',
+    path: 'backend/app/github_review/generator.py',
+    line: 118,
     detail:
-      'A retried pull request event can schedule a second review. HMAC verification is intact; only the delivery identifier is unused.',
+      'Findings on context lines are marked pre-existing and never block the PR. Risk and the review decision are driven by defects this change introduces.',
   },
 ] as const;
 

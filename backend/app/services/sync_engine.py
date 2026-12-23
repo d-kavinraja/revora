@@ -843,6 +843,7 @@ async def _reconcile_single_pr(
     title = gh_pr.get("title", "")
     author = (gh_pr.get("user") or {}).get("login", "")
     base_branch = (gh_pr.get("base") or {}).get("ref", "")
+    base_sha = (gh_pr.get("base") or {}).get("sha", "")
     head_branch = (gh_pr.get("head") or {}).get("ref", "")
     draft = bool(gh_pr.get("draft", False))
 
@@ -949,7 +950,7 @@ async def _reconcile_single_pr(
             "title": title,
             "body": gh_pr.get("body", "") or "",
             "head": {"sha": head_sha, "ref": head_branch},
-            "base": {"ref": base_branch},
+            "base": {"ref": base_branch, "sha": base_sha},
             "user": {"login": author},
             "additions": additions,
             "deletions": deletions,

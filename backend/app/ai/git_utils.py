@@ -69,6 +69,7 @@ class GitService:
         token: str,
         head_sha: str | None = None,
         pr_number: int | None = None,
+        base_sha: str | None = None,
     ) -> str:
         """
         Clones a repository securely into a temporary directory.
@@ -86,6 +87,8 @@ class GitService:
         # flag (argument injection). Only accept hex SHAs.
         if head_sha is not None and not _SHA_RE.match(head_sha):
             raise ValueError("Invalid head_sha: must be a 7-40 char hex commit SHA")
+        if base_sha is not None and not _SHA_RE.match(base_sha):
+            raise ValueError("Invalid base_sha: must be a 7-40 char hex commit SHA")
 
         # Scheme guard: only http(s) remotes are cloned. The transient
         # header below is only meaningful over HTTP(S).
@@ -174,6 +177,21 @@ class GitService:
                         f"Commit {head_sha} not found in {clone_url}. "
                         "It may belong to a force-pushed or deleted branch."
                     ) from verify_error
+
+                # Fetch the base commit too when supplied (best effort) so
+                # verification can inspect pre-change code on forks/history.
+                if base_sha:
+                    try:
+                        repo.git.cat_file("-e", f"{base_sha}^{{commit}}")
+                    except Exception:
+                        try:
+                            _git_fetch_with_auth(temp_dir, token, base_sha)
+                        except Exception as fetch_error:
+                            logger.debug(
+                                "Base commit %s could not be fetched: %s",
+                                base_sha,
+                                fetch_error,
+                            )
 
                 # Detach to the exact commit. NOTE: do not pass `--` here —
                 # it would make git treat the SHA as a pathspec, not a ref.

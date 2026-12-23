@@ -12,6 +12,22 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- PR review trust hardening: strict fail-closed response parsing (usable
+  findings required for a non-empty payload; malformed or truncated responses
+  can never become an approved empty review), safe line-number normalisation,
+  hunk-aware diff parsing, category-aware specificity checks, claim/snippet
+  support scoring, strict evidence path resolution, and cross-run finding
+  reconciliation (unchanged findings are not re-posted; disappeared findings
+  are listed as resolved).
+- `verification_results.introduced_by_pr` (migration `rrtrust001`) and the
+  origin policy: only PR-introduced findings drive risk and blocking review
+  decisions.
+- Opt-in `REVIEW_PROMPT_TOKEN_BUDGET` (default 16000, clamped 4000–64000) for
+  the PR review prompt/context budget.
+- Offline review benchmark `backend/scripts/eval_reviews.py` with fixtures in
+  `backend/tests/fixtures/review_eval/` (deterministic regression fixture, not
+  a claim of real-world precision).
+
 - In-app documentation registry is now generated from
   `frontend/src/content/docs/*.md` by `frontend/scripts/build-docs-content.mjs`.
   `npm run docs:build` regenerates it, `npm run docs:check` fails when it is

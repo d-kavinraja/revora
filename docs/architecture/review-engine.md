@@ -22,18 +22,21 @@ queue.
 
 | # | Stage | What it does |
 | --- | --- | --- |
-| 1 | `_stage_clone` | Clones the repository at the PR head (skipped for local sources) |
+| 1 | `_stage_clone` | Clones the repository at the PR head SHA and best-effort fetches the base SHA (skipped for local sources) |
 | 2 | `_stage_intelligence` | Runs repository-intelligence detectors |
 | 3 | `_stage_indexing` | Builds the code graphs and repository index |
 | 4 | `_stage_knowledge` | Loads conventions/knowledge used by retrieval |
 | 5 | `_stage_retrieval` | Retrieves, ranks, compresses, and budgets context |
-| 6 | `_stage_prompt` | Builds the final prompt from budgeted sections |
+| 6 | `_stage_prompt` | Builds the final prompt from budgeted sections, including sanitized PR title/description, base/head SHA and a model-aware token budget |
 | 7 | `_stage_llm` | Resolves the immutable execution context and calls the provider |
-| 8 | `_stage_verification` | Re-checks findings against the code and persists results |
+| 8 | `_stage_verification` | Re-checks findings against the code and persists results (fails closed on error) |
 | 9 | `_stage_publish` | Upserts the summary comment / PR review and check run (GitHub only) |
 
-Each stage degrades gracefully: a stage failure narrows the context rather than
-discarding the whole review. Publish errors do not swallow a generated summary.
+Retrieval, knowledge, and indexing failures narrow the context rather than
+discarding the whole review. Verification is different: a verification failure,
+truncated model output, or unparseable model response is recorded as an
+incomplete review (see below), never as an approval. Publish errors do not
+swallow a generated summary.
 
 ## Queue and worker
 
@@ -72,6 +75,17 @@ and never switch mid-run:
 
 See [providers-and-routing.md](providers-and-routing.md).
 
+## Prompt and input integrity
+
+- PR title, PR description, issue text, the diff, and retrieved code snippets
+  are labelled as untrusted data in the prompt; `sanitize_input` redacts
+  secrets from retrieved snippets and code fences are escaped.
+- `_stage_prompt` selects `repo_size` from repository statistics and a token
+  budget from `REVIEW_PROMPT_TOKEN_BUDGET` (default 16000, clamped 4000–64000).
+  Oversized `review_context`/`relevant_code` sections keep 70% of the head and
+  30% of the tail so later files and the closing fence survive.
+- The prompt includes the reviewed head SHA and base SHA when available.
+
 ## Verification and persistence
 
 `backend/app/verification/engine.py` verifies model output against the indexed
@@ -79,10 +93,98 @@ code, removes hallucinations, de-duplicates, and ranks severity before publish.
 Verification results and findings are persisted per execution; the review
 workspace reads the latest verification execution that has results.
 
-Review lifecycle actions (cancel, rerun, retry, restart) create a new review
-record with a fresh execution context; existing reviews stay immutable. The
-summary comment and PR review are upserted, so a PR never accumulates duplicate
-Revora comments.
+Trust hardening:
+
+- **Evidence gate** — `verification/pipeline.py` rejects any finding for which
+  `EvidenceEngine.generate` returns no source evidence (`reason_category`
+  `NO_EVIDENCE`); findings are marked verified only after evidence is attached.
+- **Near-duplicate reconciliation** — same file/category with an identical or
+  near-identical description, or within two lines with overlapping terms, is
+  rejected as `DUPLICATE`.
+- **No heuristic boosts** — Performance, Architecture, Rule, and missing-tool
+  Security validators add `0.0`; they no longer inflate confidence without a
+  deterministic tool result.
+- **Diff scope / origin** — `verification/diff_scope.py` parses the reviewed
+  diff; findings on added lines are marked `introduced_by_pr=true`, findings on
+  context lines in a hunk `false`, and unknown/outside lines `null`. The
+  boolean is persisted on `verification_results.introduced_by_pr` (migration
+  `rrtrust001`, a nullable boolean applied by `alembic upgrade head`; the
+  launchers run it for PostgreSQL and existing rows stay valid).
+- **Fail-closed parsing** — `VerificationResult` carries `parse_ok`,
+  `llm_truncated`, and `verification_error`; a verification exception produces
+  `parse_ok=false` with zero verified findings. A non-empty finding payload in
+  which no entry is a usable finding object (e.g. `{"findings": [1, 2, 3]}`)
+  also yields `parse_ok=false`, so it can never become an approved empty
+  review; a partially-valid payload keeps its usable findings.
+- **Line-number normalisation** - model-supplied line numbers are coerced to a
+  positive int or dropped (`None`); a malformed value can never raise and
+  terminate the review, and it is never used as an inline anchor.
+- **Strict file identity** - the evidence and repository validators resolve the
+  cited path exactly, or by a *unique* suffix match; an ambiguous basename is
+  rejected instead of attaching evidence from an unrelated file.
+- **Category-aware specificity** - `validators.SpecificityValidator` rejects
+  generic preferences without a failure mechanism and category claims with no
+  category signal. It is a plausibility check, not a proof of correctness.
+- **Claim/snippet support** - when a snippet was extracted, overlap between the
+  claim's meaningful tokens and the snippet is recorded (`claim_supported`); a
+  clearly unrelated snippet lowers confidence and can reject an already-weak
+  finding. Unknown is not treated as unsupported.
+- **Origin policy** - only findings with `introduced_by_pr=true` drive the risk
+  label and a blocking `REQUEST_CHANGES` decision. Pre-existing findings and
+  findings of unknown origin are labelled context: they can raise the label to
+  `medium` at most and never block. A single introduced `high` blocks, as does
+  a single introduced `critical`.
+
+## Publication integrity
+
+`github_review/generator.py` only emits `APPROVE` when the finding set is a
+valid structured result, verification did not fail, and the model response was
+not truncated; otherwise it emits a `COMMENT` with an explicit “Automated review
+incomplete” warning and medium risk. Findings include “Introduced by this PR” or
+“Pre-existing or context line” labels, and the footer records the reviewed
+commit SHA.
+
+`pipeline/orchestrator.py` filters inline comments through `DiffScope` and
+`inline_anchor_allowed`; skipped anchors are counted in
+`stats.inline_comments_skipped` instead of failing the whole review. GitHub
+review creation passes `commit_id` (head SHA) so the review is pinned to the
+snapshot that was analyzed.
+
+Cross-run reconciliation happens before inline comments are posted:
+`verification/reconciliation.py` compares this run's finding fingerprints with
+the PR's most recent previous completed run (via `verification_results`, joined
+to the PR). Findings already reported are suppressed rather than re-posted;
+findings absent from the latest run are listed as "Resolved Since Previous
+Review" (fixed, or no longer detected); a finding reintroduced after being
+absent is posted again because it is not in the latest prior run. The summary
+comment is upserted and stays in sync with the latest run. Publication is
+serialised per PR in-process (`_publish_lock`); across processes the queue
+dispatcher already supersedes in-flight runs for a PR.
+
+The check run concludes `failure` when publication failed, `neutral` when
+verification was incomplete, and `success` only for a complete review.
+
+Pull-request diffs are fetched pinned to the webhook snapshot: `get_pr_diff`
+checks the live PR head and, if it moved, requests the SHA-pinned
+`/compare/{base_sha}...{expected_head_sha}` diff (raising
+`PRSnapshotMismatchError` when no base SHA is available). The base SHA is
+recorded in the sync reconcile payload.
+
+## Evaluation benchmark
+
+`backend/scripts/eval_reviews.py` runs the real verification pipeline and
+summary generator over `tests/fixtures/review_eval/cases.json` and reports gate
+accuracy, precision/recall, duplicate rate, evidence validity, anchor validity,
+and latency. It is a deterministic regression fixture, not a claim of
+real-world precision: precision/recall are labelled exploratory, anchor
+checking uses the same `filter_anchorable_comments` code as production, and
+evidence validity checks that each published path/line exists in the reviewed
+tree (a location check, not a correctness proof).
+
+Review lifecycle actions (cancel, rerun, retry, restart) reuse the review row
+and append a new `ReviewExecution` (see `docs/features/review-lifecycle.md`).
+The summary comment and PR review are upserted, so a PR never accumulates
+duplicate Revora comments.
 
 ## Progress events
 

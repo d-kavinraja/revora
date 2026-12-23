@@ -615,6 +615,7 @@ export interface ReviewFinding {
   description: string;
   suggested_fix: string | null;
   is_verified: boolean;
+  introduced_by_pr?: boolean | null;
   confidence: number;
   rejection_reason: string | null;
   evidence: ReviewFindingEvidence[];

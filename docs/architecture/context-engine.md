@@ -90,7 +90,7 @@ Registered in `app/retrieval/retrievers/`:
 | `ChangedFileRetriever` | Change set | Files modified by the PR/local change |
 | `ImportRetriever` | Import graph | Files imported by changed files |
 | `DependencyRetriever` | Dependency/import graph | Direct and transitive dependencies |
-| `CallGraphRetriever` | Call graph | Callers/callees of changed code |
+| `CallGraphRetriever` | Call graph | Callers/callees of changed code (resolves `func:` targets to their owning file and reverse caller edges) |
 | `ModuleRetriever` | Module graph | Sibling modules |
 | `APIRetriever` | API graph | Affected endpoints |
 | `DBRetriever` | DB graph | Models and migrations |

@@ -35,8 +35,9 @@ same history. Local access is opt-in and confined to operator-owned roots.
 
 ## The review pipeline
 
-A review runs through nine stages, each degrading gracefully instead of failing
-the whole run:
+A review runs through nine stages. Context stages degrade gracefully instead
+of failing the whole run; verification never does - an incomplete verification
+produces an incomplete review, not an approval:
 
 1. **Clone / open the source** — GitHub clone, or the local checkout path.
 2. **Repository intelligence** — language, framework, dependencies, tests,
@@ -49,7 +50,8 @@ the whole run:
 6. **Prompt build** — review policy, persona, skills and retrieved context.
 7. **LLM call** — one immutable provider/model/key context per run.
 8. **Verification** — findings re-checked against the source, de-duplicated and
-   ranked.
+   ranked. A malformed or truncated model response marks the review incomplete
+   (no approval); findings are only published when they can be grounded.
 9. **Publish** — an upserted PR summary plus inline review comments (or the
    local review receipt).
 

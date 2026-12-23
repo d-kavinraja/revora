@@ -28,7 +28,9 @@ needs **verification**.
    truncate; optional summarization.
 5. **Fit the token budget** (presets from 4k to 128k) before the prompt is built.
 
-A failure in one stage narrows the context instead of failing the review.
+A failure in one context stage narrows the context instead of failing the
+review. Verification is the exception: it never degrades into an approval (see
+below).
 
 ## The skills library
 
@@ -36,6 +38,10 @@ The prompt engine assembles sections from a versioned library. A review policy
 selects which skills and specialist agents are active, alongside the persona,
 strictness, categories, ignore patterns and custom instructions. Skills are
 bundled content: nothing is fetched from a third party at review time.
+
+PR titles, descriptions and the code diff are treated as untrusted input:
+high-confidence injection instructions are neutralised before they reach the
+model, and model output is sanitised before publication.
 
 ## The verification pass
 
@@ -50,6 +56,41 @@ The model’s output is not published directly. The verification engine:
 
 Only verified findings reach the PR (summary + inline comments) or the local
 review receipt.
+
+The parser is strict: a malformed payload, a payload whose finding entries are
+unusable, or a truncated response is an **incomplete review**, never a clean
+empty one. Evidence must resolve to the cited file inside the reviewed
+workspace - a same-named file elsewhere is not accepted - and the cited line
+must exist in it. Category-aware checks reject generic preferences with no
+failure mechanism ("consider adding validation") while keeping concrete
+mechanisms (null dereference, N+1 query, injection). None of this proves a claim
+is true; it removes claims that cannot be grounded and records confidence
+honestly.
+
+## What happens when a review is incomplete
+
+If the model response cannot be parsed, is truncated, or verification errors,
+Revora does **not** approve and does **not** claim the code is clean. The check
+run is marked `neutral`, the summary says the automated review is incomplete,
+and the review page shows an "incomplete" banner. A publish failure is shown as
+a failed check run instead.
+
+## Inline comments, reruns and duplicates
+
+Inline comments are anchored to RIGHT-side lines of the exact reviewed commit.
+Across reruns and new commits, a finding already reported on this PR is not
+posted again; it is identified by content (file, category, description), not by
+line number, so code that merely moved is not re-reported. Findings that
+disappear from the latest run are listed as "resolved since previous review"
+(fixed, or no longer detected).
+
+## Pre-existing versus introduced findings
+
+Every finding is classified against the diff: `introduced by this PR`,
+`pre-existing/context`, or unknown when no diff is available. Only introduced
+defects drive the risk label and the blocking review decision
+(`REQUEST_CHANGES`); pre-existing ones are shown and labelled but never block.
+An uncertain origin is never silently treated as a regression.
 
 ## The receipt
 

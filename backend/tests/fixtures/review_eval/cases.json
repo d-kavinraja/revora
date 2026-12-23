@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "description": "Small curated review-quality benchmark with independently specified expected outcomes. Not a claim of real-world precision/recall; extend from maintainer-verified PR examples.",
+  "files": {
+    "app/calc.py": "def divide(a, b):\n    return a / b\n\n\ndef compute():\n    return 1\n",
+    "app/service.py": "def existing():\n    value = compute()\n    return value\n"
+  },
+  "diff_valid_bug": "diff --git a/app/calc.py b/app/calc.py\nindex 0000000..1111111 100644\n--- a/app/calc.py\n+++ b/app/calc.py\n@@ -1,3 +1,4 @@\n def divide(a, b):\n+    return a / b\n+\n",
+  "diff_context_only": "diff --git a/app/service.py b/app/service.py\nindex 0000000..1111111 100644\n--- a/app/service.py\n+++ b/app/service.py\n@@ -1,3 +1,4 @@\n def existing():\n     value = compute()\n+    safe = value + 1\n     return value\n",
+  "cases": [
+    {
+      "id": "valid-introduced-bug",
+      "description": "Real division-by-zero bug on an added line is verified and published.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "{\"summary\":\"Bug found\",\"findings\":[{\"title\":\"Division by zero\",\"file_path\":\"app/calc.py\",\"line_number\":2,\"category\":\"BUG\",\"severity\":\"HIGH\",\"description\":\"return a / b raises ZeroDivisionError when b is 0\",\"suggested_fix\":\"guard b == 0\"}]}",
+      "expected": {"approve": false, "published_titles": ["Division by zero"], "introduced": [true]}
+    },
+    {
+      "id": "pre-existing-context-line",
+      "description": "Finding on an unchanged context line is marked not introduced by the PR.",
+      "diff_key": "diff_context_only",
+      "changed_files": ["app/service.py"],
+      "llm_response": "{\"summary\":\"Context issue\",\"findings\":[{\"title\":\"Unchecked compute\",\"file_path\":\"app/service.py\",\"line_number\":2,\"category\":\"BUG\",\"severity\":\"MEDIUM\",\"description\":\"compute() return value is not validated before use\",\"suggested_fix\":\"validate value\"}]}",
+      "expected": {"approve": false, "published_titles": ["Unchecked compute"], "introduced": [false]}
+    },
+    {
+      "id": "unparseable-model-response",
+      "description": "A non-contract model response must not be approved.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "I could not review this change right now.",
+      "expected": {"approve": false, "published_titles": [], "incomplete_summary": true}
+    },
+    {
+      "id": "truncated-empty-output",
+      "description": "A truncated model response must not be approved even when zero findings were parsed.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "{\"summary\":\"ok\",\"findings\":[]}",
+      "llm_truncated": true,
+      "expected": {"approve": false, "published_titles": [], "incomplete_summary": true}
+    },
+    {
+      "id": "valid-empty-findings",
+      "description": "A valid structured empty finding set is the only path to APPROVE.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "{\"summary\":\"No issues\",\"findings\":[]}",
+      "expected": {"approve": true, "published_titles": [], "incomplete_summary": false}
+    },
+    {
+      "id": "missing-file-false-positive",
+      "description": "Finding for a nonexistent file is suppressed, not published.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "{\"summary\":\"Fake\",\"findings\":[{\"title\":\"Ghost bug\",\"file_path\":\"app/missing.py\",\"line_number\":10,\"category\":\"BUG\",\"severity\":\"HIGH\",\"description\":\"A function that does not exist crashes\",\"suggested_fix\":\"remove\"}]}",
+      "expected": {"approve": false, "published_titles": [], "rejected_min": 1, "incomplete_summary": true}
+    },
+    {
+      "id": "out-of-range-line",
+      "description": "Finding whose line does not exist in the file is rejected.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "{\"summary\":\"Line bug\",\"findings\":[{\"title\":\"Too far line\",\"file_path\":\"app/calc.py\",\"line_number\":999,\"category\":\"BUG\",\"severity\":\"MEDIUM\",\"description\":\"Broken line reference far past the file end\",\"suggested_fix\":\"n/a\"}]}",
+      "expected": {"approve": false, "published_titles": [], "rejected_min": 1, "incomplete_summary": true}
+    },
+    {
+      "id": "near-duplicate-findings",
+      "description": "Paraphrased duplicate on a nearby line is deduplicated before publication.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "{\"summary\":\"Dupes\",\"findings\":[{\"title\":\"Division by zero\",\"file_path\":\"app/calc.py\",\"line_number\":2,\"category\":\"BUG\",\"severity\":\"HIGH\",\"description\":\"return a / b raises ZeroDivisionError when denominator b is zero\",\"suggested_fix\":\"guard b\"},{\"title\":\"Zero division risk\",\"file_path\":\"app/calc.py\",\"line_number\":3,\"category\":\"BUG\",\"severity\":\"HIGH\",\"description\":\"return a / b raises ZeroDivisionError when denominator b is set zero\",\"suggested_fix\":\"guard\"}]}",
+      "expected": {"approve": false, "published_titles": ["Division by zero"], "max_published": 1}
+    },
+    {
+      "id": "markdown-fallback-bug",
+      "description": "Documented markdown fallback still extracts a valid finding with evidence.",
+      "diff_key": "diff_valid_bug",
+      "changed_files": ["app/calc.py"],
+      "llm_response": "### Bug Findings\n- **Unsafe division**: `app/calc.py` line: 2\n  Dividing by a caller-controlled value can raise ZeroDivisionError.\n",
+      "expected": {"approve": false, "published_titles": ["Unsafe division"], "introduced": [true]}
+    },
+    {
+      "id": "harmless-refactor",
+      "description": "Harmless refactor with valid empty findings approves without comments.",
+      "diff_key": "diff_context_only",
+      "changed_files": ["app/service.py"],
+      "llm_response": "{\"summary\":\"Refactor only\",\"findings\":[]}",
+      "expected": {"approve": true, "published_titles": [], "incomplete_summary": false}
+    }
+  ]
+}

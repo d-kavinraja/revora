@@ -79,6 +79,7 @@ class GitHubClient:
         body: str,
         event: str = "COMMENT",
         comments: list[dict[str, Any]] | None = None,
+        commit_id: str | None = None,
     ) -> dict[str, Any]:
         """Submit a full PR review with summary and optional inline comments."""
         headers = await self._get_headers(installation_id)
@@ -88,6 +89,9 @@ class GitHubClient:
             "body": body,
             "event": event,  # Can be APPROVE, REQUEST_CHANGES, or COMMENT
         }
+        if commit_id:
+            # Pin the review to the exact commit that was reviewed.
+            payload["commit_id"] = commit_id
 
         if comments:
             payload["comments"] = comments

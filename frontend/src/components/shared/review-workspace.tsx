@@ -195,7 +195,13 @@ function FindingCard({
               <span>{finding.category}</span>
               <span>·</span>
               <span>{Math.round((finding.confidence ?? 0) * 100)}% confidence</span>
-              {finding.is_verified && <span className="text-success">· verified</span>}
+              {finding.is_verified ? (
+                <span className="text-success">· verified</span>
+              ) : (
+                <span className="text-warning">· unverified (not published)</span>
+              )}
+              {finding.introduced_by_pr === true && <span>· introduced by PR</span>}
+              {finding.introduced_by_pr === false && <span>· pre-existing/context</span>}
             </p>
           </div>
           <ChevronDownIcon size={15} className={`mt-0.5 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`} />

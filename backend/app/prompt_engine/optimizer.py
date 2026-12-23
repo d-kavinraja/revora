@@ -48,7 +48,11 @@ class PromptOptimizer:
             else:
                 allocation = budget_manager.get_allocation(section.name)
                 if allocation > 0 and section.content:
-                    truncated = self._truncate_to_tokens(section.content, allocation)
+                    truncated = self._truncate_to_tokens(
+                        section.content,
+                        allocation,
+                        middle=section.name in {"review_context", "relevant_code"},
+                    )
                     trimmed_section = PromptSection(
                         name=section.name,
                         content=truncated,
@@ -63,11 +67,26 @@ class PromptOptimizer:
 
         return optimized
 
-    def _truncate_to_tokens(self, content: str, max_tokens: int) -> str:
-        """Truncate content to fit within max_tokens."""
+    def _truncate_to_tokens(
+        self, content: str, max_tokens: int, *, middle: bool = False
+    ) -> str:
+        """Truncate content to fit within max_tokens.
+
+        Diff/relevant-code sections keep 70% of the head and 30% of the tail
+        with an explicit marker so later files and the closing untrusted fence
+        are not silently dropped; other sections keep the historical suffix.
+        """
         max_chars = max_tokens * 4
         if len(content) <= max_chars:
             return content
+
+        if middle and max_chars > 240:
+            marker = "\n\n... (middle omitted to fit token budget) ...\n\n"
+            remaining = max_chars - len(marker)
+            if remaining > 40:
+                head = int(remaining * 0.7)
+                tail = remaining - head
+                return content[:head] + marker + (content[-tail:] if tail else "")
 
         truncated = content[: max_chars - 50]
         last_newline = truncated.rfind("\n")
