@@ -81,6 +81,7 @@ catalogue and routing rules.
 
 | Document | What it covers |
 |---|---|
+| [Review skills and detectors](development/review-skills.md) | Register a versioned checklist or a deterministic detector. |
 | [Testing](development/testing.md) | Backend/frontend test commands, fixtures, CI, docs checks, and test-writing rules. |
 
 ## Historical plans

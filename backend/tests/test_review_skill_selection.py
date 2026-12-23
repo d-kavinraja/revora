@@ -250,7 +250,11 @@ def test_build_policy_rules_without_policy_includes_selected_skills():
     )
 
     rules = review_policy_service.build_policy_rules(None, skill_selection=selection)
-    assert rules == ["Apply review skills: API contract, FastAPI / Python."]
+    assert rules == [
+        "Apply review skills: API contract, FastAPI / Python.",
+        "Review skill api_contract@1.0.0: Compare required parameters and response fields with existing callers.",
+        "Review skill fastapi_python@1.0.0: Check blocking work in async routes and validation at the request boundary.",
+    ]
     message = review_policy_service.format_skill_selection_message(selection)
     assert "FastAPI / Python" in message
     assert "detected framework: FastAPI" in message
@@ -395,6 +399,8 @@ async def test_stage_knowledge_respects_explicit_policy_override():
     )
     assert "policy override" in rule_emit.kwargs["message"]
     assert rule_emit.kwargs["metrics"]["selected_skills"] == ["security_audit"]
+    assert rule_emit.kwargs["metrics"]["skill_versions"] == {"security_audit": "1.0.0"}
+    assert review_metrics["review_skills"]["skill_versions"] == {"security_audit": "1.0.0"}
 
 
 @pytest.mark.asyncio
