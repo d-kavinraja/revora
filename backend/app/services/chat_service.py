@@ -19,7 +19,7 @@ from uuid import uuid4
 from fastapi import HTTPException, Request
 
 from app.ai.kllm_client import StreamMeta
-from app.ai.llm import llm_service
+from app.ai.llm import BudgetExceededError, llm_service
 from app.core.config import settings
 from app.core.stream_diagnostics import (
     EVENT_CHAT_STREAM_END,
@@ -184,6 +184,8 @@ def safe_chat_error(
         return "chat_error", detail
     if isinstance(exc, KllmError):
         return exc.reason_code or "kllm_error", exc.message
+    if isinstance(exc, BudgetExceededError):
+        return exc.reason_code, str(exc)
     if isinstance(exc, asyncio.TimeoutError):
         model_text = f" for '{display_model}'" if display_model else ""
         return "timeout", f"{provider_label} timed out while serving{model_text}."
@@ -540,6 +542,7 @@ async def stream_chat_sse(
     status_interval: float | None = None,
     usage: StreamUsageSnapshot | None = None,
     request_id: str | None = None,
+    feature: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream a chat turn as SSE.
 
@@ -601,6 +604,8 @@ async def stream_chat_sse(
             stream = llm_service.stream_managed_completion(
                 model,
                 messages,
+                user_id=user_id,
+                feature=feature,
                 max_tokens=max_tokens,
                 temperature=temperature,
                 reasoning_effort=reasoning_effort,

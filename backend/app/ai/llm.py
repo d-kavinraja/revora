@@ -23,6 +23,9 @@ from app.core.constants import LLM_DEFAULT_TIMEOUT
 from app.core.security import encryption_service
 from app.db.session import AsyncSessionLocal
 from app.services.api_key_service import api_key_service
+from app.services.cost_estimator import cost_estimator
+from app.services.kllm_cloud_catalog import CLOUD_PROVIDER_SLUG
+from app.services.kllm_service import KLLM_SLUG
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,26 @@ class ProviderCallTimeoutError(RuntimeError):
     def __init__(self, message: str):
         super().__init__(message)
         self.reason_code = PROVIDER_TIMEOUT_REASON
+
+
+#: Reason code carried by a call that a cost budget stopped.
+BUDGET_EXCEEDED_REASON = "budget_exceeded"
+
+
+class BudgetExceededError(RuntimeError):
+    """A cost budget covering this call is already spent; nothing was sent.
+
+    Like :class:`ProviderCallTimeoutError` this is never retried and never falls
+    back to another provider. The message leaves out the amounts on purpose: the
+    retry paths match error text, and a limit of "$500" would read as HTTP 500.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Your cost budget for this period has been reached. Raise the limit "
+            "in Settings > Usage or wait for the next period."
+        )
+        self.reason_code = BUDGET_EXCEEDED_REASON
 
 
 def _is_timeout_exception(exc: BaseException) -> bool:
@@ -157,6 +180,7 @@ class LLMService:
         timeout: int = LLM_DEFAULT_TIMEOUT,
         cancel_check: Callable[[], Awaitable[bool]] | None = None,
         max_tokens: int | None = None,
+        feature: str | None = None,
     ) -> tuple[str | None, int, int, str]:
         """Execute exactly one LLM call with the given provider/key/model.
 
@@ -170,6 +194,8 @@ class LLMService:
             max_tokens: Hard output ceiling to request from the provider. It is
                 only sent when the caller knows its output reserve, so the
                 provider cannot silently cut an answer off at a default.
+            feature: Usage feature label ("code_review", ...). Budgets scoped to
+                a feature only apply to calls that pass it.
 
         Returns:
             Tuple of (response_text, input_tokens, output_tokens, finish_reason).
@@ -178,11 +204,74 @@ class LLMService:
 
         Raises:
             ValueError: If no valid API key is found.
+            BudgetExceededError: If a matching cost budget is already spent.
             RuntimeError: If LLM call fails (exact error surfaced).
         """
         if not model:
             raise ValueError(f"Model must be specified for provider '{provider}'")
 
+        await self._check_budget(user_id, provider, feature)
+        content, input_tokens, output_tokens, finish_reason = await self._call_provider(
+            user_id,
+            provider,
+            messages,
+            model,
+            api_key_id=api_key_id,
+            timeout=timeout,
+            cancel_check=cancel_check,
+            max_tokens=max_tokens,
+        )
+        # Outside the provider error mapping: a failed budget write must surface
+        # as itself, not as an "AI provider error". Counts the provider did not
+        # report are estimated the way LLMOrchestrator estimates them for usage.
+        await self._record_spend(
+            user_id,
+            provider,
+            feature,
+            input_tokens or len(str(messages)) // 4,
+            output_tokens or len(content or "") // 4,
+        )
+        return content, input_tokens, output_tokens, finish_reason
+
+    async def _check_budget(
+        self, user_id: uuid.UUID, provider: str, feature: str | None
+    ) -> None:
+        async with AsyncSessionLocal() as db:
+            allowed = await cost_estimator.check_budget(
+                db, user_id, provider=provider, feature=feature
+            )
+        if not allowed:
+            raise BudgetExceededError()
+
+    async def _record_spend(
+        self,
+        user_id: uuid.UUID,
+        provider: str,
+        feature: str | None,
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        cost_usd = cost_estimator.estimate(provider, input_tokens, output_tokens)
+        if cost_usd <= 0:
+            return
+        async with AsyncSessionLocal() as db:
+            await cost_estimator.record_spend(
+                db, user_id, cost_usd, provider=provider, feature=feature
+            )
+
+    async def _call_provider(
+        self,
+        user_id: uuid.UUID,
+        provider: str,
+        messages: list,
+        model: str,
+        *,
+        api_key_id: str | None,
+        timeout: int,
+        cancel_check: Callable[[], Awaitable[bool]] | None,
+        max_tokens: int | None,
+    ) -> tuple[str | None, int, int, str]:
+        """The provider call behind :meth:`get_completion`, without budgets."""
         managed = await self._is_managed(provider)
         custom_base_url: str | None = None
         custom_api_key: str | None = None
@@ -531,6 +620,8 @@ class LLMService:
         model: str,
         messages: list[dict[str, Any]],
         *,
+        user_id: uuid.UUID,
+        feature: str | None = None,
         max_tokens: int = 1024,
         temperature: float | None = None,
         reasoning_effort: str | None = None,
@@ -544,6 +635,7 @@ class LLMService:
         The caller must validate readiness with kllm_service.ensure_model_ready()
         immediately before calling; this method never autoloads.
         """
+        await self._check_budget(user_id, KLLM_SLUG, feature)
         result = await kllm_client.kllm_chat_client.complete(
             model,
             messages,
@@ -551,6 +643,13 @@ class LLMService:
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             timeout=timeout,
+        )
+        await self._record_spend(
+            user_id,
+            KLLM_SLUG,
+            feature,
+            result.prompt_tokens,
+            result.completion_tokens,
         )
         # The provider finish reason is returned, never inferred: the endpoint
         # must not report a clean stop for a length/filter termination.
@@ -561,11 +660,13 @@ class LLMService:
             getattr(result, "finish_reason", None),
         )
 
-    async def stream_managed_completion(
+    def stream_managed_completion(
         self,
         model: str,
         messages: list[dict[str, Any]],
         *,
+        user_id: uuid.UUID | str,
+        feature: str | None = None,
         max_tokens: int = 1024,
         temperature: float | None = None,
         reasoning_effort: str | None = None,
@@ -577,20 +678,22 @@ class LLMService:
         Existing string-only consumers keep working unchanged. The caller must
         validate readiness first; this method never autoloads or persists data.
         """
-        async for item in kllm_client.kllm_chat_client.stream(
+        stream = kllm_client.kllm_chat_client.stream(
             model,
             messages,
             max_tokens=max_tokens,
             temperature=temperature,
             reasoning_effort=reasoning_effort,
-        ):
-            yield item
+        )
+        return self._stream_within_budget(stream, user_id, KLLM_SLUG, feature)
 
     async def complete_cloud(
         self,
         model: str,
         messages: list[dict[str, Any]],
         *,
+        user_id: uuid.UUID,
+        feature: str | None = None,
         max_tokens: int = 1024,
         temperature: float | None = None,
         timeout: float | None = None,
@@ -603,12 +706,20 @@ class LLMService:
         """
         from app.ai import kllm_cloud_client
 
+        await self._check_budget(user_id, CLOUD_PROVIDER_SLUG, feature)
         result = await kllm_cloud_client.kllm_cloud_client.complete(
             model,
             messages,
             max_tokens=max_tokens,
             temperature=temperature,
             timeout=timeout,
+        )
+        await self._record_spend(
+            user_id,
+            CLOUD_PROVIDER_SLUG,
+            feature,
+            result.prompt_tokens,
+            result.completion_tokens,
         )
         return (
             result.content,
@@ -617,11 +728,13 @@ class LLMService:
             getattr(result, "finish_reason", None),
         )
 
-    async def stream_cloud_completion(
+    def stream_cloud_completion(
         self,
         model: str,
         messages: list[dict[str, Any]],
         *,
+        user_id: uuid.UUID,
+        feature: str | None = None,
         max_tokens: int = 1024,
         temperature: float | None = None,
         request_id: str | None = None,
@@ -629,13 +742,47 @@ class LLMService:
         """Stream normalized kLLM Cloud events, same contract as kLLM."""
         from app.ai import kllm_cloud_client
 
-        async for item in kllm_cloud_client.kllm_cloud_client.stream(
+        stream = kllm_cloud_client.kllm_cloud_client.stream(
             model,
             messages,
             max_tokens=max_tokens,
             temperature=temperature,
             request_id=request_id,
-        ):
+        )
+        return self._stream_within_budget(stream, user_id, CLOUD_PROVIDER_SLUG, feature)
+
+    async def _stream_within_budget(
+        self,
+        stream: AsyncIterator[Any],
+        user_id: uuid.UUID | str,
+        provider: str,
+        feature: str | None,
+    ) -> AsyncIterator[Any]:
+        """Check budgets before the first item and charge usage as it arrives.
+
+        Spend is recorded before the usage frame is passed on, because a client
+        that disconnects closes this generator and nothing after the ``yield``
+        would run. Usage frames are running totals, so only the increase since
+        the previous frame is charged.
+        """
+        # stream_chat_sse identifies the user by string.
+        user_id = uuid.UUID(str(user_id))
+        await self._check_budget(user_id, provider, feature)
+        charged_input = charged_output = 0
+        async for item in stream:
+            if isinstance(item, kllm_client.StreamMeta) and item.kind == "usage":
+                input_tokens = max(charged_input, item.data.get("prompt_tokens") or 0)
+                output_tokens = max(
+                    charged_output, item.data.get("completion_tokens") or 0
+                )
+                await self._record_spend(
+                    user_id,
+                    provider,
+                    feature,
+                    input_tokens - charged_input,
+                    output_tokens - charged_output,
+                )
+                charged_input, charged_output = input_tokens, output_tokens
             yield item
 
     async def _ensure_managed_ready(

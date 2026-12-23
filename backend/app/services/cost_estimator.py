@@ -169,7 +169,11 @@ class CostEstimator:
         provider: str | None = None,
         feature: str | None = None,
     ) -> None:
-        """Roll over and record spend in one update, even if the check ran yesterday."""
+        """Roll over and record spend in one update, even if the check ran yesterday.
+
+        ``provider=None`` or ``feature=None`` means unknown, as in
+        ``check_budget``: only budgets without that scope are charged.
+        """
         today_start, month_start = _utc_period_starts()
         start = case(
             (CostBudget.budget_type == "daily", today_start.isoformat()),
