@@ -1038,6 +1038,12 @@ class ReviewPipeline:
                 caps = None
 
             canonical = canonical_registry.resolve(provider, model)
+            if canonical is None:
+                # Standalone worker processes do not run app.main lifespan
+                # startup, so the in-memory catalogue may be empty. Bootstrap it
+                # from the bundled LiteLLM metadata before deciding the cap.
+                canonical_registry.discover_models()
+                canonical = canonical_registry.resolve(provider, model)
             max_output = (
                 caps.max_output_tokens
                 if caps is not None and caps.output_verified

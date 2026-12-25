@@ -926,6 +926,19 @@ class VerificationEngine:
         try:
             data = json.loads(candidate)
         except (json.JSONDecodeError, TypeError, ValueError):
+            # A broken/truncated structured JSON response is not Markdown. It
+            # must never be reinterpreted as one synthetic finding containing
+            # the raw JSON text.
+            stripped_raw = raw.lstrip()
+            looks_like_json = (
+                stripped_raw.startswith("{")
+                or stripped_raw.startswith("[")
+                or stripped_raw.startswith("```json")
+                or stripped_raw.startswith("```JSON")
+                or '"findings"' in raw[:2000]
+            )
+            if looks_like_json:
+                return [], False
             # Unstructured output: accept the documented Markdown fallback only
             # when it yields actionable findings that cite a file. Prose such
             # as a refusal must not turn into a "finding".
@@ -1068,7 +1081,12 @@ class VerificationEngine:
         sections = re.split(r"###\s+", response) if "###" in response else [response]
 
         for section in sections:
-            if not section.strip():
+            section_stripped = section.strip()
+            if not section_stripped:
+                continue
+            if section_stripped.startswith(("```json", "```JSON", "{", "[")):
+                continue
+            if '"findings"' in section_stripped[:2000]:
                 continue
 
             category = "IMPROVEMENT"

@@ -96,3 +96,50 @@ async def test_stage_llm_passes_model_output_limit_to_orchestrator(monkeypatch):
     )
     assert result is response
     assert complete.await_args.kwargs["max_output_tokens"] == 32768
+
+
+@pytest.mark.asyncio
+async def test_output_limit_bootstraps_empty_worker_registry(monkeypatch):
+    from app.ai import model_registry as registry_module
+    from app.ai.model_registry import CanonicalModel, ModelCapabilities
+
+    class FakeRegistry:
+        def __init__(self):
+            self.models = {}
+
+        def resolve(self, provider, model):
+            return self.models.get((provider, model))
+
+        def discover_models(self):
+            self.models[("groq", "openai/gpt-oss-20b")] = CanonicalModel(
+                provider="groq",
+                provider_model_name="openai/gpt-oss-20b",
+                canonical_model_name="openai/gpt-oss-20b",
+                litellm_model_name="groq/openai/gpt-oss-20b",
+                model_name="openai/gpt-oss-20b",
+                context_window=131072,
+                max_output_tokens=32768,
+            )
+
+    caps = ModelCapabilities(
+        provider="groq",
+        model="openai/gpt-oss-20b",
+        input_window=None,
+        input_source="unknown",
+        max_output_tokens=None,
+        output_source="unknown",
+    )
+    monkeypatch.setattr(registry_module, "canonical_registry", FakeRegistry())
+    monkeypatch.setattr(
+        registry_module,
+        "resolve_model_capabilities",
+        AsyncMock(return_value=caps),
+    )
+    monkeypatch.setattr(
+        "app.pipeline.orchestrator.AsyncSessionLocal",
+        lambda: _FakeSession(),
+    )
+    limit = await review_pipeline._resolve_review_output_limit(
+        "groq", "openai/gpt-oss-20b", SimpleNamespace(total_tokens=1000)
+    )
+    assert limit == 32768
