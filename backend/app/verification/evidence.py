@@ -1,5 +1,6 @@
 import os
 import posixpath
+import time
 from typing import Any
 
 import aiofiles
@@ -27,9 +28,13 @@ class EvidenceEngine:
     verification stays a separate, explicitly-scored layer.
     """
 
+    _INDEX_TTL_SECONDS = 5.0
+    _MAX_CACHED_WORKSPACES = 8
+
     def __init__(self) -> None:
         # repo real path -> {repository-relative path: real absolute path}
         self._file_index: dict[str, dict[str, str]] = {}
+        self._file_index_loaded: dict[str, float] = {}
 
     def _index(self, repo_path: str) -> dict[str, str]:
         """Map workspace-relative paths to real files, once per workspace.
@@ -41,8 +46,21 @@ class EvidenceEngine:
         """
         base_dir = os.path.realpath(repo_path)
         cached = self._file_index.get(base_dir)
-        if cached is not None:
+        loaded_at = self._file_index_loaded.get(base_dir, 0.0)
+        if (
+            cached is not None
+            and time.monotonic() - loaded_at <= self._INDEX_TTL_SECONDS
+        ):
             return cached
+        if len(self._file_index) >= self._MAX_CACHED_WORKSPACES:
+            # Bounded process-lifetime cache: evict the oldest workspace.
+            oldest = min(
+                self._file_index_loaded,
+                key=self._file_index_loaded.get,
+                default=base_dir,
+            )
+            self._file_index.pop(oldest, None)
+            self._file_index_loaded.pop(oldest, None)
         files: dict[str, str] = {}
         for root, dirs, names in os.walk(base_dir):
             dirs[:] = [
@@ -58,6 +76,7 @@ class EvidenceEngine:
                 relative = os.path.relpath(candidate, base_dir).replace(os.sep, "/")
                 files.setdefault(relative, candidate)
         self._file_index[base_dir] = files
+        self._file_index_loaded[base_dir] = time.monotonic()
         return files
 
     def _resolve_file(self, repo_path: str, file_path: str) -> str | None:

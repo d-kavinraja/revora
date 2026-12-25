@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.execution import ReviewExecution
 from app.models.github import PullRequest, Repository
 from app.models.knowledge import RepositoryIndex
 from app.models.user import User
@@ -50,16 +51,36 @@ def _feedback_dict(row: ReviewFindingFeedback) -> dict[str, Any]:
 async def _current_results(
     db: AsyncSession, review_id: uuid.UUID
 ) -> list[VerificationResultModel]:
+    # The current run is the review's latest execution, not the newest finding
+    # row: a clean rerun writes a metrics row but zero finding rows, and must
+    # therefore return no findings instead of reviving the previous run's rows.
+    latest_execution = await db.scalar(
+        select(ReviewExecution.id)
+        .where(ReviewExecution.review_id == review_id)
+        .order_by(ReviewExecution.execution_number.desc())
+        .limit(1)
+    )
+    if latest_execution is not None:
+        result = await db.execute(
+            select(VerificationResultModel)
+            .where(
+                VerificationResultModel.review_id == review_id,
+                VerificationResultModel.execution_id == latest_execution,
+            )
+            .order_by(VerificationResultModel.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+    # Legacy/manual verification rows may predate execution attribution.
     result = await db.execute(
         select(VerificationResultModel)
-        .where(VerificationResultModel.review_id == review_id)
+        .where(
+            VerificationResultModel.review_id == review_id,
+            VerificationResultModel.execution_id.is_(None),
+        )
         .order_by(VerificationResultModel.created_at.desc())
     )
-    rows = list(result.scalars().all())
-    if not rows:
-        return []
-    latest_execution = rows[0].execution_id
-    return [row for row in rows if row.execution_id == latest_execution]
+    return list(result.scalars().all())
 
 
 async def list_findings(
@@ -191,17 +212,18 @@ async def delete_feedback(
 
 
 def _risk_bucket(path: str, findings: list[dict[str, Any]]) -> str:
-    normalized = path.replace("\\", "/")
-    highest = min(
-        (SEVERITY_ORDER.get(str(f["severity"]).upper(), 9) for f in findings),
-        default=9,
-    )
-    if highest <= 1:
-        return "critical"
-    if highest == 2:
-        return "high"
+    normalized = path.replace("\\", "/").lower()
+    if findings:
+        highest = min(
+            (
+                SEVERITY_ORDER.get(str(f.get("severity") or "").strip().upper(), 9)
+                for f in findings
+            ),
+            default=9,
+        )
+        return {0: "critical", 1: "high", 2: "medium", 3: "low"}.get(highest, "medium")
     if any(
-        token in normalized.lower()
+        token in normalized
         for token in ("auth", "security", "migration", "payment", "crypto")
     ):
         return "high"
@@ -232,8 +254,11 @@ def _chapter_for(path: str) -> tuple[str, str]:
 def _story_from_files(
     files: list[dict[str, Any]], findings: list[dict[str, Any]]
 ) -> dict[str, Any]:
+    # Rejected / hallucinated rows are shown in the findings API for
+    # transparency, but they must not drive file or chapter risk buckets.
+    verified_findings = [f for f in findings if f.get("is_verified")]
     by_file: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for finding in findings:
+    for finding in verified_findings:
         by_file[finding["file_path"]].append(finding)
 
     chapters: dict[str, dict[str, Any]] = {}
@@ -333,7 +358,7 @@ async def build_story(
         {
             "review_id": str(review_id),
             "github_available": github_available,
-            "finding_count": len(findings),
+            "finding_count": sum(1 for f in findings if f.get("is_verified")),
             "source": "github_files" if github_available else "findings_only",
         }
     )

@@ -26,7 +26,9 @@ def read_repo_file(
     if ".." in parts:
         return None
 
-    base = os.path.abspath(repo_path or ".")
+    if not repo_path:
+        return None
+    base = os.path.abspath(repo_path)
     full_path = os.path.abspath(os.path.join(base, *parts))
     try:
         if os.path.commonpath([base, full_path]) != base:

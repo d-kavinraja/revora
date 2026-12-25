@@ -137,17 +137,29 @@ export default function Auth9({
 
   return (
     <div className="relative flex w-full flex-1 self-stretch flex-col bg-white font-sans text-neutral-950 antialiased selection:bg-blue-500/30 selection:text-neutral-900 lg:h-[calc(100dvh-var(--revora-announcement-height,0px))] lg:flex-row lg:overflow-hidden dark:bg-neutral-950 dark:text-neutral-50 dark:selection:bg-blue-500/40 dark:selection:text-white">
-      {/* Left Image Panel: full-height half on desktop; a compact hero
-          banner above the form on mobile/tablet (never hidden). */}
-      <div className="relative flex w-full flex-col justify-between overflow-hidden p-5 sm:p-8 lg:min-h-0 lg:w-1/2 lg:p-12">
-        {/* Background Image */}
-        {/* eslint-disable-next-line @next/next/no-img-element -- remote Auth9 artwork is outside next/image remotePatterns; login-only scope forbids config changes */}
-        <img
-          src="https://assets.watermelon.sh/auth-9.avif"
-          alt="Abstract blue background"
-          loading="eager"
-          decoding="async"
-          className="absolute inset-0 h-full w-full object-cover"
+      {/* Left Panel: full-height half on desktop; a compact hero banner
+          above the form on mobile/tablet (never hidden). The backdrop is a
+          local CSS gradient so sign-in never depends on (or leaks to) a
+          third-party asset host. */}
+      <div
+        className="relative flex w-full flex-col justify-between overflow-hidden p-5 sm:p-8 lg:min-h-0 lg:w-1/2 lg:p-12"
+        style={{
+          background:
+            'radial-gradient(900px 520px at 12% 8%, rgba(59,130,246,0.55) 0%, rgba(59,130,246,0) 60%), radial-gradient(760px 620px at 92% 92%, rgba(6,182,212,0.38) 0%, rgba(6,182,212,0) 62%), linear-gradient(135deg, #0b1e4d 0%, #07112b 55%, #0a2a4a 100%)',
+        }}
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-40"
+          style={{
+            backgroundImage:
+              'linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px)',
+            backgroundSize: '48px 48px',
+            maskImage:
+              'linear-gradient(to bottom, black 0%, transparent 75%)',
+            WebkitMaskImage:
+              'linear-gradient(to bottom, black 0%, transparent 75%)',
+          }}
         />
 
         {/* Top row relocated from the removed /login Header: Back to Website

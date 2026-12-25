@@ -132,6 +132,13 @@ class GitHubReviewGenerator:
         if incomplete_reason and not verified.findings:
             # Unknown risk must not be presented as low risk or approval.
             return "medium"
+        if (
+            getattr(verified, "untrusted_instruction_detected", False)
+            and not verified.findings
+        ):
+            # Instruction-like PR content means the clean-looking result is
+            # not trustworthy enough to be labelled low risk.
+            return "medium"
         if not verified.findings:
             return "low"
 
@@ -139,7 +146,7 @@ class GitHubReviewGenerator:
         other = [f for f in verified.findings if f.introduced_by_pr is not True]
 
         def _has(severity: str, items: list) -> bool:
-            return any(str(f.severity).lower() == severity for f in items)
+            return any(str(f.severity).strip().lower() == severity for f in items)
 
         if _has("critical", introduced):
             return "critical"
@@ -199,6 +206,12 @@ class GitHubReviewGenerator:
             sections.append(
                 f"Found **{len(verified.findings)}** verified issues across the changed files.\n"
             )
+            if getattr(verified, "untrusted_instruction_detected", False):
+                sections.append(
+                    "⚠️ Untrusted instruction-like content was also detected and "
+                    "treated as data; findings below are based on verified code "
+                    "analysis only.\n"
+                )
             preexisting = sum(
                 1 for f in verified.findings if f.introduced_by_pr is False
             )
@@ -255,7 +268,12 @@ class GitHubReviewGenerator:
         sections.append("### Positive Feedback\n")
         if incomplete_reason:
             sections.append(
-                "Verification did not finish, so no positive conclusion is made.\n"
+                "This review is incomplete, so no positive conclusion is made.\n"
+            )
+        elif getattr(verified, "untrusted_instruction_detected", False):
+            sections.append(
+                "Untrusted instruction-like content required withholding "
+                "approval, so no positive conclusion is made for this run.\n"
             )
         elif verified.verified_count == 0 and verified.total_findings == 0:
             sections.append("The code follows good practices. No issues detected.\n")

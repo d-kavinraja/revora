@@ -10,9 +10,16 @@ No fallback, no key cycling, no provider switching.
 import asyncio
 import logging
 import math
+import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+
+# LiteLLM fetches its remote model-cost map at import time by default. That
+# makes application startup and test collection depend on network latency and
+# can hang indefinitely on an offline/restricted host. Use the bundled map;
+# pricing is available from provider/model metadata without a startup fetch.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from litellm import acompletion
 

@@ -186,8 +186,10 @@ def configure_success_mocks(
     mock_compiled_prompt,
 ):
     """Configure all mocks for a successful pipeline execution."""
-    # GitService.clone_repository returns a path (async method)
-    mocks["git_service"].clone_repository = AsyncMock(return_value="/tmp/test-repo")
+    # GitService.clone_repository returns a real isolated path (async method)
+    import tempfile
+    repo_dir = tempfile.mkdtemp(prefix="revora-test-repo-")
+    mocks["git_service"].clone_repository = AsyncMock(return_value=repo_dir)
     mocks["git_service"].cleanup_repository = AsyncMock()
 
     # Intelligence result
@@ -336,8 +338,8 @@ class TestPipelineFullExecution:
         mocks["git_service"].clone_repository.assert_called_once()
 
         # Verify intelligence and indexing ran
-        mocks["intelligence"].analyze.assert_called_once_with("/tmp/test-repo")
-        mocks["indexer"].build_index.assert_called_once_with("/tmp/test-repo")
+        mocks["intelligence"].analyze.assert_called_once_with(ANY)
+        mocks["indexer"].build_index.assert_called_once_with(ANY)
 
         # Verify knowledge was retrieved
         mocks["knowledge"].load_or_generate_conventions.assert_called_once()
@@ -402,17 +404,14 @@ class TestPipelineFullExecution:
             token=None,
         )
 
-        assert result["status"] == "success"
-        # Clone should not be called
+        assert result["status"] == "failed"
+        # Clone should not be called and no unisolated review is allowed
         mocks["git_service"].clone_repository.assert_not_called()
-        # Intelligence and indexing should be skipped
         mocks["intelligence"].analyze.assert_not_called()
         mocks["indexer"].build_index.assert_not_called()
-        # Retrieval should be skipped (no index)
         mocks["retrieval"].retrieve.assert_not_called()
-        # But LLM and verification should still run
-        mocks["llm"].complete.assert_called_once()
-        mocks["verification"].verify.assert_called_once()
+        mocks["llm"].complete.assert_not_called()
+        mocks["verification"].verify.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_execute_clone_failure(
@@ -458,10 +457,11 @@ class TestPipelineFullExecution:
             token="ghp_test_token",
         )
 
-        assert result["status"] == "success"
-        # Intelligence and indexing should be skipped due to clone failure
+        assert result["status"] == "failed"
+        # Failed cloning must fail closed; no workspace-based analysis
         mocks["intelligence"].analyze.assert_not_called()
         mocks["indexer"].build_index.assert_not_called()
+        mocks["llm"].complete.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_execute_intelligence_failure(

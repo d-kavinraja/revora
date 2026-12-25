@@ -70,12 +70,26 @@ export function RuntimeErrorReporter() {
       if (seen.has(signature)) return;
       seen.add(signature);
       if (seen.size > 50) seen.clear();
-      console.error(`[runtime] ${channel}`, {
+      const record = {
         ...payload,
         pathname: window.location.pathname,
         visibility: document.visibilityState,
         at: new Date().toISOString(),
-      });
+      };
+      const summary =
+        typeof payload.message === 'string' && payload.message
+          ? `${payload.message}${payload.filename ? ` @ ${String(payload.filename)}:${String(payload.lineno ?? 0)}:${String(payload.colno ?? 0)}` : ''}`
+          : typeof payload.targetSrc === 'string' && payload.targetSrc
+            ? `resource failed: ${payload.targetSrc}`
+            : channel;
+      // A missing remote image/script is a resource warning, not an
+      // application exception; logging it through console.error makes the
+      // Next.js dev overlay point here instead of the actual application bug.
+      if (payload.resourceFailure) {
+        console.warn(`[runtime] ${channel}: ${summary}`, record);
+      } else {
+        console.error(`[runtime] ${channel}: ${summary}`, record);
+      }
     };
 
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
@@ -85,16 +99,23 @@ export function RuntimeErrorReporter() {
     };
 
     const onWindowError = (event: ErrorEvent) => {
-      // Resource load errors (script/img) have no message; still record the
-      // target so they are not mistaken for application exceptions.
+      // Resource load errors (script/img) bubble in capture phase with no
+      // message and an element target; they are warnings, not app crashes.
       const target = event.target as { src?: string; href?: string } | null;
+      const targetSrc = target?.src ?? target?.href ?? null;
+      const resourceFailure =
+        !event.message &&
+        !event.error &&
+        (targetSrc !== null ||
+          (event.target !== null && event.target !== window));
       logOnce('window.error', {
         message: event.message,
         filename: event.filename,
         lineno: event.lineno,
         colno: event.colno,
         error: event.error ? describeReason(event.error) : null,
-        targetSrc: target?.src ?? target?.href ?? null,
+        targetSrc,
+        resourceFailure,
       });
     };
 

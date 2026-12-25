@@ -28,6 +28,25 @@ from app.verification.pipeline import pipeline
 
 logger = logging.getLogger(__name__)
 
+_SEVERITY_ALIASES = {
+    "BLOCKER": "CRITICAL",
+    "P0": "CRITICAL",
+    "SEVERE": "HIGH",
+    "P1": "HIGH",
+    "MODERATE": "MEDIUM",
+    "P2": "MEDIUM",
+    "MINOR": "LOW",
+    "P3": "LOW",
+    "INFO": "LOW",
+}
+
+
+def _normalise_severity(value: object) -> str:
+    """Normalise model severity aliases and unknown values fail-safe to MEDIUM."""
+    raw = str(value or "MEDIUM").strip().upper()
+    raw = _SEVERITY_ALIASES.get(raw, raw)
+    return raw if raw in {"CRITICAL", "HIGH", "MEDIUM", "LOW"} else "MEDIUM"
+
 # Count of verification persistence failures since process startup.
 # Exposed in logs on each final failure; restart resets it.
 VERIFICATION_PERSIST_FAILURES = 0
@@ -193,17 +212,21 @@ class VerificationEngine:
 
         # An untrusted-content injection attempt is recorded so the publisher
         # can withhold APPROVE: a successful injection must never look like a
-        # clean review. This is structural (independent of prompt wording).
-        from app.security.content_guard import detect_injection
+        # clean review. This is structural (independent of prompt wording) and
+        # uses the narrow untrusted-instruction detector, not the broad chat
+        # injection patterns.
+        from app.security.content_guard import detect_untrusted_instruction
 
-        diff_for_scan = context.get("diff_content")
-        injection_detected = bool(
-            context.get("untrusted_instruction_detected")
-            or (
-                isinstance(diff_for_scan, str)
-                and detect_injection(diff_for_scan)[0]
-            )
-        )
+        injection_rules = list(context.get("untrusted_instruction_rules") or [])
+        injection_detected = bool(context.get("untrusted_instruction_detected"))
+        if not injection_detected:
+            diff_for_scan = context.get("diff_content")
+            if isinstance(diff_for_scan, str):
+                injection_detected, scanned_rules = detect_untrusted_instruction(
+                    diff_for_scan
+                )
+                if injection_detected and not injection_rules:
+                    injection_rules = scanned_rules
 
         result = VerificationResult(
             findings=verified_findings,
@@ -217,6 +240,7 @@ class VerificationEngine:
             llm_truncated=bool(context.get("llm_truncated", False)),
             verification_error=context.get("verification_error"),
             untrusted_instruction_detected=injection_detected,
+            untrusted_instruction_rules=injection_rules,
         )
 
         review_id = context.get("review_id")
@@ -959,7 +983,7 @@ class VerificationEngine:
                     "file_path": str(item.get("file_path") or ""),
                     "line_number": self._coerce_line_number(item.get("line_number")),
                     "category": str(item.get("category") or "IMPROVEMENT").upper(),
-                    "severity": str(item.get("severity") or "MEDIUM").upper(),
+                    "severity": _normalise_severity(item.get("severity")),
                     "description": str(item.get("description") or ""),
                     "suggested_fix": str(item.get("suggested_fix") or ""),
                 }
@@ -1020,7 +1044,7 @@ class VerificationEngine:
                             item.get("line_number")
                         ),
                         "category": str(item.get("category") or "IMPROVEMENT").upper(),
-                        "severity": str(item.get("severity") or "MEDIUM").upper(),
+                        "severity": _normalise_severity(item.get("severity")),
                         "description": str(item.get("description") or ""),
                         "suggested_fix": str(item.get("suggested_fix") or ""),
                     }
@@ -1091,10 +1115,8 @@ class VerificationEngine:
                             "file_path": file_path or "",
                             "line_number": line_number,
                             "category": category,
-                            "severity": (
-                                severity_match.group(1).upper()
-                                if severity_match
-                                else "MEDIUM"
+                            "severity": _normalise_severity(
+                                severity_match.group(1) if severity_match else None
                             ),
                             "description": block,
                             "suggested_fix": suggested_fix,

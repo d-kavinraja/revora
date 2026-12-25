@@ -104,7 +104,7 @@ class _HermeticSession:
 
 
 async def test_pipeline_does_not_save_completed_when_publish_is_cancelled(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
     monkeypatch.setattr(
         pipeline_module, "AsyncSessionLocal", lambda: _HermeticSession()
@@ -160,6 +160,7 @@ async def test_pipeline_does_not_save_completed_when_publish_is_cancelled(
             user_id="00000000-0000-0000-0000-000000000000",
             provider="kllm",
             model="qwen3.8-27b",
+            workspace_path=str(tmp_path),
         )
     publish.assert_awaited_once()
     save_completed.assert_not_awaited()

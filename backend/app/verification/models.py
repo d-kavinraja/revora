@@ -37,6 +37,9 @@ class VerificationResult:
     # Approval is withheld in that case even if the model reported no findings:
     # a successful injection must not be able to manufacture an APPROVE.
     untrusted_instruction_detected: bool = False
+    # Safe rule labels (never matched PR content or secrets) explaining why
+    # instruction-like content withheld approval, for internal diagnostics.
+    untrusted_instruction_rules: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -69,4 +72,5 @@ class VerificationResult:
             "llm_truncated": self.llm_truncated,
             "verification_error": self.verification_error,
             "untrusted_instruction_detected": self.untrusted_instruction_detected,
+            "untrusted_instruction_rules": self.untrusted_instruction_rules,
         }

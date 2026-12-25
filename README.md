@@ -141,9 +141,10 @@ graph LR
 ```
 
 Most stages degrade gracefully: a failure in one stage narrows the context instead of failing the
-review, and publish errors never swallow a generated summary. Verification is deliberately the
-exception: it never degrades into an approval. An unparseable or truncated model response, or a
-verification error, marks the review incomplete (check run `neutral`), and no APPROVE is issued.
+review, and publish errors never swallow a generated summary. Repository isolation and verification
+do not degrade into an approval: a missing/unavailable repository workspace fails closed, and an
+unparseable/truncated model response, verification error or instruction-like untrusted PR content
+withholds APPROVE (reported as incomplete/withheld).
 Reviews run inside the backend process behind a bounded concurrency gate
 (`REVIEW_WORKER_CONCURRENCY`, default 5, max 5) with atomic job claiming, so multiple backend
 processes are safe.

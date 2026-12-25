@@ -310,6 +310,14 @@ class ReviewPipeline:
                 )
                 cloned_repo = bool(repo_path)
 
+            # Isolation invariant: never review the backend process working
+            # directory when a clone or isolated workspace is unavailable.
+            if not repo_path or not os.path.isdir(repo_path):
+                raise RuntimeError(
+                    "Repository workspace is unavailable; refusing to review "
+                    "without an isolated checkout."
+                )
+
             # Stage 3: Intelligence analysis (if cloned)
             intelligence_data = await self._stage_intelligence(emitter, repo_path)
 
@@ -419,21 +427,28 @@ class ReviewPipeline:
             )
 
             # Stage 9: Verification
-            from app.security.content_guard import detect_injection
+            from app.security.content_guard import detect_untrusted_instruction
 
-            untrusted_injection = detect_injection(
+            untrusted_injection, untrusted_rules = detect_untrusted_instruction(
                 f"{pr_title or ''}\n{pr_description or ''}\n{diff_content or ''}"
-            )[0]
+            )
+            if untrusted_injection:
+                logger.warning(
+                    "Untrusted instruction-like content detected in PR inputs "
+                    "(rules=%s); approval will be withheld.",
+                    ",".join(untrusted_rules),
+                )
             verified = await self._stage_verification(
                 emitter,
                 llm_response.content,
-                repo_path or ".",
+                repo_path or "",
                 diff_content,
                 str(review_id),
                 changed_files=changed_files,
                 llm_truncated=bool(getattr(llm_response, "truncated", False)),
                 base_sha=base_sha,
                 untrusted_instruction_detected=untrusted_injection,
+                untrusted_instruction_rules=untrusted_rules,
             )
             metrics.update(
                 {
@@ -451,6 +466,12 @@ class ReviewPipeline:
                         1
                         for f in getattr(verified, "findings", [])
                         if getattr(f, "introduced_by_pr", None) is False
+                    ),
+                    "untrusted_instruction_detected": bool(
+                        getattr(verified, "untrusted_instruction_detected", False)
+                    ),
+                    "untrusted_instruction_rules": list(
+                        getattr(verified, "untrusted_instruction_rules", [])
                     ),
                 }
             )
@@ -525,6 +546,11 @@ class ReviewPipeline:
                         not getattr(verified, "parse_ok", True)
                         or bool(getattr(verified, "llm_truncated", False))
                         or bool(getattr(verified, "verification_error", None))
+                        or bool(
+                            getattr(
+                                verified, "untrusted_instruction_detected", False
+                            )
+                        )
                     )
                     publish_ok = bool(publish_state.get("ok", True))
                     if not publish_ok:
@@ -762,7 +788,7 @@ class ReviewPipeline:
         # Knowledge and review policy are read from the workspace being
         # reviewed, which is the clone for GitHub PRs and the developer's
         # checkout for Local Reviews.
-        knowledge_path = repo_path or "."
+        knowledge_path = repo_path or ""
         full_name = repository_full_name or f"{owner}/{repo_name}"
 
         try:
@@ -873,7 +899,7 @@ class ReviewPipeline:
             # used to pass "." (the process CWD); the clone path is now
             # explicit, and Local Review reads the developer's checkout.
             retrieval_result = await retrieval_engine.retrieve(
-                list(changed_files), repo_path or ".", index, diff_content
+                list(changed_files), repo_path or "", index, diff_content
             )
 
             await emitter.emit(
@@ -945,7 +971,7 @@ class ReviewPipeline:
             token_budget = self._prompt_token_budget()
             prompt = await prompt_builder.compile(
                 review_type=ReviewType.PR_REVIEW,
-                repo_path=repo_path or ".",
+                repo_path=repo_path or "",
                 diff_content=(
                     f"<{safe_label}>\n"
                     f"{safe_diff}\n"
@@ -1062,6 +1088,7 @@ class ReviewPipeline:
         llm_truncated=False,
         base_sha=None,
         untrusted_instruction_detected=False,
+        untrusted_instruction_rules=None,
     ):
         """Stage: Verification."""
         await emitter.emit(
@@ -1107,6 +1134,9 @@ class ReviewPipeline:
                     "untrusted_instruction_detected": bool(
                         untrusted_instruction_detected
                     ),
+                    "untrusted_instruction_rules": list(
+                        untrusted_instruction_rules or []
+                    ),
                 },
             )
             await emitter.emit("removing_hallucinations", "completed")
@@ -1136,6 +1166,9 @@ class ReviewPipeline:
                 verification_error=sanitize_error_message(e),
                 untrusted_instruction_detected=bool(
                     untrusted_instruction_detected
+                ),
+                untrusted_instruction_rules=list(
+                    untrusted_instruction_rules or []
                 ),
             )
 
@@ -1301,6 +1334,66 @@ class ReviewPipeline:
             )
             return body
 
+        # Final publication guard: never publish results for a commit that is
+        # no longer the PR head when this review reaches the publication stage.
+        if publish and head_sha and installation_id and pr_number:
+            try:
+                get_pr = getattr(github_client, "get_pull_request", None)
+                if callable(get_pr):
+                    meta = get_pr(
+                        installation_id=installation_id,
+                        owner=owner,
+                        repo=repo_name,
+                        pull_number=pr_number,
+                    )
+                    if asyncio.iscoroutine(meta):
+                        meta = await meta
+                    if isinstance(meta, dict):
+                        live_head = (meta.get("head") or {}).get("sha")
+                        if (
+                            isinstance(live_head, str)
+                            and live_head
+                            and live_head != head_sha
+                        ):
+                            stale_error = (
+                                "Stale review: PR head moved from "
+                                f"{head_sha[:12]} to {live_head[:12]}."
+                            )
+                            if publish_state is not None:
+                                publish_state.update(
+                                    {
+                                        "ok": False,
+                                        "stale": True,
+                                        "error": stale_error,
+                                    }
+                                )
+                            await emitter.emit(
+                                "publishing_review",
+                                "failed",
+                                EventType.STAGE_FAILED,
+                                message=stale_error,
+                            )
+                            await self._record_publish_timeline(
+                                review_id, "failed", message=stale_error
+                            )
+                            return body
+            except Exception as stale_exc:
+                stale_error = f"PR head re-check failed before publication: {stale_exc}"
+                if publish_state is not None:
+                    publish_state.update(
+                        {"ok": False, "stale": False, "error": stale_error}
+                    )
+                await emitter.emit(
+                    "publishing_review",
+                    "failed",
+                    EventType.STAGE_FAILED,
+                    message=stale_error,
+                )
+                await self._record_publish_timeline(
+                    review_id, "failed", message=stale_error
+                )
+                return body
+
         # Anchor inline comments to lines that actually exist on the RIGHT
         # side of the reviewed diff. Invalid anchors are skipped individually
         # instead of failing the whole review publication.
@@ -1345,6 +1438,14 @@ class ReviewPipeline:
             for comment in kept
         ]
         comment_fingerprints = [comment["_fingerprint"] for comment in kept]
+        # Reconcile against all verified findings, not only comments that
+        # happened to remain anchorable in the diff. A finding that could not
+        # be anchored is UNCERTAIN/unanchorable, not proof that it was fixed.
+        all_finding_fingerprints = [
+            finding_fingerprint(f.file_path, f.issue_type, f.description)
+            for f in findings_for_comments
+            if getattr(f, "is_verified", False)
+        ]
         if publish_state is not None:
             publish_state["inline_skipped"] = inline_skipped
 
@@ -1353,10 +1454,10 @@ class ReviewPipeline:
         # disappeared since then. Best-effort by design - a reconciliation
         # failure must not block publication or corrupt local state.
         resolved_note = ""
-        if github_comments and review_id is not None:
+        if review_id is not None:
             try:
                 reconciliation = await self._reconcile_publish_candidates(
-                    review_id, comment_fingerprints
+                    review_id, all_finding_fingerprints
                 )
                 if reconciliation.suppressed:
                     kept_comments = []
@@ -1415,7 +1516,7 @@ class ReviewPipeline:
                         raise asyncio.CancelledError()
                 except Exception:
                     pass
-            await self._upsert_summary_comment(
+            summary_comment_id = await self._upsert_summary_comment(
                 installation_id=installation_id,
                 owner=owner,
                 repo=repo_name,
@@ -1423,6 +1524,21 @@ class ReviewPipeline:
                 body=body,
                 review_id=review_id,
             )
+            if not summary_comment_id:
+                if publish_state is not None:
+                    publish_state.update(
+                        {
+                            "ok": False,
+                            "error": "Failed to publish the review summary comment.",
+                        }
+                    )
+                await emitter.emit(
+                    "publishing_review",
+                    "failed",
+                    EventType.STAGE_FAILED,
+                    message="Failed to publish the review summary comment.",
+                )
+                return body
 
             # 2. Post the PR review (event: APPROVE/REQUEST_CHANGES/COMMENT) with
             #    any inline comments. The summary lives in the top-level comment,

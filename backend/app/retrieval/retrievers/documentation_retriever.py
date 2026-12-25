@@ -3,6 +3,7 @@ import os
 
 from app.retrieval.models import RetrievalConfig, RetrievalResult, RetrievedContext
 from app.retrieval.retrievers.base_retriever import BaseRetriever
+from app.retrieval.retrievers.file_reader import read_repo_file, safe_relative
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,11 @@ class DocumentationRetriever(BaseRetriever):
         if os.path.exists(root_readme):
             doc_files.append("README.md")
 
-        for d in dirs:
-            dir_path = os.path.join(repo_path, d) if d != "." else repo_path
+        for raw_dir in dirs:
+            d = safe_relative(raw_dir, repo_path) or "."
+            if d.startswith("/") or ":" in d or ".." in d.split("/"):
+                continue
+            dir_path = repo_path if d == "." else os.path.join(repo_path, d)
             if not os.path.isdir(dir_path):
                 continue
             try:
@@ -109,15 +113,4 @@ class DocumentationRetriever(BaseRetriever):
     def _read_file(
         self, repo_path: str, file_path: str, max_lines: int = 100
     ) -> str | None:
-        full_path = os.path.join(repo_path, file_path)
-        try:
-            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()
-            if len(lines) > max_lines:
-                return (
-                    "".join(lines[:max_lines])
-                    + f"\n... [{len(lines) - max_lines} more lines]"
-                )
-            return "".join(lines)
-        except OSError:
-            return None
+        return read_repo_file(repo_path, file_path, max_lines=max_lines)

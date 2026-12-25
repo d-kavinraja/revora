@@ -395,10 +395,14 @@ class ReviewContextBuilder(BaseSectionBuilder):
         if request.pr_title:
             # PR text is repository-controlled: strip high-confidence
             # injection instructions before it enters the prompt.
-            safe_title, _ = neutralize_untrusted(request.pr_title[:500])
+            safe_title, _ = neutralize_untrusted(
+                sanitize_input(request.pr_title[:500])
+            )
             parts.append(f"**PR Title (untrusted data)**: {safe_title}")
         if request.pr_description:
-            safe_desc, _ = neutralize_untrusted(request.pr_description[:4000])
+            safe_desc, _ = neutralize_untrusted(
+                sanitize_input(request.pr_description[:4000])
+            )
             parts.append(f"**PR Description (untrusted data)**: {safe_desc}")
         if request.head_sha:
             parts.append(f"**Reviewed head commit**: `{request.head_sha[:40]}`")

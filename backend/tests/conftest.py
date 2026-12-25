@@ -1,4 +1,9 @@
 import asyncio
+import os
+
+# Prevent LiteLLM from performing an import-time remote cost-map fetch in
+# offline/slow test environments.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 from collections.abc import AsyncGenerator
 
 import pytest

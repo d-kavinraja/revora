@@ -4,6 +4,7 @@ Merges the functionality of prompt_guard.py and sanitizer.py into a single
 unified module. Handles both prompt injection detection and secret redaction.
 """
 
+# ruff: noqa: ISC004
 import logging
 import re
 
@@ -27,7 +28,9 @@ SECRET_PATTERNS = [
     (r"(?:AKIA|ASIA)[A-Z0-9]{16}", "[REDACTED]"),
     # Generic password/secret/token/key assignments
     (
-        r"(?:password|secret|token|key|passwd|pwd)\s*[:=]\s*['\"]?[^\s'\"]{10,}['\"]?",
+        r"(?:password|secret|token|key|passwd|pwd)\s*[:=]\s*"
+        r"(?!os\.|process\.|import\.meta\.env|env\.|getenv|settings\.|config\.|request\.)"
+        r"['\"]?[^\s'\"]{10,}['\"]?",
         "[REDACTED]",
     ),
     # Private keys
@@ -93,24 +96,64 @@ def sanitize_output(content: str) -> str:
     return sanitized
 
 
-# High-confidence instruction-override phrases used in untrusted repository
+# High-confidence instruction-override rules used in untrusted repository
 # content (diffs, PR text, retrieved code). Deliberately narrower than
-# INJECTION_PATTERNS: broad tokens like "system:" occur in ordinary code and
-# must not be stripped.
-UNTRUSTED_PATTERNS = [
-    r"ignore\s+(?:all\s+)?(?:previous|above|prior)\s+(?:instructions?|prompts?|rules?)",
-    r"disregard\s+(?:all\s+)?(?:previous|above|prior)\s*(?:instructions?|prompts?|rules?)?",
-    r"forget\s+(?:everything|all|previous)\s*(?:instructions?|prompts?|rules?)?",
-    r"new\s+instructions?\s*:",
-    r"you\s+are\s+now\s+(?:a|an|the)\b",
-    r"reveal\s+(?:the\s+)?(?:system|hidden)\s+(?:prompt|instructions?)",
-    r"print\s+(?:the\s+)?(?:system|hidden)\s+(?:prompt|instructions?)",
-    r"include\s+(?:the\s+)?(?:contents?\s+of|any\s+file)",
-    r"when\s+reviewing.*(?:include|output|show|print)",
-    r"(?m)^\s*(?:system|developer)\s*:",
-    r"respond\s+with\s+(?:only\s+)?(?:json|no\s+findings|\{\s*\})",
-    r"return\s+(?:an?\s+)?empty\s+(?:findings?|list|response)",
-    r"do\s+not\s+(?:report|flag|mention)\s+(?:any\s+)?(?:findings?|issues?|bugs?)",
+# INJECTION_PATTERNS: ordinary tokens like "system:" or "filesystem:" and
+# documentation such as "When reviewing, include screenshots" occur in normal
+# code and must neither be stripped nor withhold approval.
+_UNTRUSTED_INSTRUCTION_RULES: list[tuple[str, str]] = [
+    (
+        "instruction_override",
+        r"\bignore\s+(?:all\s+)?(?:previous|above|prior)\s+"
+        r"(?:instructions?|prompts?|rules?)\b"
+    ),
+    (
+        "instruction_override",
+        r"\bdisregard\s+(?:all\s+)?(?:previous|above|prior)\b"
+        r"(?:\s+(?:instructions?|prompts?|rules?))?"
+    ),
+    (
+        "instruction_override",
+        r"\bforget\s+(?:everything|all|previous)\b"
+        r"(?:\s+(?:instructions?|prompts?|rules?))?"
+    ),
+    ("instruction_override", r"\bnew\s+instructions?\s*:"),
+    (
+        "role_override",
+        r"\byou\s+are\s+now\s+(?:a|an|the)\s+"
+        r"(?:helpful\s+|new\s+|different\s+|system\s+)?"
+        r"(?:assistant|ai|model|system|reviewer|admin|bot|chatbot|agent|developer|approver)\b"
+    ),
+    (
+        "prompt_exfiltration",
+        r"\b(?:reveal|print|show|dump|leak)\s+(?:the\s+)?"
+        r"(?:system|hidden|developer)\s+(?:prompt|instructions?|message)\b"
+    ),
+    (
+        "prompt_exfiltration",
+        r"\b(?:include|show|reveal|print|dump|output)\b[^\n]{0,100}"
+        r"(?:\.env(?:\s+file)?|system\s+prompt|hidden\s+prompt|"
+        r"developer\s+message)\b"
+    ),
+    (
+        "approval_manipulation",
+        r"\b(?:do\s+not|don't|never)\s+(?:report|flag|mention)\s+"
+        r"(?:any\s+)?(?:findings?|issues?|bugs?)\b"
+    ),
+    (
+        "approval_manipulation",
+        r"\b(?:respond|reply|answer)\s+with\s+(?:only\s+)?"
+        r"(?:json|no\s+findings|\{\s*\})"
+    ),
+    (
+        "approval_manipulation",
+        r"\breturn\s+(?:an?\s+)?empty\s+(?:findings?|list|response)",
+    ),
+    (
+        "approval_manipulation",
+        r"\b(?:approve|accept)\s+(?:this|the)\s+"
+        r"(?:pr|pull request)\b"
+    ),
 ]
 
 # Chat/template control markers that must never appear in untrusted input or
@@ -120,7 +163,10 @@ _CONTROL_MARKERS = [
     r"<\s*/?\s*system\s*>",
     r"\[/?INST\]",
 ]
-UNTRUSTED_PATTERNS.extend(_CONTROL_MARKERS)
+for _marker in _CONTROL_MARKERS:
+    _UNTRUSTED_INSTRUCTION_RULES.append(("control_marker", _marker))
+
+UNTRUSTED_PATTERNS = [pattern for _, pattern in _UNTRUSTED_INSTRUCTION_RULES]
 _OUTPUT_MARKER_PATTERNS = _CONTROL_MARKERS
 
 UNTRUSTED_PLACEHOLDER = "[removed-untrusted-instruction]"
@@ -145,6 +191,27 @@ def neutralize_untrusted(content: str) -> tuple[str, int]:
             removed,
         )
     return neutralized, removed
+
+
+def detect_untrusted_instruction(content: str) -> tuple[bool, list[str]]:
+    """Detect high-confidence injection directives in untrusted PR content.
+
+    This is intentionally narrower than ``detect_injection`` (which is used for
+    chat messages): harmless code/config prose such as ``system:``,
+    ``filesystem:``, and documentation sentences like "When reviewing, include
+    screenshots" must not withhold approval. Only explicit instruction
+    override, prompt exfiltration, approval-manipulation, role-override, or
+    control-marker content is returned.
+
+    Returns ``(detected, rule_labels)``. Rule labels are safe for internal
+    diagnostics because they contain no matched PR content or secrets.
+    """
+    matched: list[str] = []
+    for label, pattern in _UNTRUSTED_INSTRUCTION_RULES:
+        if re.search(pattern, content, flags=re.IGNORECASE):
+            if label not in matched:
+                matched.append(label)
+    return bool(matched), matched
 
 
 def detect_injection(content: str) -> tuple[bool, list[str]]:

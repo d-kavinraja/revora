@@ -72,8 +72,10 @@ honestly.
 If the model response cannot be parsed, is truncated, or verification errors,
 Revora does **not** approve and does **not** claim the code is clean. The check
 run is marked `neutral`, the summary says the automated review is incomplete,
-and the review page shows an "incomplete" banner. A publish failure is shown as
-a failed check run instead.
+and the review page shows an "incomplete" banner. If untrusted PR content
+contains high-confidence instruction-like directives, approval is withheld and
+the summary says so without claiming the code is clean. A publish failure is
+shown as a failed check run instead.
 
 ## Inline comments, reruns and duplicates
 

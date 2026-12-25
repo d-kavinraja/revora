@@ -1,10 +1,10 @@
 import logging
-import os
 from collections import defaultdict, deque
 
 from app.indexing.models import RepositoryIndex
 from app.retrieval.models import RetrievalConfig, RetrievalResult, RetrievedContext
 from app.retrieval.retrievers.base_retriever import BaseRetriever
+from app.retrieval.retrievers.file_reader import read_repo_file
 
 logger = logging.getLogger(__name__)
 
@@ -169,15 +169,4 @@ class CallGraphRetriever(BaseRetriever):
     def _read_file(
         self, repo_path: str, file_path: str, max_lines: int = 300
     ) -> str | None:
-        full_path = os.path.join(repo_path, file_path)
-        try:
-            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()
-            if len(lines) > max_lines:
-                return (
-                    "".join(lines[:max_lines])
-                    + f"\n... [{len(lines) - max_lines} more lines]"
-                )
-            return "".join(lines)
-        except OSError:
-            return None
+        return read_repo_file(repo_path, file_path, max_lines=max_lines)

@@ -323,11 +323,11 @@ class RetrievalEngine:
         cached = await redis_cache.get(key)
         if cached is not None:
             if isinstance(cached, dict):
-                result = RetrievalResult(
-                    **{k: v for k, v in cached.items() if k != "changed_files"}
-                )
-                result.cache_hit = True
-                return result
+                try:
+                    return RetrievalResult.from_cache_dict(cached)
+                except Exception as exc:
+                    logger.debug("Invalid retrieval cache entry ignored: %s", exc)
+                    return None
             if isinstance(cached, RetrievalResult):
                 cached.cache_hit = True
                 return cached
@@ -336,7 +336,7 @@ class RetrievalEngine:
     async def _store_cache(self, key: str, result: RetrievalResult) -> None:
         ttl = self._config.cache_ttl_seconds
         try:
-            await redis_cache.set(key, result.to_dict(), ttl)
+            await redis_cache.set(key, result.to_cache_dict(), ttl)
         except Exception as e:
             logger.debug(f"Failed to cache retrieval result: {e}")
 

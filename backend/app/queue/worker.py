@@ -961,14 +961,36 @@ async def _fail_job_and_review(session, job, error_message: str):
 
 
 async def mark_review_cancelled(job_row, error_message: str = "Cancelled by user"):
-    """Mark the review associated with a cancelled job as cancelled."""
+    """Mark the review associated with a cancelled job as cancelled.
+
+    A job may have been superseded by a newer commit on the same (reused) Review
+    row. Only cancel when the review's latest execution still belongs to this
+    job's head SHA; an old worker must never cancel the replacement review.
+    """
+    from app.models.execution import ReviewExecution
     from app.models.review import Review
+    from app.services.review_execution_service import mark_execution_final
+
+    job_sha = getattr(job_row, "head_sha", None)
+    if job_sha is None and isinstance(job_row, (tuple, list)) and len(job_row) > 3:
+        job_sha = job_row[3]
+
+    async def _owns_latest_execution(session, review_uuid: uuid.UUID) -> bool:
+        latest = (
+            await session.execute(
+                select(ReviewExecution)
+                .where(ReviewExecution.review_id == review_uuid)
+                .order_by(ReviewExecution.execution_number.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if not job_sha or latest is None or not latest.commit_sha:
+            # Ownership cannot be proven; never cancel a possibly newer run.
+            return False
+        return str(latest.commit_sha) == str(job_sha)
 
     review_id = _extract_review_id(job_row)
     if not review_id:
-        # Webhook jobs carry no review link in delivery_id — cancel the PR's
-        # active review(s) so a watcher-cancelled job never leaves a zombie
-        # "running" review behind.
         try:
             repo_id = (
                 getattr(job_row, "repo_id", None)
@@ -992,45 +1014,59 @@ async def mark_review_cancelled(job_row, error_message: str = "Cancelled by user
                     )
                     db_pr = pr_result.scalars().first()
                     if db_pr:
-                        cancelled_result = await session.execute(
-                            update(Review)
-                            .where(
-                                Review.pr_id == db_pr.id,
-                                Review.status.in_(["queued", "pending", "running"]),
+                        active = (
+                            await session.execute(
+                                select(Review).where(
+                                    Review.pr_id == db_pr.id,
+                                    Review.status.in_(
+                                        ["queued", "pending", "running"]
+                                    ),
+                                )
                             )
-                            .values(status="cancelled")
-                            .returning(Review.id)
-                        )
-                        from app.services.review_execution_service import (
-                            mark_execution_final,
-                        )
-
-                        for rid in cancelled_result.scalars().all():
+                        ).scalars().all()
+                        cancelled_any = False
+                        for rev in active:
+                            if not await _owns_latest_execution(session, rev.id):
+                                logger.info(
+                                    "Skipping stale cancellation for review %s; "
+                                    "a newer execution owns it",
+                                    rev.id,
+                                )
+                                continue
+                            rev.status = "cancelled"
+                            session.add(rev)
                             await mark_execution_final(
                                 session,
-                                rid,
+                                rev.id,
                                 "cancelled",
                                 error_message=error_message,
                             )
-                        await session.commit()
-                        logger.info(
-                            f"Marked PR #{pr_number} active review(s) as cancelled (job was cancelled)"
-                        )
+                            cancelled_any = True
+                        if cancelled_any:
+                            await session.commit()
+                            logger.info(
+                                f"Marked PR #{pr_number} active review(s) as cancelled (job was cancelled)"
+                            )
         except Exception as e:
             logger.warning(f"Failed to cancel PR-scoped review for cancelled job: {e}")
         return
     try:
         async with AsyncSessionLocal() as session:
+            review_uuid = uuid.UUID(review_id)
+            if not await _owns_latest_execution(session, review_uuid):
+                logger.info(
+                    "Skipping stale cancellation for review %s; newer execution owns it",
+                    review_uuid,
+                )
+                return
             await session.execute(
                 update(Review)
-                .where(Review.id == uuid.UUID(review_id))
+                .where(Review.id == review_uuid)
                 .values(status="cancelled")
             )
-            from app.services.review_execution_service import mark_execution_final
-
             await mark_execution_final(
                 session,
-                uuid.UUID(review_id),
+                review_uuid,
                 "cancelled",
                 error_message=error_message,
             )

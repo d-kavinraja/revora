@@ -72,11 +72,17 @@ async def _latest_previous_execution(
             ReviewExecution.completed_at.desc().nulls_last(),
             ReviewExecution.execution_number.desc(),
         )
-        .limit(1)
+        .limit(20)
     )
     if current_execution_id is not None:
         stmt = stmt.where(ReviewExecution.id != current_execution_id)
-    return (await db.execute(stmt)).scalars().first()
+    for execution in (await db.execute(stmt)).scalars().all():
+        # A review whose GitHub publication failed was not successfully
+        # reported; it must not suppress findings on the next run.
+        if (execution.stats or {}).get("publish_ok") is False:
+            continue
+        return execution
+    return None
 
 
 async def reconcile_previous_findings(
@@ -90,8 +96,6 @@ async def reconcile_previous_findings(
     cannot corrupt local history.
     """
     result = Reconciliation()
-    if not current_fingerprints:
-        return result
 
     review = await db.get(Review, review_id)
     if review is None or review.pr_id is None:

@@ -187,7 +187,10 @@ outside the launcher bootstrap:
 
 `backend/app/security/` also provides:
 
-- `content_guard.py` — redacts known key formats and sensitive content.
+- `content_guard.py` — redacts known key formats and sensitive content, and
+  provides the narrow `detect_untrusted_instruction` rule set used to withhold
+  PR approval when untrusted PR content contains high-confidence injection
+  directives.
 - `prompt_guard.py` — prevents untrusted content from becoming instructions.
 - `sanitizer.py` — general input/output sanitization.
 

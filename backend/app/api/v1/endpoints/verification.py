@@ -11,9 +11,11 @@ from app.api.v1.endpoints.reviews import _ensure_review_access
 from app.core.deps import get_current_user
 from app.db.session import AsyncSessionLocal, get_db
 from app.models.github import Installation, PullRequest, Repository
+from app.models.execution import ReviewExecution
 from app.models.review import Review
 from app.models.user import User
 from app.models.verification import (
+    FalsePositiveReportModel,
     HallucinationReportModel,
     VerificationMetricModel,
     VerificationResultModel,
@@ -24,6 +26,124 @@ from app.verification.cache import verification_cache
 from app.verification.engine import verification_engine
 
 router = APIRouter()
+
+
+async def _load_persisted_verification(review_id: uuid.UUID) -> dict[str, Any] | None:
+    """Build the verification result from persisted rows when cache misses.
+
+    Redis is optional in local-first deployments and the verification cache
+    has a 24h TTL. Persisted verification results must remain readable after a
+    restart or cache expiry.
+    """
+    try:
+        async with AsyncSessionLocal() as db:
+            latest_execution = await db.scalar(
+                select(ReviewExecution.id)
+                .where(ReviewExecution.review_id == review_id)
+                .order_by(ReviewExecution.execution_number.desc())
+                .limit(1)
+            )
+            stmt = select(VerificationResultModel).where(
+                VerificationResultModel.review_id == review_id
+            )
+            if latest_execution is not None:
+                stmt = stmt.where(
+                    VerificationResultModel.execution_id == latest_execution
+                )
+            else:
+                stmt = stmt.where(VerificationResultModel.execution_id.is_(None))
+            rows = (
+                await db.execute(
+                    stmt.order_by(VerificationResultModel.created_at.desc())
+                )
+            ).scalars().all()
+            if not rows:
+                return None
+            hallucination_rows = (
+                await db.execute(
+                    select(HallucinationReportModel).where(
+                        HallucinationReportModel.verification_result_id.in_(
+                            [r.id for r in rows]
+                        )
+                    )
+                )
+            ).scalars().all()
+            false_positive_rows = (
+                await db.execute(
+                    select(FalsePositiveReportModel).where(
+                        FalsePositiveReportModel.verification_result_id.in_(
+                            [r.id for r in rows]
+                        )
+                    )
+                )
+            ).scalars().all()
+            findings = [
+                {
+                    "id": r.finding_id,
+                    "file_path": r.file_path,
+                    "line_number": r.line_number,
+                    "issue_type": str(r.category or "improvement").lower(),
+                    "severity": str(r.severity or "medium").lower(),
+                    "title": r.title or "",
+                    "description": r.description,
+                    "suggestion": [r.suggested_fix] if r.suggested_fix else [],
+                    "confidence": r.confidence_score,
+                    "is_verified": r.is_verified,
+                    "introduced_by_pr": r.introduced_by_pr,
+                    "checks_passed": [],
+                    "checks_failed": [],
+                    "rejection_reason": r.rejection_reason,
+                }
+                for r in rows
+            ]
+            verified = sum(1 for r in rows if r.is_verified)
+            rejected = sum(1 for r in rows if not r.is_verified)
+            avg_conf = (
+                sum(float(r.confidence_score or 0) for r in rows if r.is_verified)
+                / verified
+                if verified
+                else 0.0
+            )
+            return {
+                "findings": findings,
+                "total_findings": len(rows),
+                "verified_count": verified,
+                "rejected_count": rejected,
+                "avg_confidence": avg_conf,
+                "hallucination_reports": [
+                    {
+                        "id": str(h.id),
+                        "finding_id": str(h.verification_result_id),
+                        "type": h.hallucination_type,
+                        "details": h.details,
+                    }
+                    for h in hallucination_rows
+                ],
+                "false_positive_reports": [
+                    {
+                        "id": str(fp.id),
+                        "finding_id": str(fp.verification_result_id),
+                        "reason_category": fp.reason_category,
+                        "details": fp.details,
+                    }
+                    for fp in false_positive_rows
+                ],
+                "parse_ok": True,
+                "llm_truncated": False,
+                "verification_error": None,
+                "untrusted_instruction_detected": False,
+                "untrusted_instruction_rules": [],
+                "source": "persisted",
+            }
+    except Exception:
+        return None
+
+
+async def _get_verification_payload(review_id: uuid.UUID) -> dict[str, Any] | None:
+    cached = await verification_cache.get_verification_result(str(review_id))
+    if cached:
+        return cached
+    return await _load_persisted_verification(review_id)
 
 
 @router.post("/review", response_model=dict[str, Any])
@@ -269,9 +389,8 @@ async def get_verification_result(
             raise HTTPException(status_code=404, detail="Verification result not found")
         await _ensure_review_access(db, review.id, current_user.id)
 
-    result = await verification_cache.get_verification_result(str(id))
+    result = await _get_verification_payload(id)
     if not result:
-        # DB query would go here if cache miss
         raise HTTPException(status_code=404, detail="Verification result not found")
     return result
 
@@ -290,7 +409,7 @@ async def get_verification_metrics(
             raise HTTPException(status_code=404, detail="Metrics not found")
         await _ensure_review_access(db, review.id, current_user.id)
 
-    result = await verification_cache.get_verification_result(str(id))
+    result = await _get_verification_payload(id)
     if not result:
         raise HTTPException(status_code=404, detail="Metrics not found")
 
@@ -316,7 +435,7 @@ async def get_verification_confidence(
             raise HTTPException(status_code=404, detail="Confidence data not found")
         await _ensure_review_access(db, review.id, current_user.id)
 
-    result = await verification_cache.get_verification_result(str(id))
+    result = await _get_verification_payload(id)
     if not result:
         raise HTTPException(status_code=404, detail="Confidence data not found")
     return {"avg_confidence": result.get("avg_confidence", 0.0)}
@@ -336,7 +455,7 @@ async def get_verification_hallucinations(
             raise HTTPException(status_code=404, detail="Hallucination data not found")
         await _ensure_review_access(db, review.id, current_user.id)
 
-    result = await verification_cache.get_verification_result(str(id))
+    result = await _get_verification_payload(id)
     if not result:
         raise HTTPException(status_code=404, detail="Hallucination data not found")
     return result.get("hallucination_reports", [])

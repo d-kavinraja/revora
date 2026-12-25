@@ -85,13 +85,21 @@ See [providers-and-routing.md](providers-and-routing.md).
   Oversized `review_context`/`relevant_code` sections keep 70% of the head and
   30% of the tail so later files and the closing fence survive.
 - The prompt includes the reviewed head SHA and base SHA when available.
+- `security/content_guard.detect_untrusted_instruction` uses narrow
+  high-confidence rules (instruction override, prompt exfiltration, approval
+  manipulation, role override and control markers) for PR content. Ordinary
+  `system:`, `filesystem:`, documentation prose and code strings do not trigger
+  it or get stripped. Safe rule labels are recorded in verification metrics for
+  internal diagnostics; matched PR content and secrets are never placed in the
+  public summary.
 
 ## Verification and persistence
 
 `backend/app/verification/engine.py` verifies model output against the indexed
 code, removes hallucinations, de-duplicates, and ranks severity before publish.
 Verification results and findings are persisted per execution; the review
-workspace reads the latest verification execution that has results.
+workspace reads the review's latest execution, so a clean rerun shows no stale
+findings from an earlier run.
 
 Trust hardening:
 
@@ -133,7 +141,12 @@ Trust hardening:
   label and a blocking `REQUEST_CHANGES` decision. Pre-existing findings and
   findings of unknown origin are labelled context: they can raise the label to
   `medium` at most and never block. A single introduced `high` blocks, as does
-  a single introduced `critical`.
+  a single introduced `critical`. Severity aliases (`P0`/`blocker`, `P1`, ...)
+  are normalised; an unknown severity fails safe to `medium`.
+- **Withheld approval** - high-confidence instruction-like content withholds
+  `APPROVE` and reports `medium` risk with no positive-feedback claim, even
+  when the model returned zero findings. Clean reruns report previously seen
+  fingerprints as resolved.
 
 ## Publication integrity
 
