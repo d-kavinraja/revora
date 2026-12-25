@@ -221,12 +221,10 @@ class CanonicalModelRegistry:
 
             input_cost = metadata.get("input_cost_per_token", 0.0)
             output_cost = metadata.get("output_cost_per_token", 0.0)
-            context_window = metadata.get("max_tokens", None)
-            if context_window is not None:
-                try:
-                    context_window = int(context_window)
-                except (ValueError, TypeError):
-                    context_window = None
+            # Keep input window and output cap separate: older catalogues use
+            # max_tokens as the total/input window, while current entries expose
+            # max_input_tokens and max_output_tokens independently.
+            context_window, max_output_tokens = resolve_token_limits(metadata)
 
             c_model = CanonicalModel(
                 provider=provider,
@@ -235,6 +233,7 @@ class CanonicalModelRegistry:
                 litellm_model_name=model_key,
                 model_name=canonical_name,
                 context_window=context_window,
+                max_output_tokens=max_output_tokens,
                 input_cost=input_cost * 1000,
                 output_cost=output_cost * 1000,
                 status="available",

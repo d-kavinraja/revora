@@ -143,3 +143,28 @@ async def test_output_limit_bootstraps_empty_worker_registry(monkeypatch):
         "groq", "openai/gpt-oss-20b", SimpleNamespace(total_tokens=1000)
     )
     assert limit == 32768
+
+
+def test_discover_models_populates_output_capability(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from app.ai.model_registry import CanonicalModelRegistry
+
+    fake_litellm = SimpleNamespace(
+        model_cost={
+            "groq/openai/gpt-oss-20b": {
+                "litellm_provider": "groq",
+                "max_input_tokens": 131072,
+                "max_output_tokens": 32768,
+                "max_tokens": 32768,
+            }
+        }
+    )
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
+    registry = CanonicalModelRegistry()
+    registry.discover_models()
+    model = registry.resolve("groq", "openai/gpt-oss-20b")
+    assert model is not None
+    assert model.context_window == 131072
+    assert model.max_output_tokens == 32768
