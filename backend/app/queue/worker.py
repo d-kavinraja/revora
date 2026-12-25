@@ -661,6 +661,41 @@ async def process_job(job_row) -> bool:
             existing_review_id=lifecycle.get("new_review_id"),
         )
 
+        # GitHub webhook payloads do not include PR statistics. Refresh them
+        # from the authenticated API before persisting the review so the UI
+        # displays real additions/deletions/changed-file counts.
+        if token and _db_pr is not None:
+            try:
+                from app.github.client import GitHubClient
+                from app.models.github import PullRequest
+
+                pr_meta = await GitHubClient().get_pull_request(
+                    installation_id=installation_id,
+                    owner=owner,
+                    repo=repo_name,
+                    pull_number=pr_number,
+                )
+                if isinstance(pr_meta, dict):
+                    stats_fields = {
+                        "additions": int(pr_meta.get("additions") or 0),
+                        "deletions": int(pr_meta.get("deletions") or 0),
+                        "changed_files": int(pr_meta.get("changed_files") or 0),
+                    }
+                    if any(key in pr_meta for key in stats_fields):
+                        async with AsyncSessionLocal() as stats_db:
+                            await stats_db.execute(
+                                update(PullRequest)
+                                .where(PullRequest.id == _db_pr.id)
+                                .values(**stats_fields)
+                            )
+                            await stats_db.commit()
+            except Exception as stats_exc:
+                logger.warning(
+                    "Could not refresh PR statistics for PR #%s: %s",
+                    pr_number,
+                    stats_exc,
+                )
+
         # Never run a pipeline for a review that was cancelled/failed meanwhile
         if db_review.status not in ("queued", "pending", "running"):
             logger.warning(
