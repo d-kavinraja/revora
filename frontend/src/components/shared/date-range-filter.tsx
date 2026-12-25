@@ -264,12 +264,12 @@ export function DateRangeFilter({
         <p className="mt-2.5 text-[11px] text-muted-foreground">
           Showing data from{' '}
           <span className="text-foreground font-medium">
-            {new Date(fromDate).toLocaleDateString('default', { day: 'numeric', month: 'short', year: 'numeric' })}
+            {new Date(fromDate + 'T00:00:00').toLocaleDateString('default', { day: 'numeric', month: 'short', year: 'numeric' })}
             {useTime && fromTime ? ` ${fromTime}` : ''}
           </span>
           {' '}to{' '}
           <span className="text-foreground font-medium">
-            {new Date(toDate).toLocaleDateString('default', { day: 'numeric', month: 'short', year: 'numeric' })}
+            {new Date(toDate + 'T00:00:00').toLocaleDateString('default', { day: 'numeric', month: 'short', year: 'numeric' })}
             {useTime && toTime ? ` ${toTime}` : ''}
           </span>
         </p>
