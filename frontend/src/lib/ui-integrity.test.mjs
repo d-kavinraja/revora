@@ -42,6 +42,7 @@ const settingsKllm = read('../app/(dashboard)/settings/kllm/page.tsx');
 const providerBrand = read('../components/ui/provider-brand.tsx');
 const repositoriesPage = read('../app/(dashboard)/repositories/page.tsx');
 const repositoryConfigModal = read('../components/shared/repository-config-modal.tsx');
+const dateRangeFilter = read('../components/shared/date-range-filter.tsx');
 
 // ─── F-01: fake newsletter subscription removed ───────────────────────────────
 
@@ -389,4 +390,15 @@ test('review history is fetched before the section is expanded', () => {
 test('expanded executions panel and collapsed header read the same count', () => {
   assert.match(reviewDetailPage, /Executions for this review \(\{historyData\.executions\.length\}\)/);
   assert.match(reviewDetailPage, /queryClient\.invalidateQueries\(\{ queryKey: \['review-history', id\] \}\)/);
+});
+
+// ─── Date range filter: the summary names the picked days ─────────────────────
+//
+// `new Date('2026-12-25')` is midnight UTC, which is still December 24 in the
+// Americas. The picker reads its dates as local midnight, so must the summary.
+
+test('date range summary reads the picked days as local dates', () => {
+  assert.doesNotMatch(dateRangeFilter, /new Date\((?:fromDate|toDate)\)/);
+  assert.match(dateRangeFilter, /new Date\(fromDate \+ 'T00:00:00'\)/);
+  assert.match(dateRangeFilter, /new Date\(toDate \+ 'T00:00:00'\)/);
 });
