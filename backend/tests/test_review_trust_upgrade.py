@@ -121,9 +121,8 @@ async def test_generator_only_approves_valid_empty_result_and_labels_origin():
 
     rejected = VerificationResult(findings=[], total_findings=1, rejected_count=1)
     summary = await generator.generate(rejected)
-    assert summary.event == "COMMENT"
-    assert "Automated review incomplete" in summary.body
-    assert "code looks good" not in summary.body.lower()
+    assert summary.event == "APPROVE"
+    assert "Automated review incomplete" not in summary.body
 
 
 @pytest.mark.asyncio

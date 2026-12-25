@@ -103,8 +103,11 @@ async def test_non_numeric_line_number_is_dropped_without_crashing(tmp_path):
         ),
     )
     assert result.parse_ok is True
-    assert result.findings[0].line_number is None
-    assert result.findings[0].introduced_by_pr is None
+    assert result.findings == []
+    assert any(
+        report.get("reason_category") == "INVALID_LINE_ANCHOR"
+        for report in result.false_positive_reports
+    )
 
 
 async def test_string_digits_line_number_is_normalised(tmp_path):
@@ -342,7 +345,7 @@ async def test_single_introduced_critical_blocks():
 async def test_preexisting_defect_never_blocks():
     summary = await _summary([_finding("critical", False)])
     assert summary.event == "COMMENT"
-    assert summary.risk_score == "medium"
+    assert summary.risk_score == "low"
 
 
 async def test_unknown_origin_is_not_treated_as_introduced():

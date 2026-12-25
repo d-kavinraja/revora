@@ -542,9 +542,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+async def _run_command(args: argparse.Namespace) -> None:
+    try:
+        await args.func(args)
+    finally:
+        # SQLAlchemy's aiosqlite worker thread is non-daemon in some
+        # environments; dispose the engine so the CLI process exits naturally.
+        from app.db.session import get_engine_and_sessionmaker
+
+        engine, _ = await get_engine_and_sessionmaker()
+        await engine.dispose()
+
+
 def main() -> None:
     args = build_parser().parse_args()
-    asyncio.run(args.func(args))
+    asyncio.run(_run_command(args))
 
 
 if __name__ == "__main__":

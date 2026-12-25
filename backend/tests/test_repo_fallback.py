@@ -275,7 +275,7 @@ async def test_orchestrator_cancellation_before_fallback():
     assert calls == [("kllm", "qwen3.8-27b")]
 
 
-async def test_pipeline_cancellation_skips_publish():
+async def test_pipeline_cancellation_skips_publish(tmp_path, monkeypatch):
     import uuid
     from unittest.mock import AsyncMock
 
@@ -287,21 +287,27 @@ async def test_pipeline_cancellation_skips_publish():
         publish_calls.append(True)
         return "body"
 
-    review_pipeline._stage_clone = AsyncMock(return_value=None)
-    review_pipeline._stage_intelligence = AsyncMock(return_value={})
-    review_pipeline._stage_indexing = AsyncMock(return_value=None)
-    review_pipeline._stage_knowledge = AsyncMock(return_value=("", [], None))
-    review_pipeline._stage_retrieval = AsyncMock(return_value=None)
-    review_pipeline._stage_prompt = AsyncMock(return_value=object())
-    review_pipeline._stage_verification = AsyncMock(
-        return_value=type("V", (), {"verified_count": 0, "rejected_count": 0, "to_dict": lambda self: {}})()
+    monkeypatch.setattr(review_pipeline, "_stage_clone", AsyncMock(return_value=None))
+    monkeypatch.setattr(review_pipeline, "_stage_intelligence", AsyncMock(return_value={}))
+    monkeypatch.setattr(review_pipeline, "_stage_indexing", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        review_pipeline, "_stage_knowledge", AsyncMock(return_value=("", [], None))
     )
-    review_pipeline._stage_publish = AsyncMock(side_effect=fake_publish)
+    monkeypatch.setattr(review_pipeline, "_stage_retrieval", AsyncMock(return_value=None))
+    monkeypatch.setattr(review_pipeline, "_stage_prompt", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        review_pipeline,
+        "_stage_verification",
+        AsyncMock(
+            return_value=type("V", (), {"verified_count": 0, "rejected_count": 0, "to_dict": lambda self: {}})()
+        ),
+    )
+    monkeypatch.setattr(review_pipeline, "_stage_publish", AsyncMock(side_effect=fake_publish))
 
     async def _cancelled_llm(*a, **kw):
         raise asyncio.CancelledError()
 
-    review_pipeline._stage_llm = AsyncMock(side_effect=_cancelled_llm)
+    monkeypatch.setattr(review_pipeline, "_stage_llm", AsyncMock(side_effect=_cancelled_llm))
 
     try:
         await review_pipeline.execute(
@@ -318,6 +324,7 @@ async def test_pipeline_cancellation_skips_publish():
             provider="kllm",
             model="qwen3.8-27b",
             cancel_check=lambda: False,
+            workspace_path=str(tmp_path),
         )
         raised = False
     except asyncio.CancelledError:

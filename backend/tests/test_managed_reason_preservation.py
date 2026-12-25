@@ -232,7 +232,7 @@ async def test_cancellation_during_fallback_keeps_cancellation_semantics():
             )
 
 
-async def test_pipeline_passes_authoritative_reason_to_failure_persistence(monkeypatch):
+async def test_pipeline_passes_authoritative_reason_to_failure_persistence(monkeypatch, tmp_path):
     save_failed = AsyncMock()
     monkeypatch.setattr(review_pipeline, "_stage_clone", AsyncMock(return_value=None))
     monkeypatch.setattr(review_pipeline, "_stage_intelligence", AsyncMock(return_value={}))
@@ -265,6 +265,7 @@ async def test_pipeline_passes_authoritative_reason_to_failure_persistence(monke
         user_id="00000000-0000-0000-0000-000000000000",
         provider="kllm",
         model=MODEL,
+        workspace_path=str(tmp_path),
     )
 
     save_failed.assert_awaited_once()

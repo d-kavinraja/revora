@@ -318,6 +318,15 @@ class ReviewPipeline:
                     "without an isolated checkout."
                 )
 
+            diff_metadata_status = "available"
+            if diff_content is None:
+                diff_metadata_status = "missing"
+            elif not isinstance(diff_content, str):
+                diff_metadata_status = "invalid"
+            elif not diff_content.strip():
+                diff_metadata_status = "empty"
+            metrics["diff_metadata_status"] = diff_metadata_status
+
             # Stage 3: Intelligence analysis (if cloned)
             intelligence_data = await self._stage_intelligence(emitter, repo_path)
 
@@ -385,7 +394,7 @@ class ReviewPipeline:
                 ),
             )
 
-            # Model quality check — warn when a model is too weak for code review
+            # Model quality check â€” warn when a model is too weak for code review
             _WEAK_MODEL_PATTERNS = ("flash-lite", "nano", "micro")
             model_lower = (model or "").lower()
             if any(p in model_lower for p in _WEAK_MODEL_PATTERNS):
@@ -404,7 +413,7 @@ class ReviewPipeline:
                     metrics={"model": model, "provider": provider},
                 )
 
-            # Stage 8: LLM call — primary first, then eligible fallbacks
+            # Stage 8: LLM call â€” primary first, then eligible fallbacks
             llm_response = await self._stage_llm(
                 emitter,
                 prompt,
@@ -449,6 +458,10 @@ class ReviewPipeline:
                 base_sha=base_sha,
                 untrusted_instruction_detected=untrusted_injection,
                 untrusted_instruction_rules=untrusted_rules,
+                diff_metadata_available=(
+                    diff_metadata_status in ("available", "empty")
+                ),
+                diff_metadata_status=diff_metadata_status,
             )
             metrics.update(
                 {
@@ -1002,6 +1015,52 @@ class ReviewPipeline:
             )
             raise  # This is critical - cannot proceed without prompt
 
+    async def _resolve_review_output_limit(self, provider, model, prompt):
+        """Resolve a model-aware output cap for review generation.
+
+        The provider's default output limit may be far smaller than the model's
+        real capability (for example Groq's 2048-token default), truncating a
+        structured JSON review mid-finding. Use the discovered model capability
+        when known, bounded by the remaining context window. Unknown capability
+        stays unknown â€” no arbitrary blanket limit is invented.
+        """
+        try:
+            from app.ai.model_registry import (
+                canonical_registry,
+                resolve_model_capabilities,
+            )
+
+            caps = None
+            try:
+                async with AsyncSessionLocal() as db:
+                    caps = await resolve_model_capabilities(db, provider, model)
+            except Exception:
+                caps = None
+
+            canonical = canonical_registry.resolve(provider, model)
+            max_output = (
+                caps.max_output_tokens
+                if caps is not None and caps.output_verified
+                else None
+            ) or getattr(canonical, "max_output_tokens", None)
+            if not max_output or int(max_output) <= 0:
+                return None
+
+            window = (
+                caps.input_window if caps is not None else None
+            ) or getattr(canonical, "context_window", None)
+            prompt_tokens = int(getattr(prompt, "total_tokens", 0) or 0)
+            limit = int(max_output)
+            if window:
+                # Leave a margin for role framing and avoid consuming the input
+                # window with the output reserve.
+                available = int(window) - prompt_tokens - 512
+                limit = min(limit, max(256, available))
+            return max(256, limit)
+        except Exception as exc:
+            logger.debug("Could not resolve model output limit: %s", exc)
+            return None
+
     async def _stage_llm(
         self,
         emitter,
@@ -1014,10 +1073,13 @@ class ReviewPipeline:
         fallback_routes=None,
         cancel_check=None,
     ):
-        """Stage: LLM call — primary first, then repository-approved fallbacks."""
+        """Stage: LLM call â€” primary first, then repository-approved fallbacks."""
         await emitter.emit("sending_request_to_llm", "running", EventType.STAGE_START)
 
         try:
+            generation_cap = await self._resolve_review_output_limit(
+                provider, model, prompt
+            )
             llm_response = await llm_orchestrator.complete(
                 prompt=prompt,
                 user_id=user_id,
@@ -1029,6 +1091,7 @@ class ReviewPipeline:
                 fallback_routes=fallback_routes,
                 cancel_check=cancel_check,
                 feature="code_review",
+                max_output_tokens=generation_cap
             )
             await emitter.emit(
                 "receiving_ai_response",
@@ -1089,6 +1152,8 @@ class ReviewPipeline:
         base_sha=None,
         untrusted_instruction_detected=False,
         untrusted_instruction_rules=None,
+        diff_metadata_available=True,
+        diff_metadata_status="available",
     ):
         """Stage: Verification."""
         await emitter.emit(
@@ -1137,6 +1202,8 @@ class ReviewPipeline:
                     "untrusted_instruction_rules": list(
                         untrusted_instruction_rules or []
                     ),
+                    "diff_metadata_available": bool(diff_metadata_available),
+                    "diff_metadata_status": diff_metadata_status,
                 },
             )
             await emitter.emit("removing_hallucinations", "completed")
@@ -1207,7 +1274,7 @@ class ReviewPipeline:
                     break
         except Exception as e:
             # A failed list request must never fall through to creating a
-            # new review — that would stack duplicates on every transient
+            # new review â€” that would stack duplicates on every transient
             # failure. Surface the error so the review is marked failed.
             logger.warning(f"Failed to list previous PR reviews: {e}")
             raise
@@ -1238,7 +1305,7 @@ class ReviewPipeline:
                     )
                 else:
                     # Transient/server-side failure: do NOT create a duplicate
-                    # review — surface the failure so the review is marked
+                    # review â€” surface the failure so the review is marked
                     # failed instead of stacking another Revora review.
                     logger.warning(
                         f"Failed to update PR review {previous_review_id} (HTTP "
@@ -1286,7 +1353,7 @@ class ReviewPipeline:
         On the first run the comment is created; on reruns it is EDITED
         (PATCH) so the PR never accumulates duplicate top-level comments.
         Inline comments are posted as PR review comments (positional).
-        Returns the review summary body unconditionally once generated —
+        Returns the review summary body unconditionally once generated â€”
         publish errors degrade gracefully and never swallow the body.
         """
         await emitter.emit(
@@ -1328,7 +1395,7 @@ class ReviewPipeline:
                 "completed",
                 EventType.STAGE_COMPLETE,
                 message=(
-                    "Local review — findings are available in Revora only. "
+                    "Local review â€” findings are available in Revora only. "
                     "Nothing was published to GitHub."
                 ),
             )
@@ -1547,7 +1614,7 @@ class ReviewPipeline:
             #    preserved even when a PR has no inline comments. Previous
             #    Revora PR reviews are EDITED (PATCH) so GitHub never accumulates
             #    duplicate review objects.
-            review_body = "Revora AI Review — full summary in the comment above."
+            review_body = "Revora AI Review â€” full summary in the comment above."
             publish_ok = True
             publish_error = ""
             try:
@@ -1568,7 +1635,7 @@ class ReviewPipeline:
                 logger.error(f"Failed to publish inline comments to GitHub: {e}")
                 publish_error = str(e)
                 # The fallback only helps when dropping the inline comments is
-                # what unblocks publishing — skip it when there were none.
+                # what unblocks publishing â€” skip it when there were none.
                 if github_comments:
                     logger.info(
                         "Attempting to publish review without inline comments as fallback"

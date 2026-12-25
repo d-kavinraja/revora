@@ -228,6 +228,13 @@ class VerificationEngine:
                 if injection_detected and not injection_rules:
                     injection_rules = scanned_rules
 
+        verification_error = context.get("verification_error")
+        if context.get("diff_metadata_available") is False:
+            verification_error = (
+                verification_error
+                or "Reviewed PR diff metadata is unavailable; review is incomplete."
+            )
+
         result = VerificationResult(
             findings=verified_findings,
             total_findings=metrics.get("total_findings", 0),
@@ -238,7 +245,7 @@ class VerificationEngine:
             false_positive_reports=metrics.get("false_positive_reports", []),
             parse_ok=parse_ok,
             llm_truncated=bool(context.get("llm_truncated", False)),
-            verification_error=context.get("verification_error"),
+            verification_error=verification_error,
             untrusted_instruction_detected=injection_detected,
             untrusted_instruction_rules=injection_rules,
         )

@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from app.verification.confidence import ConfidenceEngine
+from app.verification.diff_scope import parse_diff_scope
 from app.verification.evidence import EvidenceEngine
 from app.verification.hallucination import HallucinationDetector
 from app.verification.validators import (
@@ -90,6 +91,15 @@ class VerificationPipeline:
         }
 
         total_confidence = 0.0
+        diff_text = context.get("diff_content") if isinstance(context, dict) else None
+        diff_available = isinstance(diff_text, str) and bool(diff_text.strip())
+        diff_scope = parse_diff_scope(diff_text if diff_available else None)
+
+        def _norm_path(value: object) -> str:
+            text = str(value or "").strip().replace("\\", "/")
+            while text.startswith("./"):
+                text = text[2:]
+            return text.lstrip("/")
 
         # Pre-validation and Deduplication
         unique_findings = []
@@ -155,6 +165,72 @@ class VerificationPipeline:
             return False
 
         for finding in unique_findings:
+            # 0. Strict PR changed-line evidence gate. When the reviewed diff
+            # is available, actionable PR findings must point to a changed file
+            # and an added/modified line inside a reviewed hunk. Findings on
+            # untouched files, unchanged context lines or deleted lines are
+            # rejected instead of contaminating PR risk/approval.
+            if diff_available:
+                path = _norm_path(finding.get("file_path"))
+                line = finding.get("line_number")
+                if not path or path not in diff_scope.files:
+                    metrics["false_positives_filtered"] += 1
+                    metrics["rejected_findings"] += 1
+                    metrics["false_positive_reports"].append(
+                        {
+                            "finding_id": finding.get("id", str(uuid.uuid4())),
+                            "finding": finding,
+                            "reason_category": "NOT_IN_PR_DIFF",
+                            "details": (
+                                f"Finding file {path or '<missing>'} was not "
+                                "part of the reviewed PR diff."
+                            ),
+                        }
+                    )
+                    continue
+                if not isinstance(line, int) or line <= 0:
+                    metrics["false_positives_filtered"] += 1
+                    metrics["rejected_findings"] += 1
+                    metrics["false_positive_reports"].append(
+                        {
+                            "finding_id": finding.get("id", str(uuid.uuid4())),
+                            "finding": finding,
+                            "reason_category": "INVALID_LINE_ANCHOR",
+                            "details": "Finding has no valid changed-line anchor.",
+                        }
+                    )
+                    continue
+                if not diff_scope.has_line(path, line):
+                    metrics["false_positives_filtered"] += 1
+                    metrics["rejected_findings"] += 1
+                    metrics["false_positive_reports"].append(
+                        {
+                            "finding_id": finding.get("id", str(uuid.uuid4())),
+                            "finding": finding,
+                            "reason_category": "INVALID_LINE_ANCHOR",
+                            "details": (
+                                f"Line {line} is outside the reviewed diff hunks "
+                                f"for {path}."
+                            ),
+                        }
+                    )
+                    continue
+                if not diff_scope.has_added_line(path, line):
+                    metrics["false_positives_filtered"] += 1
+                    metrics["rejected_findings"] += 1
+                    metrics["false_positive_reports"].append(
+                        {
+                            "finding_id": finding.get("id", str(uuid.uuid4())),
+                            "finding": finding,
+                            "reason_category": "UNCHANGED_LINE",
+                            "details": (
+                                f"Line {line} in {path} is an unchanged context "
+                                "line, not a changed line in this PR."
+                            ),
+                        }
+                    )
+                    continue
+
             # 1. Hallucination Check
             hallucination = self.hallucination_detector.detect(
                 finding, repo_path, context

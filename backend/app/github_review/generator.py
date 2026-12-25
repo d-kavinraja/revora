@@ -75,7 +75,6 @@ class GitHubReviewGenerator:
         # errors must never look like approval (or "code looks good").
         if (
             not verified.findings
-            and verified.total_findings == 0
             and getattr(verified, "parse_ok", True)
             and not getattr(verified, "llm_truncated", False)
             and not getattr(verified, "verification_error", None)
@@ -107,8 +106,6 @@ class GitHubReviewGenerator:
             return "the model response was truncated before completion"
         if not getattr(verified, "parse_ok", True):
             return "the model response did not contain a valid structured finding set"
-        if not verified.findings and verified.total_findings > 0:
-            return "no candidate finding passed verification"
         return None
 
     def _calculate_risk_score(
@@ -124,8 +121,8 @@ class GitHubReviewGenerator:
           regression is enough to request changes); five or more introduced
           findings -> ``medium``.
         * Pre-existing findings (``False``) and findings of unknown origin
-          (``None``, e.g. no diff available) are context. They can raise the
-          label to at most ``medium`` and never produce REQUEST_CHANGES.
+          (``None``, e.g. no diff available) are repository context: they are
+          shown separately and never raise PR risk or block the PR.
         * An incomplete review with no findings is ``medium`` - unknown must
           never be displayed as low risk or approval.
         """
@@ -143,7 +140,6 @@ class GitHubReviewGenerator:
             return "low"
 
         introduced = [f for f in verified.findings if f.introduced_by_pr is True]
-        other = [f for f in verified.findings if f.introduced_by_pr is not True]
 
         def _has(severity: str, items: list) -> bool:
             return any(str(f.severity).strip().lower() == severity for f in items)
@@ -154,12 +150,7 @@ class GitHubReviewGenerator:
             return "high"
         if _has("medium", introduced) or len(introduced) >= 5:
             return "medium"
-        if introduced:
-            return "low"
-
-        # No introduced findings: context-only review.
-        if _has("critical", other) or _has("high", other):
-            return "medium"
+        # Context-only or unknown-origin findings never raise PR risk.
         return "low"
 
     def _build_summary(

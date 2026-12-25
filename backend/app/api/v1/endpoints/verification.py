@@ -10,8 +10,8 @@ from app.ai.git_utils import GitService
 from app.api.v1.endpoints.reviews import _ensure_review_access
 from app.core.deps import get_current_user
 from app.db.session import AsyncSessionLocal, get_db
-from app.models.github import Installation, PullRequest, Repository
 from app.models.execution import ReviewExecution
+from app.models.github import Installation, PullRequest, Repository
 from app.models.review import Review
 from app.models.user import User
 from app.models.verification import (

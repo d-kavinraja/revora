@@ -139,10 +139,16 @@ Trust hardening:
   finding. Unknown is not treated as unsupported.
 - **Origin policy** - only findings with `introduced_by_pr=true` drive the risk
   label and a blocking `REQUEST_CHANGES` decision. Pre-existing findings and
-  findings of unknown origin are labelled context: they can raise the label to
-  `medium` at most and never block. A single introduced `high` blocks, as does
-  a single introduced `critical`. Severity aliases (`P0`/`blocker`, `P1`, ...)
-  are normalised; an unknown severity fails safe to `medium`.
+  findings of unknown origin are labelled context and never raise PR risk or
+  block. A single introduced `high` blocks, as does a single introduced
+  `critical`. Severity aliases (`P0`/`blocker`, `P1`, ...) are normalised; an
+  unknown severity fails safe to `medium`.
+- **Changed-line evidence gate** - when a reviewed diff is available, every
+  actionable finding must reference a file in that diff and an added/modified
+  line inside the reviewed hunks. Findings on untouched files, unchanged
+  context lines, deleted lines or invalid anchors are rejected before evidence
+  or risk calculation with explicit `NOT_IN_PR_DIFF`, `UNCHANGED_LINE` or
+  `INVALID_LINE_ANCHOR` reasons.
 - **Withheld approval** - high-confidence instruction-like content withholds
   `APPROVE` and reports `medium` risk with no positive-feedback claim, even
   when the model returned zero findings. Clean reruns report previously seen
