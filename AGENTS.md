@@ -102,9 +102,9 @@ _stage_publish`.
 ## Providers and routing
 
 - Registry: `app/services/provider_registry.py`; seeded providers include
-  OpenAI, Anthropic, Gemini, Groq, DeepSeek, OpenRouter, Cohere, Mistral,
-  Ollama, Ollama Cloud, NVIDIA NIM, kLLM, and kLLM Cloud. Grok/xAI keys use the
-  `grok` key provider and the `xai/` LiteLLM prefix.
+  OpenAI, Anthropic, Gemini, Groq, DeepSeek, OpenRouter, TrustedRouter, Cohere,
+  Mistral, Ollama, Ollama Cloud, NVIDIA NIM, kLLM, and kLLM Cloud. Grok/xAI keys
+  use the `grok` key provider and the `xai/` LiteLLM prefix.
 - Keys: `app/api/v1/endpoints/api_keys.py`, `app/ai/llm.py`. Keys are encrypted
   and never returned.
 - Routing: `app/services/model_router.py` and `app/api/v1/endpoints/routing.py`.

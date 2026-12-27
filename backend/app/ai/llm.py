@@ -24,6 +24,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 from litellm import acompletion
 
 from app.ai import kllm_client
+from app.ai.discovery.trustedrouter import (
+    TRUSTEDROUTER_API_BASE,
+    TRUSTEDROUTER_APP_HEADERS,
+)
 from app.ai.model_registry import canonical_registry
 from app.core.config import settings
 from app.core.constants import LLM_DEFAULT_TIMEOUT
@@ -347,7 +351,7 @@ class LLMService:
         if model_to_use.startswith("nvidia_nim/"):
             display_model = model_to_use[len("nvidia_nim/") :]
         elif model_to_use.startswith("openai/") and (
-            provider == "ollama_cloud" or managed
+            provider in {"ollama_cloud", "trustedrouter"} or managed
         ):
             display_model = model_to_use[len("openai/") :]
 
@@ -359,11 +363,15 @@ class LLMService:
             api_base = custom_base_url
         elif provider == "ollama_cloud":
             api_base = "https://ollama.com/v1"
+        elif provider == "trustedrouter":
+            api_base = TRUSTEDROUTER_API_BASE
 
         try:
             # Removed asyncio.wait_for to ensure the system waits as long as needed
             # for the AI to complete its response without failing due to artificial limits.
             request_kwargs: dict = {}
+            if provider == "trustedrouter":
+                request_kwargs["extra_headers"] = dict(TRUSTEDROUTER_APP_HEADERS)
             if max_tokens is not None and max_tokens > 0:
                 request_kwargs["max_tokens"] = int(max_tokens)
             # One bounded call: the configured ceiling applies to the provider
@@ -1008,6 +1016,10 @@ class LLMService:
             model = model.removeprefix("ollama/")
             if not model.startswith("openai/"):
                 model = f"openai/{model}"
+        elif provider == "trustedrouter":
+            # Always prefixed: TrustedRouter's own ids may start with
+            # ``openai/`` (openai/gpt-5.5), and LiteLLM drops the first one.
+            model = f"openai/{model}"
         elif provider == "cohere":
             model = model.removeprefix("cohere/")
             if not model.startswith("cohere_chat/"):

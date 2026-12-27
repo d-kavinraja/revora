@@ -22,6 +22,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   ollama_cloud: 'Ollama Cloud',
   openai: 'OpenAI',
   openrouter: 'OpenRouter',
+  trustedrouter: 'TrustedRouter',
   xai: 'Grok',
   'x-ai': 'Grok',
 };

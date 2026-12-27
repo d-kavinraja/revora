@@ -125,6 +125,7 @@ export default function RoutingPage() {
       groq: 'Groq',
       deepseek: 'DeepSeek',
       openrouter: 'OpenRouter',
+      trustedrouter: 'TrustedRouter',
       ollama: 'Ollama',
       ollama_cloud: 'Ollama Cloud',
       cohere: 'Cohere',

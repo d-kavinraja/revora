@@ -7,6 +7,12 @@ from typing import Any, ClassVar
 
 import litellm
 
+from app.ai.discovery.trustedrouter import (
+    TRUSTEDROUTER_API_BASE,
+    TRUSTEDROUTER_MODELS_URL,
+    trustedrouter_output_cap,
+    trustedrouter_price,
+)
 from app.ai.model_registry import (
     CanonicalModel,
     canonical_registry,
@@ -203,6 +209,7 @@ class ModelDiscoveryEngine:
         "openrouter": "openrouter",
         "ollama": "ollama",
         "ollama_cloud": "openai",
+        "trustedrouter": "openai",
         "cohere": "cohere",
         "mistral": "mistral",
         "nvidia": "nvidia_nim",
@@ -215,6 +222,7 @@ class ModelDiscoveryEngine:
     # then misreports a valid credential as invalid.
     PROVIDER_API_BASES: ClassVar[dict[str, str]] = {
         "ollama_cloud": "https://ollama.com/v1",
+        "trustedrouter": TRUSTEDROUTER_API_BASE,
     }
 
     # OpenRouter-scoped validation bounds. OpenRouter's catalogue is ~300
@@ -228,6 +236,11 @@ class ModelDiscoveryEngine:
     OPENROUTER_MODELS_TIMEOUT_SECONDS: ClassVar[float] = 10.0
     OPENROUTER_SMOKE_SAMPLE_SIZE: ClassVar[int] = 8
     OPENROUTER_SMOKE_CONCURRENCY: ClassVar[int] = 4
+
+    # TrustedRouter lists several hundred models, so its keys are checked with
+    # the free GET /key endpoint only and no completion is ever spent.
+    TRUSTEDROUTER_KEY_ENDPOINT: ClassVar[str] = f"{TRUSTEDROUTER_API_BASE}/key"
+    TRUSTEDROUTER_TIMEOUT_SECONDS: ClassVar[float] = 10.0
 
     # Terms indicating a model is not a chat model
     NON_CHAT_EXCLUSIONS: ClassVar[list[str]] = [
@@ -451,6 +464,98 @@ class ModelDiscoveryEngine:
         raise ProviderUnavailableError("Provider is temporarily unavailable.")
 
     @classmethod
+    async def _get_trustedrouter(cls, url: str, raw_key: str | None = None) -> Any:
+        """GET one TrustedRouter endpoint and return the ``data`` field.
+
+        Fail-safe direction, as for OpenRouter: only an explicit 401/403 is an
+        auth verdict. A rate limit, timeout or server error stays busy, so a
+        valid stored key is never invalidated by a hiccup.
+        """
+        import httpx
+
+        headers = {"Authorization": f"Bearer {raw_key}"} if raw_key else {}
+        try:
+            async with httpx.AsyncClient(
+                timeout=cls.TRUSTEDROUTER_TIMEOUT_SECONDS
+            ) as client:
+                resp = await client.get(url, headers=headers)
+            data = resp.json().get("data") if resp.status_code == 200 else None
+        except Exception as e:
+            logger.warning("TrustedRouter request failed: %s", type(e).__name__)
+            raise ProviderBusyError(
+                "Provider is temporarily unavailable.",
+                error_type=(
+                    "timeout"
+                    if isinstance(e, httpx.TimeoutException)
+                    else "provider_unavailable"
+                ),
+            ) from e
+
+        if resp.status_code == 200:
+            return data
+        if resp.status_code == 401:
+            raise ProviderAuthError("Invalid API key.", error_type="invalid_key")
+        if resp.status_code == 403:
+            raise ProviderAuthError(
+                "Provider authentication failed.", error_type="authorization_error"
+            )
+        if resp.status_code == 429:
+            raise ProviderBusyError(
+                "Provider is temporarily unavailable.", error_type="rate_limited"
+            )
+        if resp.status_code >= 500:
+            raise ProviderBusyError("Provider is temporarily unavailable.")
+        raise ProviderUnavailableError("Provider is temporarily unavailable.")
+
+    @classmethod
+    async def _discover_trustedrouter_models(
+        cls, provider: str, raw_key: str
+    ) -> list[dict[str, Any]]:
+        """Check the key, then list every text model with its published limits.
+
+        The model list is public and accepts any bearer, so the verdict on the
+        key comes from ``GET /key``. The server already filters the list by
+        output modality, so the id-based exclusions other providers need (which
+        would also drop working models here) are not applied.
+        """
+        key_info = await cls._get_trustedrouter(cls.TRUSTEDROUTER_KEY_ENDPOINT, raw_key)
+        remaining = key_info.get("limit_remaining") if isinstance(key_info, dict) else None
+        if isinstance(remaining, int | float) and remaining <= 0:
+            raise ProviderBusyError(
+                "The provider key has insufficient credits.",
+                error_type="insufficient_credits",
+            )
+
+        catalogue = await cls._get_trustedrouter(TRUSTEDROUTER_MODELS_URL)
+        models = []
+        for entry in catalogue if isinstance(catalogue, list) else []:
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            model = cls._enrich_model(entry["id"], provider)
+            window, max_output = resolve_token_limits(
+                {
+                    "context_window": entry.get("context_length"),
+                    "max_output_tokens": trustedrouter_output_cap(entry),
+                }
+            )
+            parameters = entry.get("supported_parameters") or []
+            inputs = (entry.get("architecture") or {}).get("input_modalities") or []
+            model.context_window = window
+            model.context_window_source = "metadata" if window is not None else None
+            model.max_output_tokens = max_output
+            model.input_cost = trustedrouter_price(entry, "prompt") or 0.0
+            model.output_cost = trustedrouter_price(entry, "completion") or 0.0
+            model.supports_function_calling = "tools" in parameters
+            model.supports_reasoning = "reasoning" in parameters
+            model.supports_vision = "image" in inputs
+            canonical_registry.register(model)
+            models.append(model.model_dump())
+
+        if not models:
+            raise ProviderUnavailableError("Provider returned no usable models.")
+        return models
+
+    @classmethod
     def _is_openrouter_free_model(cls, entry: dict) -> bool:
         """True when a /models catalogue entry is an eligible free model.
 
@@ -569,12 +674,22 @@ class ModelDiscoveryEngine:
             )
 
         # Check cache using hashed key (skipped on explicit refresh)
-        cache_key = f"{litellm_prov}:{_hash_api_key(raw_key)}"
+        cache_key = cls._cache_key(provider, litellm_prov, raw_key)
         cached = _MODEL_CACHE.get(cache_key)
         now = datetime.now(UTC)
 
         if not force_refresh and cached and (now - cached["timestamp"]) < CACHE_TTL:
             return cached["models"]
+
+        if provider.lower() == "trustedrouter":
+            trustedrouter_models = await cls._discover_trustedrouter_models(
+                provider, raw_key
+            )
+            _MODEL_CACHE[cache_key] = {
+                "timestamp": now,
+                "models": trustedrouter_models,
+            }
+            return trustedrouter_models
 
         paid_balance_exhausted = False
         if provider.lower() == "openrouter":
@@ -1213,6 +1328,9 @@ class ModelDiscoveryEngine:
             litellm_model_name = f"ollama/{canonical_model_name}"
         elif provider_lower == "ollama_cloud" and not model_name.startswith("openai/"):
             litellm_model_name = f"openai/{canonical_model_name}"
+        elif provider_lower == "trustedrouter":
+            # Always prefixed: the id itself may start with ``openai/``.
+            litellm_model_name = f"openai/{canonical_model_name}"
         elif provider_lower == "cohere" and not model_name.startswith("cohere_chat/"):
             litellm_model_name = f"cohere_chat/{canonical_model_name}"
         elif provider_lower == "mistral" and not model_name.startswith("mistral/"):
@@ -1479,12 +1597,19 @@ class ModelDiscoveryEngine:
                 return m["accessible"] and not m["deprecated"]
         return False
 
+    @staticmethod
+    def _cache_key(provider: str, litellm_prov: str, raw_key: str) -> str:
+        # TrustedRouter borrows the ``openai`` prefix, so it is cached under its
+        # own slug: a key checked there must never pass as an OpenAI key.
+        prefix = "trustedrouter" if provider.lower() == "trustedrouter" else litellm_prov
+        return f"{prefix}:{_hash_api_key(raw_key)}"
+
     @classmethod
     def invalidate_cache(cls, provider: str, raw_key: str):
         litellm_prov = cls.LITELLM_PROVIDER_MAP.get(provider.lower())
         if not litellm_prov:
             return
-        cache_key = f"{litellm_prov}:{_hash_api_key(raw_key)}"
+        cache_key = cls._cache_key(provider, litellm_prov, raw_key)
         _MODEL_CACHE.pop(cache_key, None)
 
 

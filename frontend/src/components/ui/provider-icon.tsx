@@ -78,6 +78,17 @@ export function ProviderIcon({ slug, size = 24, className = '' }: { slug?: strin
           className={cn('inline-flex rounded-md', className)}
         />
       );
+    case 'trustedrouter':
+      // @lobehub/icons has no TrustedRouter mark, so it is bundled like kLLM's.
+      return (
+        <Image
+          src="/assets/trustedrouter.svg"
+          alt=""
+          width={size}
+          height={size}
+          className={cn('inline-flex rounded-md', className)}
+        />
+      );
     default:
       return <GlobeIcon size={size} className={cn('text-muted-foreground', className)} />;
   }

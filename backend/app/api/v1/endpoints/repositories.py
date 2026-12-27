@@ -1583,7 +1583,10 @@ async def get_available_models(
 
     from cryptography.fernet import InvalidToken
 
-    from app.ai.discovery.engine import discovery_engine
+    from app.ai.discovery.engine import (
+        SYNCED_CATALOGUE_PROVIDERS,
+        discovery_engine,
+    )
     from app.core.security import encryption_service
     from app.services.model_discovery import model_discovery_engine
     from app.services.model_overrides import model_overrides_service
@@ -1647,18 +1650,21 @@ async def get_available_models(
     # Probe every provider concurrently: each branch is an independent external
     # HTTP round-trip, so the endpoint costs the slowest provider instead of the
     # sum of all. The DB session is only touched before the gather (and by the
-    # single openrouter branch), never by concurrent tasks at once.
+    # synced-catalogue branch, one task at a time), never by concurrent tasks
+    # at once.
+    catalogue_lock = asyncio.Lock()
 
     async def _probe(
         provider: str, raw_key: str, base_url: str | None
     ) -> tuple[str, list[dict[str, Any]]] | None:
         try:
-            if provider == "openrouter":
+            if provider in SYNCED_CATALOGUE_PROVIDERS:
                 # Ensure the models are synced using our dynamic engine
-                try:
-                    db_models = await discovery_engine.sync_provider_models(db, provider, force=False)
-                except Exception:
-                    db_models = await discovery_engine.get_cached_models(db, provider)
+                async with catalogue_lock:
+                    try:
+                        db_models = await discovery_engine.sync_provider_models(db, provider, force=False)
+                    except Exception:
+                        db_models = await discovery_engine.get_cached_models(db, provider)
 
                 models = [
                     {
@@ -1849,7 +1855,10 @@ async def update_repository_config(
 
     # Validate model if assigned_model and assigned_key_id are provided
     elif config.assigned_provider and config.assigned_model and config.assigned_key_id:
-        from app.ai.discovery.engine import discovery_engine
+        from app.ai.discovery.engine import (
+            SYNCED_CATALOGUE_PROVIDERS,
+            discovery_engine,
+        )
         from app.core.security import encryption_service
         from app.services.model_discovery import model_discovery_engine
 
@@ -1869,7 +1878,7 @@ async def update_repository_config(
             raise HTTPException(status_code=500, detail="Failed to decrypt API key.")
 
         # Allow deprecated assignment? Let's check if the model exists and is accessible.
-        if config.assigned_provider == "openrouter":
+        if config.assigned_provider in SYNCED_CATALOGUE_PROVIDERS:
             db_models = await discovery_engine.get_cached_models(db, config.assigned_provider)
             models = [
                 {
