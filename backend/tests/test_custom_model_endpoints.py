@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 
+import httpx
 import pytest
 
 from app.core.config import settings
@@ -53,6 +55,62 @@ def test_self_hosted_private_endpoint_requires_opt_in(monkeypatch):
 
     monkeypatch.setattr(settings, "ALLOW_PRIVATE_MODEL_ENDPOINTS", True)
     assert url_validator.validate_model_endpoint("http://lab.local:11434/v1")
+
+
+def _serve_catalogue(monkeypatch, body: bytes) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=body)
+
+    client_cls = httpx.AsyncClient
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_ENABLED", True)
+    monkeypatch.setattr(
+        model_endpoints,
+        "validate_model_endpoint",
+        lambda value: value.rstrip("/"),
+    )
+    monkeypatch.setattr(
+        model_endpoints.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_cls(
+            transport=httpx.MockTransport(handler), **kwargs
+        ),
+    )
+    return requests
+
+
+async def test_probe_accepts_a_multi_vendor_gateway_catalogue(monkeypatch):
+    # Same size and shape as TrustedRouter's public list: ~1000 rows, ~2.4 MB.
+    rows = [
+        {"id": f"vendor/model-{index}", "description": "x" * 2400}
+        for index in range(1000)
+    ]
+    body = json.dumps({"data": rows}).encode()
+    assert len(body) > 2 * 1024 * 1024
+    requests = _serve_catalogue(monkeypatch, body)
+
+    result = await model_endpoints.probe_openai_compatible(
+        "https://api.trustedrouter.com/v1", "test-key"
+    )
+
+    assert result.valid, result.message
+    assert result.models[0] == "vendor/model-0"
+    assert len(result.models) == model_endpoints.MAX_MODELS
+    assert str(requests[0].url) == "https://api.trustedrouter.com/v1/models"
+    assert requests[0].headers["authorization"] == "Bearer test-key"
+
+
+async def test_probe_still_refuses_an_oversized_catalogue(monkeypatch):
+    _serve_catalogue(monkeypatch, b" " * (model_endpoints.MAX_RESPONSE_BYTES + 1))
+
+    result = await model_endpoints.probe_openai_compatible(
+        "https://gateway.example.com/v1", "test-key"
+    )
+
+    assert not result.valid
+    assert result.error_type == "response_too_large"
 
 
 def test_create_custom_endpoint_stores_metadata_and_never_returns_secret(

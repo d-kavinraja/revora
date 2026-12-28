@@ -87,7 +87,7 @@ there is no Revora-hosted quota and no silent model switching.
 
 ### 🔌 Providers & models
 
-- **Bring your own key** across Gemini, OpenAI, Claude, DeepSeek, Groq, NVIDIA NIM, OpenRouter, Cohere, Mistral, xAI/Grok and Ollama Cloud via LiteLLM routing.
+- **Bring your own key** across Gemini, OpenAI, Claude, DeepSeek, Groq, NVIDIA NIM, OpenRouter, TrustedRouter, Cohere, Mistral, xAI/Grok and Ollama Cloud via LiteLLM routing.
 - **Managed inference**: [kLLM](https://github.com/d-kavinraja/kllm) for local inference on your own machine (server-owned provider with model readiness/autoload lifecycle), and kLLM Cloud, an optional Revora-managed relay in front of a pool of kLLM backends with deny-by-default per-model approval. Local kLLM is the primary path; kLLM Cloud is never required.
 - **Model administration** — per-provider model discovery/sync, availability overrides, per-repository review mappings, user routing preferences, API-key CRUD with rotate/enable/disable/health, and per-feature route recommendations.
 
@@ -467,10 +467,10 @@ and the design in
 
 Providers are configured in-app with your own API keys and routed through LiteLLM. Verified
 working: **Gemini**, **OpenAI**, **Claude (Anthropic)**, **DeepSeek**, **Groq** (first-class),
-**NVIDIA NIM**, **OpenRouter**, **Cohere**, **Mistral**, **xAI/Grok**, **Ollama Cloud**. Any other
-LiteLLM-supported provider works the same way; the in-app Providers page is the source of truth
-for what your deployment offers. Keys are encrypted at rest, can be rotated, enabled/disabled,
-and have per-key health checks.
+**NVIDIA NIM**, **OpenRouter**, **Cohere**, **Mistral**, **xAI/Grok**, **Ollama Cloud**.
+**TrustedRouter** is seeded too. Any other LiteLLM-supported provider works the same way; the
+in-app Providers page is the source of truth for what your deployment offers. Keys are encrypted
+at rest, can be rotated, enabled/disabled, and have per-key health checks.
 
 ### Managed providers
 

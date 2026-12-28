@@ -27,6 +27,7 @@ Seeded by migrations:
 | Groq | BYOK, first-class |
 | DeepSeek | BYOK |
 | OpenRouter | BYOK |
+| TrustedRouter | BYOK, OpenAI-compatible, keys checked without a completion |
 | Cohere | BYOK |
 | Mistral | BYOK |
 | Ollama | BYOK/local endpoint |

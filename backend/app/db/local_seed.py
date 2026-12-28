@@ -136,6 +136,20 @@ PROVIDER_CATALOGUE: tuple[dict[str, Any], ...] = (
         "supports_streaming": True,
     },
     {
+        "name": "trustedrouter",
+        "display_name": "TrustedRouter",
+        "slug": "trustedrouter",
+        "litellm_provider": "openai",
+        "api_key_prefix": "sk-tr-",
+        "base_url_template": "https://api.trustedrouter.com/v1",
+        "default_model": "deepseek/deepseek-v4-flash",
+        "priority": 12,
+        "supports_streaming": True,
+        "supports_vision": True,
+        "supports_function_calling": True,
+        "supports_reasoning": True,
+    },
+    {
         # Server-owned runtime. Disabled until the developer connects it in
         # Settings → kLLM, and it never accepts a user API key.
         "name": "kllm",
