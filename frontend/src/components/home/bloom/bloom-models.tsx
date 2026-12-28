@@ -13,6 +13,7 @@ const BYOK_PROVIDERS = [
   'Groq',
   'DeepSeek',
   'OpenRouter',
+  'TrustedRouter',
   'Cohere',
   'Mistral',
   'xAI / Grok',

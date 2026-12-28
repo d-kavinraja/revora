@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 
 ENDPOINT_KIND_PROVIDER = "provider"
 ENDPOINT_KIND_OPENAI_COMPATIBLE = "openai_compatible"
-MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# Gateways that front many vendors publish large catalogues: TrustedRouter's
+# /models is about 2.4 MB, over the previous 2 MiB cap.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_MODELS = 200
 MAX_MODEL_ID_LENGTH = 200
 

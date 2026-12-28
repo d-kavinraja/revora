@@ -21,10 +21,25 @@ app, encrypted at rest (`ENCRYPTION_KEY`), and never returned by the API.
    other features, or map a model per repository.
 
 Seeded providers include OpenAI, Anthropic, Gemini, Groq, DeepSeek, OpenRouter,
-Cohere, Mistral, Ollama / Ollama Cloud, NVIDIA NIM, kLLM and kLLM Cloud.
+TrustedRouter, Cohere, Mistral, Ollama / Ollama Cloud, NVIDIA NIM, kLLM and kLLM
+Cloud.
 
 No provider key is required to start Revora; one is required before the first
 review or chat request.
+
+### TrustedRouter
+
+[TrustedRouter](https://trustedrouter.com/docs?utm_source=revora) is an
+OpenAI-compatible gateway to models from many providers. Pick **TrustedRouter**
+in **Settings → API keys** and paste a key from the
+[TrustedRouter console](https://trustedrouter.com/console/api-keys?utm_source=revora).
+
+- The model picker lists every model with text output from the
+  [public model list](https://api.trustedrouter.com/v1/models), with its context
+  window. Model ids look like `anthropic/claude-sonnet-5.5` or
+  `deepseek/deepseek-v4-flash`.
+- Checking a key uses `GET /v1/key` and never runs a completion.
+- Reviews use the output limit the list publishes for the chosen model.
 
 ## OpenAI-compatible endpoints
 
@@ -42,6 +57,8 @@ MODEL_ENDPOINT_TIMEOUT_S=10
 The endpoint must be an absolute URL without credentials, query or fragment.
 Cloud deployments always refuse private, loopback and metadata hosts; redirects
 are disabled unless explicitly enabled.
+
+Revora lists the first 200 models an endpoint returns.
 
 ## Local inference with kLLM
 
