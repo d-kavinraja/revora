@@ -931,10 +931,7 @@ class VerificationEngine:
             # the raw JSON text.
             stripped_raw = raw.lstrip()
             looks_like_json = (
-                stripped_raw.startswith("{")
-                or stripped_raw.startswith("[")
-                or stripped_raw.startswith("```json")
-                or stripped_raw.startswith("```JSON")
+                stripped_raw.startswith(("{", "[", "```json", "```JSON"))
                 or '"findings"' in raw[:2000]
             )
             if looks_like_json:
