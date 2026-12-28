@@ -12,6 +12,13 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
+    # postprocessing 6.39.x peers three <0.188.0; eslint-config-next peers
+    # typescript <6.1.0. Revisit both when those ranges widen.
+    ignore:
+      - dependency-name: "three"
+        versions: [">= 0.188.0"]
+      - dependency-name: "typescript"
+        versions: [">= 7.0.0"]
     groups:
       npm-dependencies:
         patterns:
