@@ -462,6 +462,7 @@ export default function ApiKeysSettingsPage() {
       openai: 'OpenAI', anthropic: 'Claude', gemini: 'Gemini',
       groq: 'Groq', deepseek: 'DeepSeek', grok: 'Grok',
       openrouter: 'OpenRouter',
+      trustedrouter: 'TrustedRouter',
       ollama: 'Ollama', ollama_cloud: 'Ollama Cloud', cohere: 'Cohere', mistral: 'Mistral',
       nvidia: 'NVIDIA NIM',
       nvidia_nim: 'NVIDIA NIM',

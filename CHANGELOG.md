@@ -12,6 +12,9 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- TrustedRouter as a built-in bring-your-own-key provider (migration
+  `trustedrouter001`): live model list with context windows and output limits,
+  and key checks that never run a completion.
 - PR review trust hardening: strict fail-closed response parsing (usable
   findings required for a non-empty payload; malformed or truncated responses
   can never become an approved empty review), safe line-number normalisation,

@@ -49,6 +49,7 @@ _SUPPORTED_PROVIDERS = {
     "deepseek",
     "grok",
     "openrouter",
+    "trustedrouter",
     "ollama_cloud",
     "cohere",
     "mistral",

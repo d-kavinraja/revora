@@ -36,6 +36,8 @@ const LOGOS = [
   { label: 'Ollama', icon: <Ollama /> },
   { label: 'Ollama Cloud', icon: <Ollama /> },
   /* eslint-disable-next-line @next/next/no-img-element -- bundled brand asset */
+  { label: 'TrustedRouter', icon: <img src="/assets/trustedrouter.svg" alt="" width={22} height={22} /> },
+  /* eslint-disable-next-line @next/next/no-img-element -- bundled brand asset */
   { label: 'kLLM', icon: <img src="/assets/kllm.svg" alt="" width={22} height={22} /> },
   { label: 'kLLM Cloud', icon: <CloudLightning /> },
 ] as const;

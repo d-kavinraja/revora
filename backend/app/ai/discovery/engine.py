@@ -12,9 +12,13 @@ from app.ai.discovery.mistral import MistralDiscoveryAdapter
 from app.ai.discovery.ollama_cloud import OllamaCloudDiscoveryAdapter
 from app.ai.discovery.openai import OpenAIDiscoveryAdapter
 from app.ai.discovery.openrouter import OpenRouterDiscoveryAdapter
+from app.ai.discovery.trustedrouter import TrustedRouterDiscoveryAdapter
 from app.core.security import encryption_service
 from app.models.api_key import ApiKey
 from app.models.discovered_model import DiscoveredModel
+
+#: Providers whose model picker reads the synced ``discovered_models`` rows.
+SYNCED_CATALOGUE_PROVIDERS: frozenset[str] = frozenset({"openrouter", "trustedrouter"})
 
 
 class DiscoveryEngineService:
@@ -25,6 +29,7 @@ class DiscoveryEngineService:
             "deepseek": DeepSeekDiscoveryAdapter(),
             "groq": GroqDiscoveryAdapter(),
             "openrouter": OpenRouterDiscoveryAdapter(),
+            "trustedrouter": TrustedRouterDiscoveryAdapter(),
             "ollama_cloud": OllamaCloudDiscoveryAdapter(),
             "cohere": CohereDiscoveryAdapter(),
             "mistral": MistralDiscoveryAdapter(),
