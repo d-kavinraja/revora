@@ -16,7 +16,7 @@
   "dependencies": {
     "@animateicons/react": "^0.13.1",
     "@base-ui/react": "^1.10.0",
-    "@hookform/resolvers": "^7.0.26",
+    "@hookform/resolvers": "^7.0.29",
     "@hugeicons/core-free-icons": "^4.5.1",
     "@hugeicons/react": "^1.1.11",
     "@lobehub/icons": "^6.21.0",
