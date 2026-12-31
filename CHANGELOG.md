@@ -12,6 +12,9 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- AI API (aiapi.network) as a built-in bring-your-own-key provider (migration
+  `aiapinetwork001`): live model list with context windows, output limits and
+  prices, and key checks that never run a completion.
 - TrustedRouter as a built-in bring-your-own-key provider (migration
   `trustedrouter001`): live model list with context windows and output limits,
   and key checks that never run a completion.

@@ -126,6 +126,7 @@ export default function RoutingPage() {
       deepseek: 'DeepSeek',
       openrouter: 'OpenRouter',
       trustedrouter: 'TrustedRouter',
+      'aiapi-network': 'AI API (aiapi.network)',
       ollama: 'Ollama',
       ollama_cloud: 'Ollama Cloud',
       cohere: 'Cohere',

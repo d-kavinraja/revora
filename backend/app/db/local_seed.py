@@ -150,6 +150,20 @@ PROVIDER_CATALOGUE: tuple[dict[str, Any], ...] = (
         "supports_reasoning": True,
     },
     {
+        "name": "aiapi-network",
+        "display_name": "AI API (aiapi.network)",
+        "slug": "aiapi-network",
+        "litellm_provider": "openai",
+        "api_key_prefix": "aiapi_",
+        "base_url_template": "https://api.aiapi.network/v1",
+        "default_model": "deepseek-v4.1-flash",
+        "priority": 13,
+        "supports_streaming": True,
+        "supports_vision": True,
+        "supports_function_calling": True,
+        "supports_reasoning": True,
+    },
+    {
         # Server-owned runtime. Disabled until the developer connects it in
         # Settings → kLLM, and it never accepts a user API key.
         "name": "kllm",

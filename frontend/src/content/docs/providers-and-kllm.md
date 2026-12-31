@@ -21,8 +21,8 @@ app, encrypted at rest (`ENCRYPTION_KEY`), and never returned by the API.
    other features, or map a model per repository.
 
 Seeded providers include OpenAI, Anthropic, Gemini, Groq, DeepSeek, OpenRouter,
-TrustedRouter, Cohere, Mistral, Ollama / Ollama Cloud, NVIDIA NIM, kLLM and kLLM
-Cloud.
+TrustedRouter, AI API (aiapi.network), Cohere, Mistral, Ollama / Ollama Cloud,
+NVIDIA NIM, kLLM and kLLM Cloud.
 
 No provider key is required to start Revora; one is required before the first
 review or chat request.
@@ -39,6 +39,18 @@ in **Settings → API keys** and paste a key from the
   window. Model ids look like `anthropic/claude-sonnet-5.5` or
   `deepseek/deepseek-v4-flash`.
 - Checking a key uses `GET /v1/key` and never runs a completion.
+- Reviews use the output limit the list publishes for the chosen model.
+
+### AI API (aiapi.network)
+
+[AI API (aiapi.network)](https://docs.aiapi.network/quickstart) is a hosted,
+OpenAI-compatible API to models from several labs. Pick **AI API
+(aiapi.network)** in **Settings → API keys** and paste a key from the
+[keys page](https://aiapi.network/keys).
+
+- The model picker lists every text model the key can use, with its context
+  window. Model ids look like `deepseek-v4.1-flash` or `glm-5.3-flash`.
+- Checking a key uses `GET /v1/models` and never runs a completion.
 - Reviews use the output limit the list publishes for the chosen model.
 
 ## OpenAI-compatible endpoints

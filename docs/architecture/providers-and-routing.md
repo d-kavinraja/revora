@@ -28,6 +28,7 @@ Seeded by migrations:
 | DeepSeek | BYOK |
 | OpenRouter | BYOK |
 | TrustedRouter | BYOK, OpenAI-compatible, keys checked without a completion |
+| AI API (aiapi.network) | BYOK, OpenAI-compatible, keys checked without a completion |
 | Cohere | BYOK |
 | Mistral | BYOK |
 | Ollama | BYOK/local endpoint |
