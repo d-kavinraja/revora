@@ -9,7 +9,7 @@ import datetime
 from typing import Any
 
 import httpx
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, Omit
 
 from app.ai.discovery.base import BaseDiscoveryAdapter
 from app.models.discovered_model import DiscoveredModel
@@ -26,9 +26,9 @@ def aiapi_network_client(api_key: str) -> AsyncOpenAI:
     the environment by itself. They belong to OpenAI and must not be sent here.
     """
     client = AsyncOpenAI(api_key=api_key, base_url=AIAPI_NETWORK_API_BASE)
-    client.organization = None
-    client.project = None
-    client._custom_headers = {}
+    # LiteLLM sets the organization again from OPENAI_ORGANIZATION, so clearing it
+    # is not enough: leave both headers out.
+    client._custom_headers = {"OpenAI-Organization": Omit(), "OpenAI-Project": Omit()}
     return client
 
 

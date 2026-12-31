@@ -206,11 +206,12 @@ async def test_chat_requests_reach_aiapi_network(discovered_first, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_servers_openai_settings_are_not_sent(monkeypatch):
-    """The OpenAI SDK reads these three by itself; a local server sees what is sent."""
+    """The OpenAI SDK and LiteLLM read these by themselves; a local server sees what is sent."""
     from app.ai import llm
     from app.ai.discovery import aiapi_network
 
     monkeypatch.setenv("OPENAI_ORG_ID", "org-other")
+    monkeypatch.setenv("OPENAI_ORGANIZATION", "org-other")
     monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-other")
     monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Other-Service: other-secret")
     seen: list[tuple[str, dict[str, str]]] = []
