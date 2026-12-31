@@ -24,6 +24,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 from litellm import acompletion
 
 from app.ai import kllm_client
+from app.ai.discovery.aiapi_network import (
+    AIAPI_NETWORK_API_BASE,
+    aiapi_network_client,
+)
 from app.ai.discovery.trustedrouter import (
     TRUSTEDROUTER_API_BASE,
     TRUSTEDROUTER_APP_HEADERS,
@@ -351,7 +355,7 @@ class LLMService:
         if model_to_use.startswith("nvidia_nim/"):
             display_model = model_to_use[len("nvidia_nim/") :]
         elif model_to_use.startswith("openai/") and (
-            provider in {"ollama_cloud", "trustedrouter"} or managed
+            provider in {"ollama_cloud", "trustedrouter", "aiapi-network"} or managed
         ):
             display_model = model_to_use[len("openai/") :]
 
@@ -365,6 +369,8 @@ class LLMService:
             api_base = "https://ollama.com/v1"
         elif provider == "trustedrouter":
             api_base = TRUSTEDROUTER_API_BASE
+        elif provider == "aiapi-network":
+            api_base = AIAPI_NETWORK_API_BASE
 
         try:
             # Removed asyncio.wait_for to ensure the system waits as long as needed
@@ -372,6 +378,8 @@ class LLMService:
             request_kwargs: dict = {}
             if provider == "trustedrouter":
                 request_kwargs["extra_headers"] = dict(TRUSTEDROUTER_APP_HEADERS)
+            elif provider == "aiapi-network":
+                request_kwargs["client"] = aiapi_network_client(api_key)
             if max_tokens is not None and max_tokens > 0:
                 request_kwargs["max_tokens"] = int(max_tokens)
             # One bounded call: the configured ceiling applies to the provider
@@ -1016,6 +1024,8 @@ class LLMService:
             model = model.removeprefix("ollama/")
             if not model.startswith("openai/"):
                 model = f"openai/{model}"
+        elif provider == "aiapi-network":
+            model = f"openai/{model.removeprefix('openai/')}"
         elif provider == "trustedrouter":
             # Always prefixed: TrustedRouter's own ids may start with
             # ``openai/`` (openai/gpt-5.5), and LiteLLM drops the first one.

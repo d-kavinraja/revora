@@ -14,6 +14,7 @@ const BYOK_PROVIDERS = [
   'DeepSeek',
   'OpenRouter',
   'TrustedRouter',
+  'AI API (aiapi.network)',
   'Cohere',
   'Mistral',
   'xAI / Grok',

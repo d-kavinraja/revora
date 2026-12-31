@@ -3,6 +3,7 @@ import datetime
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.discovery.aiapi_network import AiApiNetworkDiscoveryAdapter
 from app.ai.discovery.anthropic import AnthropicDiscoveryAdapter
 from app.ai.discovery.base import BaseDiscoveryAdapter
 from app.ai.discovery.cohere import CohereDiscoveryAdapter
@@ -18,7 +19,9 @@ from app.models.api_key import ApiKey
 from app.models.discovered_model import DiscoveredModel
 
 #: Providers whose model picker reads the synced ``discovered_models`` rows.
-SYNCED_CATALOGUE_PROVIDERS: frozenset[str] = frozenset({"openrouter", "trustedrouter"})
+SYNCED_CATALOGUE_PROVIDERS: frozenset[str] = frozenset(
+    {"openrouter", "trustedrouter", "aiapi-network"}
+)
 
 
 class DiscoveryEngineService:
@@ -30,6 +33,7 @@ class DiscoveryEngineService:
             "groq": GroqDiscoveryAdapter(),
             "openrouter": OpenRouterDiscoveryAdapter(),
             "trustedrouter": TrustedRouterDiscoveryAdapter(),
+            "aiapi-network": AiApiNetworkDiscoveryAdapter(),
             "ollama_cloud": OllamaCloudDiscoveryAdapter(),
             "cohere": CohereDiscoveryAdapter(),
             "mistral": MistralDiscoveryAdapter(),

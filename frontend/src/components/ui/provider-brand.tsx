@@ -23,6 +23,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   openai: 'OpenAI',
   openrouter: 'OpenRouter',
   trustedrouter: 'TrustedRouter',
+  'aiapi-network': 'AI API (aiapi.network)',
   xai: 'Grok',
   'x-ai': 'Grok',
 };

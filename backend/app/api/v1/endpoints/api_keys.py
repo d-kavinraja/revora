@@ -50,6 +50,7 @@ _SUPPORTED_PROVIDERS = {
     "grok",
     "openrouter",
     "trustedrouter",
+    "aiapi-network",
     "ollama_cloud",
     "cohere",
     "mistral",

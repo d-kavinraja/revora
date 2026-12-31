@@ -7,6 +7,12 @@ from typing import Any, ClassVar
 
 import litellm
 
+from app.ai.discovery.aiapi_network import (
+    AIAPI_NETWORK_API_BASE,
+    AIAPI_NETWORK_MODELS_URL,
+    aiapi_network_price,
+    aiapi_network_text_models,
+)
 from app.ai.discovery.trustedrouter import (
     TRUSTEDROUTER_API_BASE,
     TRUSTEDROUTER_MODELS_URL,
@@ -210,6 +216,7 @@ class ModelDiscoveryEngine:
         "ollama": "ollama",
         "ollama_cloud": "openai",
         "trustedrouter": "openai",
+        "aiapi-network": "openai",
         "cohere": "cohere",
         "mistral": "mistral",
         "nvidia": "nvidia_nim",
@@ -223,6 +230,7 @@ class ModelDiscoveryEngine:
     PROVIDER_API_BASES: ClassVar[dict[str, str]] = {
         "ollama_cloud": "https://ollama.com/v1",
         "trustedrouter": TRUSTEDROUTER_API_BASE,
+        "aiapi-network": AIAPI_NETWORK_API_BASE,
     }
 
     # OpenRouter-scoped validation bounds. OpenRouter's catalogue is ~300
@@ -464,8 +472,8 @@ class ModelDiscoveryEngine:
         raise ProviderUnavailableError("Provider is temporarily unavailable.")
 
     @classmethod
-    async def _get_trustedrouter(cls, url: str, raw_key: str | None = None) -> Any:
-        """GET one TrustedRouter endpoint and return the ``data`` field.
+    async def _get_gateway_data(cls, url: str, raw_key: str | None = None) -> Any:
+        """GET one TrustedRouter or AI API endpoint and return the ``data`` field.
 
         Fail-safe direction, as for OpenRouter: only an explicit 401/403 is an
         auth verdict. A rate limit, timeout or server error stays busy, so a
@@ -481,7 +489,7 @@ class ModelDiscoveryEngine:
                 resp = await client.get(url, headers=headers)
             data = resp.json().get("data") if resp.status_code == 200 else None
         except Exception as e:
-            logger.warning("TrustedRouter request failed: %s", type(e).__name__)
+            logger.warning("Gateway request failed: %s", type(e).__name__)
             raise ProviderBusyError(
                 "Provider is temporarily unavailable.",
                 error_type=(
@@ -518,7 +526,7 @@ class ModelDiscoveryEngine:
         output modality, so the id-based exclusions other providers need (which
         would also drop working models here) are not applied.
         """
-        key_info = await cls._get_trustedrouter(cls.TRUSTEDROUTER_KEY_ENDPOINT, raw_key)
+        key_info = await cls._get_gateway_data(cls.TRUSTEDROUTER_KEY_ENDPOINT, raw_key)
         remaining = key_info.get("limit_remaining") if isinstance(key_info, dict) else None
         if isinstance(remaining, int | float) and remaining <= 0:
             raise ProviderBusyError(
@@ -526,7 +534,7 @@ class ModelDiscoveryEngine:
                 error_type="insufficient_credits",
             )
 
-        catalogue = await cls._get_trustedrouter(TRUSTEDROUTER_MODELS_URL)
+        catalogue = await cls._get_gateway_data(TRUSTEDROUTER_MODELS_URL)
         models = []
         for entry in catalogue if isinstance(catalogue, list) else []:
             if not isinstance(entry, dict) or not entry.get("id"):
@@ -548,6 +556,41 @@ class ModelDiscoveryEngine:
             model.supports_function_calling = "tools" in parameters
             model.supports_reasoning = "reasoning" in parameters
             model.supports_vision = "image" in inputs
+            canonical_registry.register(model)
+            models.append(model.model_dump())
+
+        if not models:
+            raise ProviderUnavailableError("Provider returned no usable models.")
+        return models
+
+    @classmethod
+    async def _discover_aiapi_network_models(
+        cls, provider: str, raw_key: str
+    ) -> list[dict[str, Any]]:
+        """List every text model the key can use; no completion is ever spent.
+
+        ``GET /models`` refuses an unknown key, so one request both checks the
+        key and returns the published limits, prices and features.
+        """
+        catalogue = await cls._get_gateway_data(AIAPI_NETWORK_MODELS_URL, raw_key)
+        models = []
+        for entry in aiapi_network_text_models(catalogue):
+            model = cls._enrich_model(entry["id"], provider)
+            window, max_output = resolve_token_limits(
+                {
+                    "context_window": entry.get("context_length"),
+                    "max_output_tokens": entry.get("max_output_tokens"),
+                }
+            )
+            features = entry.get("features") or []
+            model.context_window = window
+            model.context_window_source = "metadata" if window is not None else None
+            model.max_output_tokens = max_output
+            model.input_cost = aiapi_network_price(entry, "input") or 0.0
+            model.output_cost = aiapi_network_price(entry, "output") or 0.0
+            model.supports_function_calling = "tools" in features
+            model.supports_reasoning = "reasoning" in features
+            model.supports_vision = "vision" in features
             canonical_registry.register(model)
             models.append(model.model_dump())
 
@@ -690,6 +733,16 @@ class ModelDiscoveryEngine:
                 "models": trustedrouter_models,
             }
             return trustedrouter_models
+
+        if provider.lower() == "aiapi-network":
+            aiapi_network_models = await cls._discover_aiapi_network_models(
+                provider, raw_key
+            )
+            _MODEL_CACHE[cache_key] = {
+                "timestamp": now,
+                "models": aiapi_network_models,
+            }
+            return aiapi_network_models
 
         paid_balance_exhausted = False
         if provider.lower() == "openrouter":
@@ -1328,8 +1381,8 @@ class ModelDiscoveryEngine:
             litellm_model_name = f"ollama/{canonical_model_name}"
         elif provider_lower == "ollama_cloud" and not model_name.startswith("openai/"):
             litellm_model_name = f"openai/{canonical_model_name}"
-        elif provider_lower == "trustedrouter":
-            # Always prefixed: the id itself may start with ``openai/``.
+        elif provider_lower in {"trustedrouter", "aiapi-network"}:
+            # Always prefixed: a TrustedRouter id may itself start with ``openai/``.
             litellm_model_name = f"openai/{canonical_model_name}"
         elif provider_lower == "cohere" and not model_name.startswith("cohere_chat/"):
             litellm_model_name = f"cohere_chat/{canonical_model_name}"
@@ -1599,9 +1652,10 @@ class ModelDiscoveryEngine:
 
     @staticmethod
     def _cache_key(provider: str, litellm_prov: str, raw_key: str) -> str:
-        # TrustedRouter borrows the ``openai`` prefix, so it is cached under its
-        # own slug: a key checked there must never pass as an OpenAI key.
-        prefix = "trustedrouter" if provider.lower() == "trustedrouter" else litellm_prov
+        # TrustedRouter and AI API borrow the ``openai`` prefix, so they are cached
+        # under their own slug: a key checked there must never pass as an OpenAI key.
+        slug = provider.lower()
+        prefix = slug if slug in {"trustedrouter", "aiapi-network"} else litellm_prov
         return f"{prefix}:{_hash_api_key(raw_key)}"
 
     @classmethod
