@@ -5,15 +5,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AdminLoading, QueryError } from '@/components/admin/states';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { api, type CostBudget } from '@/lib/api';
+import { api, type ApiKey, type CostBudget } from '@/lib/api';
 import { formatUsd } from '@/lib/analytics-format';
 import { budgetBalance, submitBudget, type BudgetAction } from '@/lib/usage-budgets';
 
 const queryKey = ['usage', 'budgets'];
 type Editor = { kind: 'create' } | { kind: 'edit' | 'delete'; budget: CostBudget };
 
-function BudgetForm({ editor, pending, onSave, onCancel }: {
+function BudgetForm({ editor, apiKeys, pending, onSave, onCancel }: {
   editor: Editor;
+  apiKeys: ApiKey[];
   pending: boolean;
   onSave: (action: BudgetAction) => void;
   onCancel: () => void;
@@ -36,6 +37,7 @@ function BudgetForm({ editor, pending, onSave, onCancel }: {
       limit,
       provider: String(form.get('provider')),
       feature: String(form.get('feature')),
+      apiKeyId: String(form.get('apiKeyId')),
     });
   }
 
@@ -55,6 +57,12 @@ function BudgetForm({ editor, pending, onSave, onCancel }: {
             </label>
             <label>Feature ID
               <Input name="feature" maxLength={50} placeholder="All features" />
+            </label>
+            <label>API key
+              <select name="apiKeyId" className="mt-1 block h-9 rounded-md border border-border bg-surface-1 px-2">
+                <option value="">All keys</option>
+                {apiKeys.map((key) => <option key={key.id} value={key.id}>{key.label} ({key.provider})</option>)}
+              </select>
             </label>
           </>
         )}
@@ -80,6 +88,7 @@ function BudgetForm({ editor, pending, onSave, onCancel }: {
 export function UsageBudgets() {
   const client = useQueryClient();
   const budgets = useQuery({ queryKey, queryFn: api.getBudgets, retry: 1 });
+  const apiKeys = useQuery({ queryKey: ['api-keys'], queryFn: api.getApiKeys });
   const [editor, setEditor] = useState<Editor | null>(null);
   const change = useMutation({
     mutationFn: (action: BudgetAction) => submitBudget(api, action),
@@ -95,9 +104,13 @@ export function UsageBudgets() {
   }
 
   const form = editor && (
-    <BudgetForm editor={editor} pending={change.isPending} onSave={change.mutate} onCancel={() => select(null)} />
+    <BudgetForm editor={editor} apiKeys={apiKeys.data ?? []} pending={change.isPending} onSave={change.mutate} onCancel={() => select(null)} />
   );
   const busy = change.isPending || !!editor;
+  function keyLabel(budget: CostBudget) {
+    if (!budget.api_key_id) return 'All keys';
+    return apiKeys.data?.find((key) => key.id === budget.api_key_id)?.label ?? 'One key';
+  }
   return (
     <section aria-label="Cost budgets" className="space-y-4 rounded-xl border border-border bg-surface-1 p-5 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -116,7 +129,7 @@ export function UsageBudgets() {
       {budgets.isSuccess && !budgets.data.length && !editor && <p>No budgets yet.</p>}
       {budgets.data?.map((budget) => {
         const balance = budgetBalance(budget.limit_usd, budget.spent_usd);
-        const scope = [budget.provider || 'All providers', budget.feature || 'All features'].join(' · ');
+        const scope = [budget.provider || 'All providers', budget.feature || 'All features', keyLabel(budget)].join(' · ');
         return (
           <article key={budget.id} className="space-y-2 border-t border-border pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,7 +1,7 @@
 import type { api } from './api.ts';
 
 export type BudgetAction =
-  | { kind: 'create'; period: 'daily' | 'monthly'; limit: string; provider: string; feature: string }
+  | { kind: 'create'; period: 'daily' | 'monthly'; limit: string; provider: string; feature: string; apiKeyId: string }
   | { kind: 'edit'; id: string; limit: string }
   | { kind: 'toggle'; id: string; active: boolean }
   | { kind: 'delete'; id: string };
@@ -24,6 +24,7 @@ export async function submitBudget(
     limit_usd: limit,
     ...(provider && { provider }),
     ...(feature && { feature }),
+    ...(action.apiKeyId && { api_key_id: action.apiKeyId }),
   });
 }
 

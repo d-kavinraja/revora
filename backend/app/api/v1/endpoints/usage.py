@@ -16,6 +16,7 @@ from app.schemas.usage import (
     UsageRecordRead,
     UsageSummary,
 )
+from app.services.api_key_service import api_key_service
 from app.services.cost_estimator import cost_estimator
 from app.services.platform_settings import platform_settings_service
 from app.services.token_manager import token_manager
@@ -215,6 +216,14 @@ async def create_budget(
     current_user: User = Depends(get_current_user),
     _: None = Depends(require_usage_enabled),
 ):
+    if data.api_key_id is not None:
+        key = await api_key_service.get_by_id(db, data.api_key_id)
+        if key is None or key.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="API key not found")
+        if data.provider and data.provider.lower() != key.provider.lower():
+            raise HTTPException(
+                status_code=400, detail="The API key belongs to another provider"
+            )
     return await cost_estimator.create_budget(db, current_user.id, data.model_dump())
 
 

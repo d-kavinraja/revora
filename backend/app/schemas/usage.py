@@ -86,6 +86,7 @@ class CostBudgetCreate(BaseModel):
     limit_usd: float = Field(..., gt=0)
     provider: str | None = None
     feature: str | None = None
+    api_key_id: uuid.UUID | None = None
 
 
 class CostBudgetUpdate(BaseModel):
@@ -101,6 +102,7 @@ class CostBudgetRead(BaseModel):
     spent_usd: float
     provider: str | None = None
     feature: str | None = None
+    api_key_id: uuid.UUID | None = None
     is_active: bool
     reset_at: str | None = None
     created_at: datetime | None = None

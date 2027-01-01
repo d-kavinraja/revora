@@ -1623,6 +1623,7 @@ export interface CostBudget {
   spent_usd: number;
   provider: string | null;
   feature: string | null;
+  api_key_id: string | null;
   is_active: boolean;
   reset_at: string | null;
 }
