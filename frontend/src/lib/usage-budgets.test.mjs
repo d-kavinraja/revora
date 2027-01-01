@@ -14,11 +14,13 @@ function client() {
 
 test('creation trims exact scopes and omits empty ones', async () => {
   const api = client();
-  await submitBudget(api, { kind: 'create', period: 'monthly', limit: '2.50', provider: ' abc ', feature: ' ' });
-  await submitBudget(api, { kind: 'create', period: 'daily', limit: '0.001', provider: '', feature: ' review ' });
+  await submitBudget(api, { kind: 'create', period: 'monthly', limit: '2.50', provider: ' abc ', feature: ' ', apiKeyId: '' });
+  await submitBudget(api, { kind: 'create', period: 'daily', limit: '0.001', provider: '', feature: ' review ', apiKeyId: 'k1' });
+  await submitBudget(api, { kind: 'create', period: 'monthly', limit: '5', provider: '', feature: '' });
   assert.deepEqual(api.calls, [
     ['create', { budget_type: 'monthly', limit_usd: 2.5, provider: 'abc' }],
-    ['create', { budget_type: 'daily', limit_usd: 0.001, feature: 'review' }],
+    ['create', { budget_type: 'daily', limit_usd: 0.001, feature: 'review', api_key_id: 'k1' }],
+    ['create', { budget_type: 'monthly', limit_usd: 5 }],
   ]);
 });
 

@@ -226,7 +226,13 @@ class LLMService:
             raise ValueError(f"Model must be specified for provider '{provider}'")
 
         await self._check_budget(user_id, provider, feature)
-        content, input_tokens, output_tokens, finish_reason = await self._call_provider(
+        (
+            content,
+            input_tokens,
+            output_tokens,
+            finish_reason,
+            used_key_id,
+        ) = await self._call_provider(
             user_id,
             provider,
             messages,
@@ -235,6 +241,7 @@ class LLMService:
             timeout=timeout,
             cancel_check=cancel_check,
             max_tokens=max_tokens,
+            feature=feature,
         )
         # Outside the provider error mapping: a failed budget write must surface
         # as itself, not as an "AI provider error". Counts the provider did not
@@ -245,15 +252,24 @@ class LLMService:
             feature,
             input_tokens or len(str(messages)) // 4,
             output_tokens or len(content or "") // 4,
+            api_key_id=used_key_id,
         )
         return content, input_tokens, output_tokens, finish_reason
 
     async def _check_budget(
-        self, user_id: uuid.UUID, provider: str, feature: str | None
+        self,
+        user_id: uuid.UUID,
+        provider: str,
+        feature: str | None,
+        api_key_id: uuid.UUID | None = None,
     ) -> None:
         async with AsyncSessionLocal() as db:
             allowed = await cost_estimator.check_budget(
-                db, user_id, provider=provider, feature=feature
+                db,
+                user_id,
+                provider=provider,
+                feature=feature,
+                api_key_id=api_key_id,
             )
         if not allowed:
             raise BudgetExceededError()
@@ -265,13 +281,19 @@ class LLMService:
         feature: str | None,
         input_tokens: int,
         output_tokens: int,
+        api_key_id: uuid.UUID | None = None,
     ) -> None:
         cost_usd = cost_estimator.estimate(provider, input_tokens, output_tokens)
         if cost_usd <= 0:
             return
         async with AsyncSessionLocal() as db:
             await cost_estimator.record_spend(
-                db, user_id, cost_usd, provider=provider, feature=feature
+                db,
+                user_id,
+                cost_usd,
+                provider=provider,
+                feature=feature,
+                api_key_id=api_key_id,
             )
 
     async def _call_provider(
@@ -285,8 +307,13 @@ class LLMService:
         timeout: int,
         cancel_check: Callable[[], Awaitable[bool]] | None,
         max_tokens: int | None,
-    ) -> tuple[str | None, int, int, str]:
-        """The provider call behind :meth:`get_completion`, without budgets."""
+        feature: str | None = None,
+    ) -> tuple[str | None, int, int, str, uuid.UUID | None]:
+        """The provider call behind :meth:`get_completion`.
+
+        Which key serves the call is known only here, so budgets of one key are
+        checked here. The last item returned is that key, for recording spend.
+        """
         managed = await self._is_managed(provider)
         custom_base_url: str | None = None
         custom_api_key: str | None = None
@@ -323,7 +350,7 @@ class LLMService:
                     model, messages, timeout=timeout, max_tokens=max_tokens
                 )
             )
-            return content, prompt_tokens, completion_tokens, finish_reason
+            return content, prompt_tokens, completion_tokens, finish_reason, None
         if managed:
             # Server-owned provider: no user key, and readiness is validated
             # against live kLLM state immediately before the call.
@@ -348,6 +375,9 @@ class LLMService:
                     f"No valid API key found for provider '{provider}'. "
                     f"Please add an API key in Settings > API Keys."
                 )
+
+        if resolved_key_id is not None:
+            await self._check_budget(user_id, provider, feature, resolved_key_id)
 
         model_to_use, _ = self._resolve_model(provider, model)
 
@@ -451,8 +481,14 @@ class LLMService:
                 finish_reason = normalize_finish_reason(raw_reason)
                 if resolved_key_id is not None:
                     await self._mark_api_key_used(resolved_key_id)
-                return content, input_tokens, output_tokens, finish_reason
-            return None, 0, 0, ""
+                return (
+                    content,
+                    input_tokens,
+                    output_tokens,
+                    finish_reason,
+                    resolved_key_id,
+                )
+            return None, 0, 0, "", resolved_key_id
 
         except TimeoutError as exc:
             # Defensive: a timeout that escaped the bounded invocation above is

@@ -62,6 +62,10 @@ class CostBudget(Base):
     # Scope (NULL = all)
     provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     feature: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # Deleting a key deletes its budgets: cleared to NULL they would cover every key.
+    api_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("api_keys.id", ondelete="CASCADE"), nullable=True, index=True
+    )
 
     # State
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

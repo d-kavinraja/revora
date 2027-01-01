@@ -116,14 +116,27 @@ async def _spent(db, budget) -> float:
     return budget.spent_usd
 
 
-def _complete(user_id, provider="openai", feature=None):
+def _complete(user_id, provider="openai", feature=None, key=None):
     return llm_mod.llm_service.get_completion(
         user_id=user_id,
         provider=provider,
         messages=MESSAGES,
         model="gpt-4o" if provider == "openai" else "claude-3-5-sonnet-20241022",
         feature=feature,
+        api_key_id=str(key.id) if key else None,
     )
+
+
+async def _key(db, user_id, label, **fields) -> ApiKey:
+    key = ApiKey(
+        user_id=user_id,
+        label=label,
+        encrypted_key=encryption_service.encrypt(f"sk-{label}"),
+        **{"provider": "openai", "is_valid": True, "is_enabled": True, **fields},
+    )
+    db.add(key)
+    await db.commit()
+    return key
 
 
 # ── get_completion ──────────────────────────────────────────────
@@ -246,6 +259,189 @@ async def test_budget_database_errors_are_not_swallowed(
         await _complete(mock_user.id)
 
 
+# ── Budgets of one API key ──────────────────────────────────────
+
+
+async def test_spent_key_budget_stops_that_key_and_no_other(
+    test_db, mock_user, provider_calls
+):
+    sandbox = await _key(test_db, mock_user.id, "sandbox")
+    production = await _key(test_db, mock_user.id, "production")
+    spent = await _budget(test_db, mock_user.id, spent=1.0, api_key_id=sandbox.id)
+
+    with pytest.raises(llm_mod.BudgetExceededError):
+        await _complete(mock_user.id, key=sandbox)
+    assert provider_calls == []
+
+    await _complete(mock_user.id, key=production)
+    assert len(provider_calls) == 1
+    assert await _spent(test_db, spent) == 1.0
+
+
+async def test_key_budget_of_one_feature_leaves_the_keys_other_calls_alone(
+    test_db, mock_user, provider_calls
+):
+    sandbox = await _key(test_db, mock_user.id, "sandbox")
+    await _budget(
+        test_db,
+        mock_user.id,
+        spent=1.0,
+        feature="code_review",
+        api_key_id=sandbox.id,
+    )
+
+    with pytest.raises(llm_mod.BudgetExceededError):
+        await _complete(mock_user.id, feature="code_review", key=sandbox)
+    assert provider_calls == []
+
+    await _complete(mock_user.id, feature="chat", key=sandbox)
+    assert len(provider_calls) == 1
+
+
+async def test_call_is_charged_to_the_budgets_of_the_key_that_served_it(
+    test_db, mock_user, provider_calls
+):
+    sandbox = await _key(test_db, mock_user.id, "sandbox")
+    production = await _key(test_db, mock_user.id, "production")
+    charged = [
+        await _budget(test_db, mock_user.id),
+        await _budget(test_db, mock_user.id, api_key_id=production.id),
+        await _budget(
+            test_db, mock_user.id, provider="openai", api_key_id=production.id
+        ),
+    ]
+    untouched = [
+        await _budget(test_db, mock_user.id, api_key_id=sandbox.id),
+        await _budget(
+            test_db, mock_user.id, feature="code_review", api_key_id=production.id
+        ),
+    ]
+
+    await _complete(mock_user.id, "openai", "chat", key=production)
+
+    assert [await _spent(test_db, b) for b in charged] == [OPENAI_COST] * 3
+    assert [await _spent(test_db, b) for b in untouched] == [0] * 2
+
+
+async def test_call_that_names_no_key_counts_for_the_key_that_was_picked(
+    test_db, mock_user, provider_calls
+):
+    """Without a key id the most recently used key of the provider serves the call."""
+    picked = await _key(
+        test_db, mock_user.id, "picked", last_used_at=datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    budget = await _budget(
+        test_db, mock_user.id, limit=OPENAI_COST, api_key_id=picked.id
+    )
+
+    await _complete(mock_user.id)
+    assert await _spent(test_db, budget) == OPENAI_COST
+    with pytest.raises(llm_mod.BudgetExceededError):
+        await _complete(mock_user.id)
+
+    assert len(provider_calls) == 1
+
+
+async def test_key_budget_covers_an_openai_compatible_endpoint(
+    test_db, mock_user, provider_calls
+):
+    endpoint = await _key(
+        test_db,
+        mock_user.id,
+        "endpoint",
+        provider="openai_compatible",
+        endpoint_kind="openai_compatible",
+        base_url="https://llm.example.com/v1",
+    )
+    budget = await _budget(
+        test_db, mock_user.id, limit=0.004, api_key_id=endpoint.id
+    )
+
+    await _complete(mock_user.id, "openai_compatible")
+    # 1000 input + 1000 output tokens at the default rates.
+    assert await _spent(test_db, budget) == 0.004
+    with pytest.raises(llm_mod.BudgetExceededError):
+        await _complete(mock_user.id, "openai_compatible")
+
+
+async def test_orchestrator_does_not_fall_back_from_a_spent_key(
+    test_db, mock_user, provider_calls
+):
+    sandbox = await _key(test_db, mock_user.id, "sandbox")
+    await _budget(test_db, mock_user.id, spent=1.0, api_key_id=sandbox.id)
+
+    with pytest.raises(llm_mod.BudgetExceededError):
+        await LLMOrchestrator().complete(
+            _prompt(),
+            str(mock_user.id),
+            preferred_provider="openai",
+            preferred_model="gpt-4o",
+            api_key_id=str(sandbox.id),
+            fallback_routes=[
+                FallbackRoute(provider="anthropic", model="claude-3-5-sonnet-20241022")
+            ],
+            feature="code_review",
+        )
+
+    assert provider_calls == []
+
+
+async def test_reserve_check_respects_the_key(test_db, mock_user):
+    sandbox = await _key(test_db, mock_user.id, "sandbox")
+    await _budget(test_db, mock_user.id, limit=1.0, api_key_id=sandbox.id)
+
+    def fits(**scope):
+        return cost_estimator.check_and_reserve_budget(
+            test_db, mock_user.id, 2.0, provider="openai", **scope
+        )
+
+    assert not await fits(api_key_id=sandbox.id)
+    assert await fits(api_key_id=uuid.uuid4())
+    assert await fits()
+
+
+async def test_budget_endpoint_takes_only_the_callers_own_key(
+    client, test_db, mock_user
+):
+    url = "/api/v1/platform-usage/budgets"
+    other = User(id=uuid.uuid4(), name="Other", email="other@example.com", role="user")
+    test_db.add(other)
+    own = await _key(test_db, mock_user.id, "own")
+    foreign = await _key(test_db, other.id, "foreign")
+
+    def create(key, **scope):
+        return client.post(
+            url,
+            json={
+                "budget_type": "monthly",
+                "limit_usd": 20,
+                "api_key_id": str(key),
+                **scope,
+            },
+        )
+
+    assert create(foreign.id).status_code == 404
+    assert create(uuid.uuid4()).status_code == 404
+    assert create(own.id, provider="anthropic").status_code == 400
+    assert client.get(url).json() == []
+
+    created = create(own.id, provider="openai")
+    assert created.status_code == 201
+    assert [b["api_key_id"] for b in client.get(url).json()] == [str(own.id)]
+
+
+async def test_deleting_a_key_deletes_its_budgets_only(client, test_db, mock_user):
+    """Left behind without its key, such a budget would cover nothing or everything."""
+    key = await _key(test_db, mock_user.id, "old")
+    await _budget(test_db, mock_user.id, api_key_id=key.id)
+    account = await _budget(test_db, mock_user.id)
+
+    assert client.delete(f"/api/v1/api-keys/{key.id}").status_code == 204
+
+    left = client.get("/api/v1/platform-usage/budgets").json()
+    assert [b["id"] for b in left] == [str(account.id)]
+
+
 # ── record_spend ────────────────────────────────────────────────
 
 
@@ -317,7 +513,9 @@ async def test_orchestrator_neither_retries_nor_falls_back_when_over_budget(
             feature="code_review",
         )
 
-    assert checks == [{"provider": "openai", "feature": "code_review"}]
+    assert checks == [
+        {"provider": "openai", "feature": "code_review", "api_key_id": None}
+    ]
     assert provider_calls == []
 
 

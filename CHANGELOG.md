@@ -12,6 +12,9 @@ PR titles (Conventional Commits).
 
 ### Added
 
+- A cost budget can cover a single API key (migration `budgetkey001`). When it is
+  spent, calls with that key are refused and other keys go on. Deleting a key
+  deletes its budgets.
 - AI API (aiapi.network) as a built-in bring-your-own-key provider (migration
   `aiapinetwork001`): live model list with context windows, output limits and
   prices, and key checks that never run a completion.

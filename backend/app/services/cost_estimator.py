@@ -105,6 +105,7 @@ class CostEstimator:
         cost_usd: float,
         provider: str | None = None,
         feature: str | None = None,
+        api_key_id: uuid.UUID | None = None,
     ) -> bool:
         """Atomic check-and-reserve: returns False if budget would be exceeded."""
         today_start, month_start = _utc_period_starts()
@@ -122,6 +123,8 @@ class CostEstimator:
                 continue
             if budget.feature and budget.feature != feature:
                 continue
+            if budget.api_key_id and budget.api_key_id != api_key_id:
+                continue
 
             await _roll_budget_period(db, budget, today_start, month_start)
 
@@ -137,6 +140,7 @@ class CostEstimator:
         user_id: uuid.UUID,
         provider: str | None = None,
         feature: str | None = None,
+        api_key_id: uuid.UUID | None = None,
     ) -> bool:
         """Check if user has any budget remaining."""
         today_start, month_start = _utc_period_starts()
@@ -154,6 +158,8 @@ class CostEstimator:
                 continue
             if budget.feature and budget.feature != feature:
                 continue
+            if budget.api_key_id and budget.api_key_id != api_key_id:
+                continue
 
             if budget.budget_type not in ("daily", "monthly"):
                 continue
@@ -170,11 +176,12 @@ class CostEstimator:
         cost_usd: float,
         provider: str | None = None,
         feature: str | None = None,
+        api_key_id: uuid.UUID | None = None,
     ) -> None:
         """Roll over and record spend in one update, even if the check ran yesterday.
 
-        ``provider=None`` or ``feature=None`` means unknown, as in
-        ``check_budget``: only budgets without that scope are charged.
+        ``None`` for ``provider``, ``feature`` or ``api_key_id`` means unknown, as
+        in ``check_budget``: only budgets without that scope are charged.
         """
         today_start, month_start = _utc_period_starts()
         start = case(
@@ -190,6 +197,7 @@ class CostEstimator:
                 CostBudget.is_active == True,
                 (CostBudget.provider == None) | (CostBudget.provider == provider),
                 (CostBudget.feature == None) | (CostBudget.feature == feature),
+                (CostBudget.api_key_id == None) | (CostBudget.api_key_id == api_key_id),
             )
             .values(
                 spent_usd=case(

@@ -2,7 +2,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.core.deps_flags import require_feature
 from app.core.security import encryption_service
 from app.db.session import get_db
 from app.models.github import Installation, Repository
+from app.models.token_usage import CostBudget
 from app.models.user import User
 from app.schemas.api_key import ApiKey as ApiKeySchema
 from app.schemas.api_key import (
@@ -448,6 +449,8 @@ async def delete_api_key(
                 new_settings.pop("assigned_key_id", None)
                 repo.settings = new_settings
                 db.add(repo)
+        # SQLite does not enforce the foreign key that removes these.
+        await db.execute(delete(CostBudget).where(CostBudget.api_key_id == key_id))
         await db.delete(db_key)
         await db.commit()
         logger.info("Cleaned up repo mappings for deleted key %s", key_id_str)

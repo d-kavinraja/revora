@@ -52,18 +52,18 @@ All routes are mounted under `/api/v1` by `backend/app/api/v1/router.py`.
 
 ### Cost budgets
 
-In **Settings → Usage**, choose **New budget**, select a daily or monthly UTC period and enter a positive USD limit. Leave both scope fields empty for all usage or enter exact provider and feature IDs. For example, a monthly limit of 25 with only the feature set to `code_review` covers that feature across providers. The feature IDs in use are `chat`, `persistent_chat` and `code_review`. The chart range does not change the budget period.
+In **Settings → Usage**, choose **New budget**, select a daily or monthly UTC period and enter a positive USD limit. Leave the scope fields empty for all usage, enter exact provider and feature IDs, or choose one of your API keys. For example, a monthly limit of 25 with only the feature set to `code_review` covers that feature across providers, and one with only an API key chosen stops that key while your other keys go on. The feature IDs in use are `chat`, `persistent_chat` and `code_review`. The chart range does not change the budget period.
 
 Under `/api/v1/platform-usage/budgets`, authenticated users can manage their own budgets.
 
 - `GET` lists budgets including paused ones. The UI compares `spent_usd` with `limit_usd` and shows any overage.
-- `POST` accepts `budget_type` (`daily` or `monthly`), `limit_usd` and optional `provider` and `feature`. Omit unused scopes.
+- `POST` accepts `budget_type` (`daily` or `monthly`), `limit_usd` and optional `provider`, `feature` and `api_key_id`. Omit unused scopes. A key that is not the caller's gives 404, and one of another provider than `provider` gives 400.
 - `PUT /{id}` changes the limit or toggles `is_active`. Create a new budget to change scope or period.
-- `DELETE /{id}` removes the budget and returns 204. The UI asks for confirmation.
+- `DELETE /{id}` removes the budget and returns 204. The UI asks for confirmation. Deleting an API key also deletes its budgets.
 
 Active budgets are enforced in `app/ai/llm.py`, which every provider call goes through:
 
-- Before a call, `CostEstimator.check_budget` looks for a matching budget with `spent_usd >= limit_usd`. If there is one the provider is not contacted and `BudgetExceededError` (`reason_code` `budget_exceeded`) is raised. Chat returns it as HTTP 402, or as an SSE `error` event when streaming. A review fails without a retry or a fallback provider.
+- Before a call, `CostEstimator.check_budget` looks for a matching budget with `spent_usd >= limit_usd`. Budgets of one API key are looked up once the key that will serve the call is known, also when the caller named none. If there is one the provider is not contacted and `BudgetExceededError` (`reason_code` `budget_exceeded`) is raised. Chat returns it as HTTP 402, or as an SSE `error` event when streaming. A review fails without a retry or a fallback provider.
 - After a call, `CostEstimator.record_spend` adds the estimated cost to every matching budget. This does not depend on the usage analytics settings.
 - An unscoped budget covers every provider, so once it is spent it also stops providers without a token cost, such as Ollama and local kLLM.
 
