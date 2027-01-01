@@ -1,7 +1,7 @@
 import type { api } from './api.ts';
 
 export type BudgetAction =
-  | { kind: 'create'; period: 'daily' | 'monthly'; limit: string; provider: string; feature: string; apiKeyId: string }
+  | { kind: 'create'; period: 'daily' | 'monthly'; limit: string; provider: string; feature: string; apiKeyId?: string }
   | { kind: 'edit'; id: string; limit: string }
   | { kind: 'toggle'; id: string; active: boolean }
   | { kind: 'delete'; id: string };
