@@ -1678,6 +1678,7 @@ export interface CostBudgetCreate {
   limit_usd: number;
   provider?: string;
   feature?: string;
+  api_key_id?: string;
 }
 
 export interface LLMExecuteRequest {
@@ -2029,7 +2030,7 @@ export const api = {
 
   // Budgets
   getBudgets: () => apiClient.get<CostBudget[]>('/platform-usage/budgets').then((r) => r.data),
-  createBudget: (data: { budget_type: string; limit_usd: number; provider?: string; feature?: string }) =>
+  createBudget: (data: { budget_type: string; limit_usd: number; provider?: string; feature?: string; api_key_id?: string }) =>
     apiClient.post<CostBudget>('/platform-usage/budgets', data).then((r) => r.data),
   updateBudget: (id: string, data: Partial<CostBudget>) =>
     apiClient.put<CostBudget>(`/platform-usage/budgets/${id}`, data).then((r) => r.data),
